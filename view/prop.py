@@ -206,6 +206,15 @@ class Property (QTableWidget) :
              txt = type (value).__name__ + " " + value.item_qual
              item.setText (txt) # again
 
+       if hasattr (value, "src_line") and self.win != None and hasattr (self.win, "showLink") :
+          # reference to a source position: a click jumps (win.showLink)
+          item.setForeground (findColor ("blue"))
+          font = item.font ()
+          font.setUnderline (True)
+          item.setFont (font)
+          item.setFlags (item.flags () & ~ Qt.ItemIsEditable)
+          item.setToolTip ("click: go to " + str (value))
+
        if inspect.isbuiltin (value) :
           text = item.text ()
           doc = str (inspect.getdoc (value))
@@ -446,6 +455,14 @@ class Property (QTableWidget) :
        mask = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
        mod = e.modifiers () & mask
        button = e.button ()
+
+       if mod == Qt.NoModifier and button == Qt.LeftButton :
+          item = self.itemAt (mouse_event_pos (e))
+          if item != None and self.column (item) == 1 :
+             obj = getattr (item, "link_obj", None)
+             if obj is not None and hasattr (obj, "src_line") and hasattr (self.win, "showLink") :
+                # after the click: the jump replaces the contents of this table
+                QTimer.singleShot (0, lambda win = self.win, obj = obj : win.showLink (obj))
 
        if mod == Qt.ControlModifier and button == Qt.LeftButton:
           # print ("CTRL CLICK")

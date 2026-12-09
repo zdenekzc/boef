@@ -200,6 +200,26 @@ def findTreeItem (tree, fileName, line, column) :
        iterator += 1
     return best
 
+def findTreeItemAt (tree, fileName, line, column, name = None) :
+    """Item exactly at fileName:line:column.  Several items can start there
+    (section, declaration, its type): the first one (pre-order: the
+    shallowest) whose obj.item_name is name, otherwise the shallowest."""
+    fileName = os.path.realpath (fileName)
+    first = None
+    iterator = QTreeWidgetItemIterator (tree)
+    while iterator.value () :
+       node = iterator.value ()
+       if (getattr (node, "src_line", None) == line and
+           (getattr (node, "src_column", None) or 0) == column and
+           getattr (node, "src_file", None) != None and
+           os.path.realpath (indexToFileName (node.src_file)) == fileName) :
+          if name == None or getattr (getattr (node, "obj", None), "item_name", None) == name :
+             return node
+          if first == None :
+             first = node
+       iterator += 1
+    return first
+
 def showFoundItem (tree, node) :
     "Select node (shows its properties), expand its parents, scroll to it."
     above = node.parent ()

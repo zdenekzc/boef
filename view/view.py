@@ -252,6 +252,25 @@ class ViewWindow (MainWindow):
           self.info.process.finished.connect (
              lambda *_a, dump = dump, root = root : self.showCmmDump (dump, root))
 
+   def showLink (self, ref) :
+       """Link in Properties (cmm dump: item_decl, item_type, ...): select the
+       node at that position in Classes, otherwise in Tree (its properties
+       are shown) and open the editor at its line."""
+       from tree import findTreeItemAt, showFoundItem
+       fileName = indexToFileName (ref.src_file)
+       line = ref.src_line
+       column = getattr (ref, "src_column", 0) or 0
+       for tree in (self.classes, self.tree) :
+          name = ref.name () if hasattr (ref, "name") else None
+          node = findTreeItemAt (tree, fileName, line, column, name)
+          if node != None :
+             self.leftTabs.setCurrentWidget (tree)
+             showFoundItem (tree, node)
+             break
+       else :
+          self.showStatus ("not in Classes or Tree: " + str (ref))
+       self.loadFile (fileName, line, column)
+
    def showCmmDump (self, dump, root) :
        "Fill the Classes tab (declarations) and the Tree tab (AST) from a cmm dump."
        if not os.path.isfile (dump) :

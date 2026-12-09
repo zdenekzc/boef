@@ -52,7 +52,39 @@ class DumpNode (object) :
    def prop (self, name, default = None) :
        return self.fields.get (name, default)
 
+class DumpRef (object) :
+   """Reference to another node: value Name@file:line:column (dump_ref in
+   cmm/dump.cc), e.g. item_decl, item_type, item_context.  Properties shows
+   it as a link, a click selects the declaration (win.showDumpRef)."""
+
+   def __init__ (self, text, fileName, line, column) :
+       self.text = text
+       self.src_file = fileName
+       self.src_line = line
+       self.src_column = column
+
+   def __str__ (self) :
+       return self.text
+
+   def name (self) :
+       "Name of the declaration: last part of N::C::name@file:line:column."
+       qual = self.text [: self.text.rfind ("@")]
+       return qual.split ("::") [-1]
+
 # --------------------------------------------------------------------------
+
+_ref_pattern = re.compile (r"^(.*)@(\S+):(\d+):(\d+)$")
+
+def _value (text, root_dir) :
+   if text.startswith ('"') and text.endswith ('"') and len (text) >= 2 :
+      return _unquote (text)
+   m = _ref_pattern.match (text)
+   if m != None :
+      fileName = m.group (2)
+      if not os.path.isabs (fileName) :
+         fileName = os.path.normpath (os.path.join (root_dir, fileName))
+      return DumpRef (text, fileName, int (m.group (3)), int (m.group (4)))
+   return text
 
 _head_pattern = re.compile (
    r"^(?:(\w+): )?"                       # role
@@ -141,9 +173,7 @@ def _parse_head (text, root_dir) :
    for token in tokens :
       if "=" in token :
          key, value = token.split ("=", 1)
-         if value.startswith ('"') and value.endswith ('"') and len (value) >= 2 :
-            value = _unquote (value)
-         node.fields [key] = value
+         node.fields [key] = _value (value, root_dir)
       elif token.endswith ("?") :
          node.fields [token [:-1]] = "(unknown type)"
       else :
