@@ -8,7 +8,7 @@ from util import *
 # from output import sourceMark, pythonMark, codeMark, headerMark
 
 from edit import Editor, FindBox, Bookmark
-from tree import Tree, TreeItem, Files, Documents, Bookmarks
+from tree import Tree, TreeItem, Files, Documents, Bookmarks, findTreeItem, showFoundItem
 from tools import Info, NameValue
 from grep import GrepWin
 from prop import Property
@@ -994,6 +994,14 @@ class MainWindow (QMainWindow):
           column = columnNumber (cursor) + 1
 
           self.showTab (tree_widget)
+
+          # item for the cursor position (Classes, Tree: src_file, src_line)
+          if isinstance (tree_widget, QTreeWidget) :
+             node = findTreeItem (tree_widget, editor.getFileName (), line, column)
+             if node != None :
+                showFoundItem (tree_widget, node)
+             else :
+                self.showStatus ("no item for line " + str (line) + " in this tab")
 
    def jumpToFile (self) :
        editor = self.getEditor ()

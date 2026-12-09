@@ -164,6 +164,53 @@ def treeItemProperties (win, node) :
 
 # --------------------------------------------------------------------------
 
+def findTreeItem (tree, fileName, line, column) :
+    """Item of tree for the editor position (Jump menu: editor => tree).
+
+    Among the items of the same file the one which starts nearest before
+    (or at) line:column wins; at the same position the deeper item.
+    Similar to lookupCompilerData in simple-view, but the children need
+    not be ordered by position (AST: declarator before its name)."""
+    fileName = os.path.realpath (fileName)
+    real_names = { }
+    best = None
+    best_key = None
+    iterator = QTreeWidgetItemIterator (tree)
+    while iterator.value () :
+       node = iterator.value ()
+       src_file = getattr (node, "src_file", None)
+       src_line = getattr (node, "src_line", None)
+       if src_file != None and src_line != None :
+          name = real_names.get (src_file)
+          if name == None :
+             name = os.path.realpath (indexToFileName (src_file))
+             real_names [src_file] = name
+          if name == fileName :
+             src_column = getattr (node, "src_column", None) or 0
+             if (src_line, src_column) <= (line, column) :
+                depth = 0
+                above = node.parent ()
+                while above != None :
+                   depth = depth + 1
+                   above = above.parent ()
+                key = (src_line, src_column, depth)
+                if best_key == None or key > best_key :
+                   best = node
+                   best_key = key
+       iterator += 1
+    return best
+
+def showFoundItem (tree, node) :
+    "Select node (shows its properties), expand its parents, scroll to it."
+    above = node.parent ()
+    while above != None :
+       above.setExpanded (True)
+       above = above.parent ()
+    tree.setCurrentItem (node)
+    tree.scrollToItem (node)
+
+# --------------------------------------------------------------------------
+
 # Lazy expansion: tree branches set a `continue_func` callable that is
 # invoked the first time the branch becomes visible (cheap to enumerate
 # without paying for every grandchild). Imported by code/grm/cmm modules.
