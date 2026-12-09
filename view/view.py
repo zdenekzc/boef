@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-import sys, os, shutil, importlib, importlib.util, subprocess
+import sys, os, shutil, subprocess
 
 from PyQt5.QtCore import *
 from PyQt5.QtGui import *
@@ -30,18 +30,6 @@ from window import MainWindow
 def _shell_quote (s) :
    "Single-quote a string for /bin/sh (paths may contain spaces)."
    return "'" + s.replace ("'", "'\\''") + "'"
-
-def _load_module_file (name) :
-   "Import llvm-tools/<name>.py by path (file names may contain '-')."
-   path = os.path.join (os.path.dirname (work_dir), "llvm-tools", name + ".py")
-   module_name = name.replace ("-", "_")
-   if module_name in sys.modules :
-      return sys.modules [module_name]
-   spec = importlib.util.spec_from_file_location (module_name, path)
-   module = importlib.util.module_from_spec (spec)
-   sys.modules [module_name] = module
-   spec.loader.exec_module (module)
-   return module
 
 # --------------------------------------------------------------------------
 
@@ -107,23 +95,11 @@ class ViewWindow (MainWindow):
        # C-- (cmm.bin): pasm => vlastni assembler (seznam instrukci), gcc -no-pie;
        # pres cmm/run-cmm.sh
 
-       act = QAction ("Run C-- File using &Pasm", self)
-       act.setShortcut ("Ctrl+F9")
+       act = QAction ("Run with &C--", self)
+       act.setShortcut ("F9")
        act.setIcon (findIcon ("text-x-c++src"))
        act.triggered.connect (lambda checked = False :
                               self.run_cmm_file ("pasm"))
-       menu.addAction (act)
-
-       act = QAction ("Run &T File", self)
-       act.setShortcut ("Shift+F11")
-       act.setIcon (findIcon ("text-x-script"))
-       act.triggered.connect (self.run_t_file)
-       menu.addAction (act)
-
-       act = QAction ("Convert to &Python", self)
-       act.setShortcut ("Shift+F12")
-       act.setIcon (findIcon ("text-x-python"))
-       act.triggered.connect (self.convert_to_python)
        menu.addAction (act)
 
        menu.addSeparator ()
@@ -140,12 +116,6 @@ class ViewWindow (MainWindow):
        act.triggered.connect (self.run_cpp_file)
        menu.addAction (act)
 
-       act = QAction ("&JIT C++ File", self)
-       act.setIcon (findIcon ("text-x-c++src"))
-       act.setShortcut ("Ctrl+F8")
-       act.triggered.connect (self.jit_cpp_file)
-       menu.addAction (act)
-
        act = QAction ("&Debug C++ File", self)
        act.setIcon (findIcon ("kbugbuster"))
        act.setShortcut ("Shift+F9")
@@ -156,20 +126,6 @@ class ViewWindow (MainWindow):
        act.setIcon (findIcon ("debug-run"))
        act.setShortcut ("Ctrl+F5")
        act.triggered.connect (self.debug_lldb)
-       menu.addAction (act)
-
-       menu.addSeparator ()
-
-       act = QAction ("Clan&g Tree", self)
-       act.setShortcut ("F6")
-       act.setIcon (findIcon ("code-class"))
-       act.triggered.connect (self.clang_tree)
-       menu.addAction (act)
-
-       act = QAction ("&Qt Usage Tree", self)
-       act.setShortcut ("Shift+F6")
-       act.setIcon (findIcon ("code-class"))
-       act.triggered.connect (self.qt_usage_tree)
        menu.addAction (act)
 
        menu.addSeparator ()
@@ -186,12 +142,7 @@ class ViewWindow (MainWindow):
        act.triggered.connect (self.info.stop)
        menu.addAction (act)
 
-       # window and tabs menu
-
-       self.additionalMenuItems ()
-
-       # &Examples menu populated from tools.ini (C-- examples, grammar).
-       # Placed before &Tools so the tools stay last, as in the reference IDE.
+       # &Examples menu (C-- examples from tools.ini), right after &Project
 
        try :
           from tools_ini import installExamplesMenu
@@ -199,41 +150,13 @@ class ViewWindow (MainWindow):
        except Exception as e :
           print ("tools.ini menu not loaded:", e)
 
-       # tools menu
+       # window and tabs menu
 
+       self.additionalMenuItems ()
+
+       # tools menu
        self.toolsMenu = self.addTopMenu ("&Tools")
 
-       act = QAction ("&Make Test (cmm: pasm, self)", self)
-       act.setIcon (findIcon ("system-run"))
-       act.triggered.connect (lambda : self.runCommand ("make test"))
-       self.toolsMenu.addAction (act)
-
-       act = QAction ("Test &cmini (tests 07 + 08)", self)
-       act.setIcon (findIcon ("system-run"))
-       act.triggered.connect (lambda : self.runCommand (
-          "sh tests/07-check-by-cmini.sh && sh tests/08-check-by-cmini-n.sh"))
-       self.toolsMenu.addAction (act)
-
-       self.toolsMenu.addSeparator ()
-
-       act = QAction ("Build &JIT Module (one-time, pybind11)", self)
-       act.setIcon (findIcon ("system-run"))
-       act.triggered.connect (lambda : self.runCommand ("make -C llvm-tools jit"))
-       self.toolsMenu.addAction (act)
-
-       act = QAction ("Qt &Designer", self)
-       act.setIcon (findIcon ("applications-development"))
-       act.triggered.connect (self.open_qt_designer)
-       self.toolsMenu.addAction (act)
-
-       # Code-tooling plugin (top-level &Grammar menu).
-       # Imports are lazy so a missing dependency in grm doesn't
-       # crash the whole editor — the menu is just absent.
-       try :
-          from gram_plugin import installGrammarPlugin
-          installGrammarPlugin (self)
-       except Exception as e :
-          print ("gram_plugin not loaded:", e)
 
        # help menu
 
@@ -308,8 +231,7 @@ class ViewWindow (MainWindow):
    def run_cmm_file (self, backend, ext = "") :
        """Compile + run the current C-- file (.cc / .t) with cmm.bin.
 
-       backend is "pasm" (own assembler, gcc -no-pie) or "py" (conversion
-       to Python only). The wrapper cmm/run-cmm.sh puts the outputs into
+       backend is "pasm" (own assembler, gcc -no-pie). The wrapper cmm/run-cmm.sh puts the outputs into
        _output/<source dir>/, the source directory stays clean."""
        editor = self.getEditor ()
        if editor != None :
@@ -324,80 +246,6 @@ class ViewWindow (MainWindow):
           script = os.path.join (root, "cmm", "run-cmm.sh")
           self.runCommand ("sh " + _shell_quote (script) + " " + backend +
                            " " + _shell_quote (fileName))
-
-   def run_t_file (self) :
-       """Convert the current .t source to C++ under _output/ and show the
-       generated file in the editor.
-
-       The conversion is cmm.bin in its translator mode (c2cpp.cc, ToCpp:
-       volby -h / -c, pozostatok cmini .tt => .h + .cpp) via cmm/run-cmm.sh
-       with the "t" backend; it runs synchronously so the generated file
-       exists before we load it. Outputs land in _output/<source dir>/
-       as <name>.t.cpp (same layout as the grm IDE).
-
-       Note: the translator-mode parser does not handle #include, the .t
-       source must be self-contained; the generated .cpp currently gets no
-       #include lines either, so it is not compiled here (Convert to
-       Python is the sibling action for the Python output)."""
-       editor = self.getEditor ()
-       if editor == None :
-          return
-       fileName = editor.getFileName ()
-       if not fileName.lower ().endswith (".t") :
-          print ("not a .t file:", fileName)
-          return
-       self.checkModifiedOnDisk (editor)
-
-       root = self.info.work_dir if self.info.work_dir != "" else os.getcwd ()
-       if not os.path.isabs (fileName) :
-          fileName = os.path.join (root, fileName)
-       script = os.path.join (root, "cmm", "run-cmm.sh")
-
-       proc = subprocess.run (["sh", script, "t", fileName],
-                              capture_output = True, text = True)
-       sys.stdout.write (proc.stdout)
-       sys.stdout.write (proc.stderr)
-       if proc.returncode != 0 :
-          print ("t file conversion failed — see the output above")
-          return
-       out_dir = os.path.join (root, "_output",
-                               os.path.basename (os.path.dirname (fileName)))
-       cpp_path = os.path.join (out_dir,
-                                os.path.splitext (os.path.basename (fileName)) [0] + ".t.cpp")
-       if os.path.isfile (cpp_path) :
-          self.loadFile (cpp_path)
-
-   def convert_to_python (self) :
-       """Convert the current C-- file (.cc / .t) to Python with
-       cmm.bin --c2py (cmm/c2py.cc, experimental). The .py lands in
-       _output/<source dir>/ and is opened in the editor — nothing is
-       run, c2py is still work in progress."""
-       editor = self.getEditor ()
-       if editor == None :
-          return
-       self.checkModifiedOnDisk (editor)
-       fileName = editor.getFileName ()
-       if not fileName.lower ().endswith ((".cc", ".t")) :
-          print ("not a C-- file:", fileName)
-          return
-       root = self.info.work_dir if self.info.work_dir != "" else os.getcwd ()
-       if not os.path.isabs (fileName) :
-          fileName = os.path.join (root, fileName)
-       script = os.path.join (root, "cmm", "run-cmm.sh")
-       # synchronous: the .py must exist before we load it into the editor
-       proc = subprocess.run (["sh", script, "py", fileName],
-                              capture_output = True, text = True)
-       sys.stdout.write (proc.stdout)
-       sys.stdout.write (proc.stderr)
-       if proc.returncode != 0 :
-          print ("c2py conversion failed — see the output above")
-          return
-       out_dir = os.path.join (root, "_output",
-                               os.path.basename (os.path.dirname (fileName)))
-       py_path = os.path.join (out_dir,
-                               os.path.splitext (os.path.basename (fileName)) [0] + ".py")
-       if os.path.isfile (py_path) :
-          self.loadFile (py_path)
 
    def outputBinary (self, fileName) :
        "Map src 'foo/bar.cc' -> '_output/bar.bin' (.exe on Windows)."
@@ -415,29 +263,6 @@ class ViewWindow (MainWindow):
           compiler = "g++" if fileName.endswith ((".cc", ".cpp", ".cxx")) else "gcc"
           binary   = self.outputBinary (fileName)
           self.runCommand (compiler + " " + options + " " + fileName + " -o " + binary + " && " + binary)
-
-   def jit_cpp_file (self) :
-       "Compile current C/C++ file with the in-process Clang JIT and run it."
-       editor = self.getEditor ()
-       if editor != None :
-          self.checkModifiedOnDisk (editor)
-          self.info.clearOutput ()
-          fileName = editor.getFileName ()
-          options  = readEmbeddedOptions (fileName).split ()
-          try :
-             from jit import compileAndRun
-          except ImportError as e :
-             print ("jit module not built — run: make -C llvm-tools jit")
-             print ("(requires pybind11: dnf install pybind11-devel)")
-             print ("(", e, ")")
-             return
-          print ("JIT:", fileName, options)
-          self.info.startCaptureFd ()
-          try :
-             result = compileAndRun (fileName, options, [], [], [])
-          finally :
-             self.info.stopCaptureFd ()
-          print ("JIT exit:", result)
 
    def find_terminal (self) :
        "Name of the first available terminal emulator, '' when none."
@@ -517,28 +342,6 @@ class ViewWindow (MainWindow):
           target = fileName
        openDebugger (self, target)
 
-   def clang_tree (self) :
-       "Parse the current C/C++ file with libclang and fill the Classes tab."
-       editor = self.getEditor ()
-       if editor != None :
-          try :
-             clang_tree = _load_module_file ("clang-tree")
-          except Exception as e :
-             print ("clang-tree not loaded (llvm-tools/clang-tree.py):", e)
-             return
-          clang_tree.buildClangTree (self, editor.getFileName ())
-
-   def qt_usage_tree (self) :
-       "Show Qt classes / methods actually referenced from the current file."
-       editor = self.getEditor ()
-       if editor != None :
-          try :
-             clang_tree = _load_module_file ("clang-tree")
-          except Exception as e :
-             print ("clang-tree not loaded (llvm-tools/clang-tree.py):", e)
-             return
-          clang_tree.buildQtUsageTree (self, editor.getFileName ())
-
    def open_qt_designer (self) :
        "Launch Qt Designer; if current editor holds a .ui file, open it there."
        from qt_designer import openQtDesigner
@@ -563,9 +366,11 @@ class ViewWindow (MainWindow):
        try :
           from PyQt5.QtWebEngineWidgets import QWebEngineView
        except ImportError as e :
-          print ("PyQt5 WebEngine not available:", e)
-          print ("Install: dnf install python3-pyqt5-webengine"
-                 "  or  apt install python3-pyqt5.qtwebengine")
+          msg = ("PyQt5 WebEngine not available, install: "
+                 "dnf install python3-qt5-webengine (Fedora)  or  "
+                 "apt install python3-pyqt5.qtwebengine (Debian, Ubuntu)")
+          print (msg, "-", e)
+          self.showStatus (msg)
           return
        view = getattr (self, "_help_view", None)
        if view is None :
@@ -584,13 +389,13 @@ class ViewWindow (MainWindow):
    def showAbout (self) :
        msg = ("boef — minimal PyQt5 editor\n\n"
               "Python " + sys.version.split () [0] + ", Qt " + qVersion () + "\n"
-              "Project menu: gcc build and run, clang JIT, clang tree\n"
-              "Tools menu: make test, cmini tests, Qt Designer")
+              "Project menu: run with C--, gcc build and run, gdb / LLDB debug\n"
+              "Examples menu: C-- examples")
        QMessageBox.about (self, "About boef", msg)
 
 # --------------------------------------------------------------------------
 
-# Compiled artifacts (g++/JIT inputs, generated parsers, .bin outputs)
+# Compiled artifacts (g++ inputs, generated parsers, .bin outputs)
 # all land in ./_output/. Created at startup so Project menu actions can
 # write into it without checking. The .bin extension on Linux executables
 # makes `rm _output/*.bin` a clean rule for makefiles.
