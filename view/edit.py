@@ -193,198 +193,11 @@ class Highlighter (QSyntaxHighlighter) :
 
 # --------------------------------------------------------------------------
 
-class CompletionTextEdit (QPlainTextEdit) :
-
-   def __init__ (self, parent = None) :
-       super (CompletionTextEdit, self).__init__ (parent)
-
-       self.win = None
-       self.completer = None
-
-       self.minLength = 1
-       self.automatic_completion = False
-       # self.automatic_completion == False ... popup is displayed only when Ctrl+Space is pressed
-
-       localList = [ ]
-       localCompleter = QCompleter (localList, self)
-       self.setCompleter (localCompleter, filtered = True)
-
-   def setCompleter (self, completer, filtered = False) :
-       if self.completer :
-           # self.disconnect (self.completer, SIGNAL ("activated(const QString&)"),  self.insertCompletion)
-           self.completer.activated.disconnect (self.insertCompletion)
-       if completer == None :
-           return
-
-       completer.setWidget (self)
-
-       if filtered :
-          completer.setCompletionMode (QCompleter.PopupCompletion)
-       else :
-          completer.setCompletionMode (QCompleter.UnfilteredPopupCompletion)
-
-       completer.setCaseSensitivity (Qt.CaseInsensitive)
-
-       self.completer = completer
-       # self.connect (self.completer, SIGNAL ("activated(const QString&)"), self.insertCompletion)
-       self.completer.activated.connect (self.insertCompletion)
-
-   def insertCompletion (self, completion) :
-       if self.completer.widget() == self :
-          tc = self.textCursor ()
-          if use_py2_qt4 :
-             extra = completion.length() - self.completer.completionPrefix().length()
-          else :
-             extra = len (completion) - len (self.completer.completionPrefix())
-          if extra != 0 :
-             tc.movePosition (QTextCursor.Left)
-             tc.movePosition (QTextCursor.EndOfWord)
-          if use_py2_qt4 :
-             tc.insertText (completion.right (extra))
-          else :
-             tc.insertText (completion [-extra : ])
-          self.setTextCursor (tc)
-
-   def textUnderCursor (self) :
-       tc = self.textCursor ()
-       tc.select (QTextCursor.WordUnderCursor)
-       return tc.selectedText ()
-
-   def focusInEvent (self, event) :
-       if self.completer :
-           self.completer.setWidget (self);
-       QPlainTextEdit.focusInEvent (self, event)
-
-   def focusOutEvent (self, event) :
-       QPlainTextEdit.focusOutEvent (self, event)
-
-   def keyPressEvent (self, event) :
-       if self.completer != None and self.completer.popup().isVisible() :
-           if event.key () in (
-              Qt.Key_Enter,
-              Qt.Key_Return,
-              Qt.Key_Escape,
-              Qt.Key_Tab,
-              Qt.Key_Backtab) :
-                 event.ignore ()
-                 return
-
-       mask = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
-       mod = event.modifiers () & mask
-
-       isShortcut = mod == Qt.ControlModifier and event.key () == Qt.Key_Space # Ctrl + Space
-
-       if self.completer == None or not isShortcut :
-           QPlainTextEdit.keyPressEvent (self, event) # do not process the shortcut when we have a completer
-           if not self.automatic_completion :
-              return
-
-       ctrlOrShift = mod in (Qt.ControlModifier, Qt.ShiftModifier)
-       if self.completer == None or (ctrlOrShift and event.text () == "") : # unicode has not isEmpty method
-           # ctrl or shift key on it's own
-           return
-
-       eow = "~!@#$%^&*()_+{}|:\"<>?,./;'[]\\-=" # end of word
-       if use_py2_qt4 :
-          eow = QString (eow)
-
-       hasModifier = ((event.modifiers () != Qt.NoModifier) and not ctrlOrShift)
-
-       # completionList = [ ]
-       completionList = self.getCompletionList ()
-       if self.win.generateCompletionList != None :
-          completionList =  completionList + self.win.generateCompletionList ()
-       if len (completionList) == 0 :
-          completionList = [ "alpha", "beta", "gamma", "delta" ]
-       if 0 :
-          model = QStringListModel (completionList, self.completer)
-       else :
-          model = QStandardItemModel (self.completer)
-          for obj in completionList :
-             if isinstance (obj, str) :
-                # item = QStandardItem (findIcon ("class"), obj)
-                item = QStandardItem (obj)
-             else :
-                item = self.createModelItem (obj)
-             model.appendRow (item)
-       self.completer.setModel (model)
-
-       completionPrefix = self.textUnderCursor ()
-       # print ("completion", completionPrefix, "," , completionList)
-
-       if use_py2_qt4 :
-          if (not isShortcut
-              and (hasModifier or
-                   event.text ().isEmpty () or
-                   completionPrefix.length () < self.minLength or
-                   eow.contains (event.text().right(1)) )) :
-              self.completer.popup ().hide ()
-              # print ("hide completer")
-              return
-       else :
-          if (not isShortcut
-              and (hasModifier or
-                   event.text () == "" or
-                   len (completionPrefix) < self.minLength or
-                   event.text()[-1] in eow )) :
-              self.completer.popup ().hide ()
-              # print ("hide completer")
-              return
-
-       if completionPrefix != self.completer.completionPrefix () :
-           self.completer.setCompletionPrefix (completionPrefix)
-           popup = self.completer.popup ()
-           popup.setCurrentIndex (self.completer.completionModel ().index (0,0))
-
-       cr = self.cursorRect ()
-       cr.setWidth (self.completer.popup ().sizeHintForColumn (0) +
-                    self.completer.popup ().verticalScrollBar ().sizeHint ().width ())
-       self.completer.complete (cr) # popup it
-
-   def createModelItem (self, obj) :
-       # see setupTreeItem in tree.py
-
-       item = QStandardItem (obj.item_name)
-       item.setToolTip (obj.item_qual)
-
-       if hasattr (obj, "item_icon") :
-          if isinstance (obj.item_icon, str) :
-             item.setIcon (findIcon (obj.item_icon))
-          elif isinstance (obj.item_icon, QIcon) :
-             item.setIcon (obj.item_icon)
-
-       if getattr (obj, "item_tooltip", None) != None :
-          item.setToolTip (obj.item_tooltip)
-
-       if hasattr (obj, "item_ink") :
-          if isinstance (obj.item_ink, str) :
-             item.setForeground (findColor (obj.item_ink))
-          elif obj.item_ink != None :
-             item.setForeground (obj.item_ink)
-
-       if hasattr (obj, "item_paper") :
-          if isinstance (obj.item_paper, str) :
-             item.setBackground (findColor (obj.item_paper))
-          elif obj.item_paper != None :
-             item.setBackground (obj.item_paper)
-
-       # column = QStandardItem ("type")
-       # item.appendColumn ([column])
-
-       return item
-
-   def getCompletionList (self) :
-       return [ "alpha", "beta", "gamma" ]
-
-# http://doc.qt.io/qt-5/qtwidgets-tools-customcompleter-example.html
-# http://rowinggolfer.blogspot.cz/2010/08/qtextedit-with-autocompletion-using.html
-
-# --------------------------------------------------------------------------
-
-class IndentationTextEdit (CompletionTextEdit) :
+class IndentationTextEdit (QPlainTextEdit) :
 
    def __init__ (self, parent = None) :
        super (IndentationTextEdit, self).__init__ (parent)
+       self.win = None
 
    def getFileName (self) :
        return ""
@@ -937,13 +750,8 @@ class SimpleTextEdit (BookmarkTextEdit) :
                    edit.selectLineByPosition (pos)
 
 
-   def getNavigatorData (self) :
-       data = getattr (self, "navigator_data", None)
-       return data
-
    def findObjectByName (self, qual_name) :
        qual_name = str (qual_name)
-       # data = self.getNavigatorData ()
        data = self.win.compiler_data
        if data != None :
           name_list = qual_name.split (".")
@@ -1005,89 +813,7 @@ class SimpleTextEdit (BookmarkTextEdit) :
        name = self.findContextName (cursor)
        if name !=  "" :
           obj = self.findObjectByName (name)
-       if obj == None :
-          data = self.getNavigatorData ()
-          if data != None :
-             if isinstance (data, QTreeWidgetItem) : # !?
-                if data.childCount () == 1 :
-                   if getattr (data, "src_file", 0) == 0 :
-                      data = data.child (0)
-          if data != None :
-             fileInx = fileNameToIndex (self.getFileName ())
-             line = cursor.blockNumber ()
-             column = cursor.columnNumber ()
-             if hasattr (data, "item_list") :
-                obj = self.searchCompilerData (data, fileInx, line, column)
-             elif isinstance (data, QTreeWidgetItem) :
-                node = self.searchNavigatorData (data, fileInx, line, column)
-                if node != None :
-                   obj = getattr (node, "obj", None)
        return obj
-
-   def searchNavigatorData (self, branch, fileInx, line, column) :
-       "only for findContextObject"
-       result = None
-       found_inx = -1
-       cnt = branch.childCount ()
-       for inx in range (cnt) :
-           node = branch.child (inx)
-           # print ("search in", node.text (0))
-           if getattr (node, "src_file", 0) == fileInx :
-                 greater = False # when node has only src_file and no src_line
-                 if hasattr (node, "src_line") :
-                    # print ("line", node.src_line, " ... ", line)
-                    if hasattr (node, "src_column") :
-                       greater = node.src_line > line or node.src_line == line and node.src_column >= column
-                    else :
-                       greater = node.src_line > line
-                 if not greater :
-                    found_inx = inx
-                 else :
-                    break
-
-       if found_inx >= 0 :
-          node = branch.child (found_inx)
-          # print ("found", node.text (0))
-          if node.childCount () > 0 :
-             # search in sub-tree
-             result = self.searchNavigatorData (node, fileInx, line, column)
-          if result == None :
-             # otherwise use result from this branch
-             result = node
-
-       # if result != None :
-       #    print ("result", result.text (0))
-       return result
-
-   def searchCompilerData (self, branch, fileInx, line, column) :
-       "only for findContextObject"
-       result = None
-       found_node = None
-       for node in branch.item_list :
-           if getattr (node, "src_file", 0) == fileInx :
-                 greater = False # when node has only src_file and no src_line
-                 if hasattr (node, "src_line") :
-                    # print ("line", node.src_line, " ... ", line)
-                    if hasattr (node, "src_column") :
-                       greater = node.src_line > line or node.src_line == line and node.src_column >= column
-                    else :
-                       greater = node.src_line > line
-                 if not greater :
-                    found_node = node
-                 else :
-                    break
-
-       if found_node != None  :
-          if hasattr (node, "item_list") :
-             # search in sub-tree
-             result = self.searchCompilerData (found_node, fileInx, line, column)
-          if result == None :
-             # otherwise use result from this branch
-             result = found_node
-
-       # if result != None :
-       #    print ("result", result)
-       return result
 
    def displayProperty (self, menu, format, title, property) :
        if format.hasProperty (property) :
@@ -1114,13 +840,6 @@ class SimpleTextEdit (BookmarkTextEdit) :
           fmt = cursor.charFormat ()
           if fmt.hasProperty (Text.infoProperty) :
              name = str (fmt.stringProperty (Text.infoProperty))
-             act = menu.addAction ("Show Memo")
-             act.triggered.connect (lambda param, self = self, name = name: self.showMemo (name))
-
-             act = menu.addAction ("Show References")
-             # act.setShortcut ("Ctrl+Y")
-             act.triggered.connect (lambda param, self = self, name = name: self.showReferences (name))
-
              obj = self.findObjectByName (name)
 
           if obj != None :
@@ -1171,58 +890,6 @@ class SimpleTextEdit (BookmarkTextEdit) :
        # self.displayProperty (menu, fmt, "block tooltip", QTextFormat.TextToolTip)
 
        menu_exec (menu, e.globalPos())
-
-   def getCompletionList (self) :
-       # Language-aware completion: Python uses identifiers + keywords +
-       # builtins, C/C++ goes through libclang's TU.codeComplete (see
-       # complete.py / tools/llvm-tools/complete_clang.py). Falls back to the
-       # tree-based context lookup if the dispatcher returned nothing.
-       try :
-          from complete import getCompletions
-          cursor   = self.textCursor ()
-          fileName = self.getFileName ()
-          line     = cursor.blockNumber () + 1
-          column   = columnNumber (cursor) + 1
-          source   = self.toPlainText ()
-          result   = getCompletions (fileName, source, line, column)
-          if result :
-             return result
-       except Exception as e :
-          print ("getCompletionList dispatch error:", e)
-
-       result = [ ]
-       cursor = self.textCursor ()
-       obj = self.findContextObject (cursor)
-       if obj == None :
-          obj = self.getNavigatorData ()
-       while obj != None :
-          if hasattr (obj, "item_list") :
-             for item in obj.item_list :
-                 # result.append (item.item_name)
-                 result.append (item)
-          obj = getattr (obj, "item_context", None)
-       return result
-
-   def getCursorInfo (self) :
-       name = ""
-       cursor = self.textCursor ()
-       cursor.select (QTextCursor.WordUnderCursor)
-       fmt = cursor.charFormat ()
-       if fmt.hasProperty (Text.infoProperty) :
-          name = str (fmt.stringProperty (Text.infoProperty))
-       return name
-
-   def showMemo (self, name = "") :
-       if name == "" :
-          name = self.getCursorInfo ()
-       if self.win != None :
-          self.win.showMemo (self, name)
-
-   def showReferences (self, name = "") :
-       if name == "" :
-          name = self.getCursorInfo ()
-       if self.win != None :
-          self.win.showReferences (self, name)
 
    def gotoNextFunction (self) :
        found = False
@@ -1356,8 +1023,6 @@ class Editor (SimpleTextEdit) :
 
        "variables for all document tabs, not only editors"
        self.compiler_data = None
-       self.navigator_data = None
-       self.navigator_tree = None
 
        setEditFont (self)
 

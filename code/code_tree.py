@@ -9,7 +9,7 @@ from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
 
 from input import fileNameToIndex, indexToFileName
-from util import use_qt4, Text, qstring_to_str, bytearray_to_str, qstringref_to_str, variant_to_str
+from util import use_qt4, qstring_to_str, bytearray_to_str, qstringref_to_str, variant_to_str
 
 from tree import Tree, TreeItem, branchContinue, callContinue
 
@@ -17,33 +17,7 @@ from util import findColor
 # from util import use_qt4, use_pyqt6, use_pyside6, findColor, findIcon, Text, setResizeMode, str_to_bytearray, qstringlist_to_list, empty_qstringlist, menu_exec
 # from edit import Editor
 
-from grammar import Grammar, Rule, Expression, Alternative, Ebnf, Nonterminal, Terminal
-
-# --------------------------------------------------------------------------
-
-def OutlineProperties (tree, editor) :
-    fileName = editor.getFileName ()
-    fileInx = fileNameToIndex (fileName)
-    branch = tree
-    block = editor.document().firstBlock()
-    while block.isValid () :
-       iterator = block.begin ()
-       while not iterator.atEnd () :
-          fragment = iterator.fragment ();
-          if fragment.isValid () :
-             fmt = fragment.charFormat ()
-             if fmt.hasProperty (Text.outlineProperty) :
-                name = str (fmt.stringProperty (Text.outlineProperty))
-                node = TreeItem (branch, name)
-                node.src_file = fileInx
-                node.src_line = block.blockNumber () + 1
-             elif fmt.hasProperty (Text.defnProperty) :
-                name = str (fmt.stringProperty (Text.defnProperty))
-                node = TreeItem (branch, name)
-                node.src_file = fileInx
-                node.src_line = block.blockNumber () + 1
-          iterator += 1
-       block = block.next ()
+from grammar import Rule, Expression, Alternative, Ebnf, Nonterminal, Terminal
 
 # --------------------------------------------------------------------------
 
@@ -308,7 +282,7 @@ def XmlItems (top, fileName, stream) :
 
 # --------------------------------------------------------------------------
 
-"Scope of identifiers - win.showClasses () and Navigator"
+"Scope of identifiers - win.showClasses ()"
 
 class IdentifierTree (object) :
    def __init__ (self, tree, data) :
@@ -337,38 +311,6 @@ class IdentifierTree (object) :
        if hasattr (scope, "item_block") :
           for item in scope.item_block :
               self.showItem (branch, scope, item)
-
-# --------------------------------------------------------------------------
-
-# list of grammar rules from grammar data (used by Navigator)
-
-def GrammarRules (tree, editor, grammar) :
-    fileName = editor.getFileName ()
-    fileInx = fileNameToIndex (fileName)
-    grammar.item_list = [ ] # similar to compiler data
-    for rule in grammar.rules :
-        node = TreeItem (tree, rule.name)
-        node.obj = rule
-        rule.item_icon = "class"
-        grammar.item_list.append (rule)
-
-# list of grammar rules from text file (used by Navigator)
-
-def GrammarNames (tree, editor) :
-    fileName = editor.getFileName ()
-    fileInx = fileNameToIndex (fileName)
-    source = str (editor.toPlainText ())
-    lineNum = 0
-    for line in source.split ("\n") :
-        lineNum = lineNum + 1
-        pattern = "(\s*)(\w\w*)\s*(<.*>)\s*:\s*"
-        m = re.match (pattern, line)
-        if m :
-           name = m.group (2)
-           node = TreeItem (tree, name)
-           node.src_file = fileInx
-           node.src_line = lineNum
-           node.addIcon ("class")
 
 # --------------------------------------------------------------------------
 
@@ -709,7 +651,7 @@ def lookup (tree, branch, fileInx, line, column) :
 
 # --------------------------------------------------------------------------
 
-# Python classes and methods - Navigator and win.displayPythonCode () - Tree Tab
+# Python classes and methods - win.displayPythonCode () - Tree Tab
 
 class PythonTree (object) :
    def __init__ (self, tree, editor) :
@@ -802,154 +744,6 @@ class DescriptionWindow (QMainWindow):
        self.setCentralWidget (self.splitter)
        self.setWindowTitle (defn.name)
        self.show ()
-
-# --------------------------------------------------------------------------
-
-class Navigator (QStackedWidget) :
-   def __init__ (self, win, toolTabs) :
-       super (Navigator, self).__init__ (win)
-       self.active = False
-       self.win = win
-       self.toolTabs = toolTabs
-       self.toolTabs.currentChanged.connect (self.onToolChanged)
-       self.win.tabChanged.connect (self.onEditorChanged)
-
-   def onToolChanged (self) :
-       self.active = self.toolTabs.currentWidget () == self
-       if self.active :
-          self.showNavigator ()
-
-   def onEditorChanged (self) :
-       if self.active :
-          self.showNavigator ()
-
-   def releaseNavigator (self, w) : # called from edit.py
-       tree = getattr (w, "navigator_tree", None)
-       if tree != None :
-          if tree.keep :
-             tree.takeTopLevelItem (0)
-             tree.keep = False
-          self.removeWidget (tree)
-          w.navigator_tree = None
-
-   def showNavigator (self) : # called from edit.py
-       # print ("show navigator")
-
-       w = self.win.getCurrentTab ()
-       editor = self.win.getEditor ()
-
-       tree = getattr (w, "navigator_tree", None)
-       if tree == None :
-          tree = Tree (self)
-          tree.win = self.win # change win
-          tree.keep = False
-          self.addWidget (tree)
-          w.navigator_tree = tree
-       self.setCurrentWidget (tree)
-
-       data = getattr (w, "navigator_data", None)
-
-       if hasattr (w, "showNavigator") :
-          w.showNavigator (tree) # use showNavigator method
-       elif isinstance (data, QTreeWidgetItem) :
-          self.showTreeData (tree, data) # add QTree...
-       elif isinstance (data, Grammar) and editor != None :
-          GrammarRules (tree, editor, data) # tree of grammar rules
-       elif data != None and hasattr (data, "item_list") :
-          IdentifierTree (tree, data)
-       elif editor != None :
-          # showNavigator by file name 3xtension"
-          fileName = editor.getFileName ()
-          name, ext = os.path.splitext (fileName)
-          if ext == ".py" :
-             PythonTree (tree, editor) # Python classes and functions
-          elif ext == ".g" :
-             GrammarNames (tree, editor) # rule names
-          else :
-             OutlineProperties (tree, editor) # show outline and definition properties
-
-   # tree
-
-   def showTreeData (self, tree, data) :
-       if isinstance (data, QTreeWidgetItem) :
-          tree.addTopLevelItem (data)
-          tree.keep = True
-          tree.expandItem (data)
-          branchContinue (tree)
-
-# --------------------------------------------------------------------------
-
-class Memo (Tree) :
-   def __init__ (self, win, toolTabs) :
-       super (Memo, self).__init__ (win)
-       self.win = win
-       self.toolTabs = toolTabs
-       self.itemDoubleClicked.connect (self.onItemDoubleClicked)
-
-   def showMemo (self, editor, name) : # called from view.py
-
-       self.toolTabs.setCurrentWidget (self)
-
-       # print ("show memo (1)", name)
-       obj = editor.findObjectByName (name)
-       if obj != None :
-          # print ("show memo (2)", obj.item_name)
-          branch = TreeItem (self, obj.item_name)
-          branch.obj = obj
-          branch.setupTreeItem ()
-          branch.setExpanded (True)
-          if hasattr (obj, "item_list") :
-             for item in obj.item_list :
-                 node = TreeItem (branch, item.item_name)
-                 node.obj = item
-                 node.setupTreeItem ()
-          if getattr (obj, "foreign_obj") != None :
-             instance = obj.foreign_obj ()
-             ReflectionTree (branch, instance)
-
-   def onItemSelectionChanged (self) :
-       pass # do not jump to object declaration
-
-   def onItemDoubleClicked (self, node, column) :
-       name = node.text (0)
-       editor = self.win.getEditor ()
-       cursor = editor.textCursor ()
-       cursor.insertText (name)
-
-# --------------------------------------------------------------------------
-
-class References (Tree) :
-   def __init__ (self, win, toolTabs) :
-       super (References, self).__init__ (win)
-       self.win = win
-       self.toolTabs = toolTabs
-
-   def showReferences (self, editor, name) : # called from edit.py
-       self.clear ()
-       fileName = editor.getFileName ()
-       fileInx = fileNameToIndex (fileName)
-       block = editor.document().firstBlock()
-       while block.isValid () :
-          iterator = block.begin ()
-          while not iterator.atEnd () :
-             fragment = iterator.fragment();
-             if fragment.isValid () :
-                fmt = fragment.charFormat ()
-                if fmt.hasProperty (Text.infoProperty) :
-                   value = str (fmt.stringProperty (Text.infoProperty))
-                   if value == name :
-                      line = block.blockNumber() + 1
-                      text = str (block.text ())
-                      text = "line " + str (line) + ": " + text.strip()
-                      node = TreeItem (self, text)
-                      node.src_file = fileInx
-                      node.src_line = line
-             iterator += 1
-          block = block.next ()
-       self.toolTabs.setCurrentWidget (self)
-
-   def onItemSelectionChanged (self) :
-       pass # do not jump to object declaration
 
 # --------------------------------------------------------------------------
 

@@ -743,32 +743,6 @@ class Info (QPlainTextEdit) :
 
 # --------------------------------------------------------------------------
 
-def HtmlTree (tree, dom) :
-    branch = TreeItem (tree)
-    branch.obj = dom
-    branch.setText (0, dom.tagName ())
-    branch.setForeground (0, findColor ("blue"))
-
-    branch.continue_func = lambda : HtmlItems (branch, dom)
-    return branch
-
-def HtmlItems (branch, dom) :
-    for name in dom.attributeNames () :
-        value = dom.attribute (name)
-        node = TreeItem (branch)
-        node.setText (0, name + "=" + value)
-        node.setForeground (0, findColor ("orange"))
-
-    item = dom.firstChild ()
-    while not item.isNull () :
-       HtmlTree (branch, item)
-       item = item.nextSibling ()
-
-# do not move HtmlTree to code_tree
-# tools.py is used in standalone window.py (without code_tree)
-
-# --------------------------------------------------------------------------
-
 class WebWin (QWidget) :
 
     def __init__ (self, win) :
@@ -834,14 +808,6 @@ class WebWin (QWidget) :
     def finishLoading (self) :
         self.progress = 100
         self.adjustTitle ()
-        if use_webkit :
-           self.showTree ()
-
-    def showTree (self) :
-        dom = self.view.page().mainFrame().documentElement()
-        branch = HtmlTree (None, dom)
-        branchContinue (branch)
-        self.win.addNavigatorData (self, branch)
 
 # https://github.com/Werkov/PyQt4/blob/master/examples/webkit/fancybrowser/fancybrowser.py
 

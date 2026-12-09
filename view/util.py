@@ -259,7 +259,7 @@ class Text (object) :
    ownerProperty = QTextFormat.UserProperty + 4 # owner object / expression, only for information
    openProperty = QTextFormat.UserProperty + 5 # open class / function
    closeProperty = QTextFormat.UserProperty + 6
-   outlineProperty = QTextFormat.UserProperty + 7 # used by prev / next function, item in navigator tree
+   outlineProperty = QTextFormat.UserProperty + 7 # used by prev / next function
    searchProperty = QTextFormat.UserProperty + 8 # text search results
 
 # --------------------------------------------------------------------------

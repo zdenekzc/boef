@@ -8,7 +8,7 @@ from util import *
 # from output import sourceMark, pythonMark, codeMark, headerMark
 
 from edit import Editor, FindBox, Bookmark
-from tree import Tree, TreeItem, Files, Documents, Bookmarks, Structure, Navigator
+from tree import Tree, TreeItem, Files, Documents, Bookmarks
 from tools import Info, NameValue
 from grep import GrepWin
 from prop import Property
@@ -42,10 +42,6 @@ def hex (n) :
 
 class MainWindow (QMainWindow):
 
-   # Emitted whenever the user switches to a different editor tab in
-   # firstTabWidget; consumers (Structure, Navigator) subscribe to refresh.
-   tabChanged = pyqtSignal ()
-
    def addTopMenu (self, title) :
        action = self.menuBar().addMenu (title)
        # self.menu_bar_items [title] = action
@@ -60,8 +56,6 @@ class MainWindow (QMainWindow):
 
        self.searchMethod = 0
 
-       self.generateCompletionList = None
-
        self.process_list = [ ]
 
        self.settings = Settings ("options.ini", QSettings.IniFormat)
@@ -74,7 +68,6 @@ class MainWindow (QMainWindow):
        self.firstTabWidget = QTabWidget (self)
        self.firstTabWidget.title = "Left Views"
        self.firstTabWidget.setMovable (True)
-       self.firstTabWidget.currentChanged.connect (lambda *_a : self.tabChanged.emit ())
 
        self.findBox = FindBox (self)
        self.findBox.hide ()
@@ -96,14 +89,8 @@ class MainWindow (QMainWindow):
        self.leftTabs.setMovable (True)
        self.leftTabs.setTabPosition (QTabWidget.West)
 
-       self.project = Tree (self)
-       self.leftTabs.addTab (self.project, "Project")
-
        self.classes = Tree (self)
        self.leftTabs.addTab (self.classes, "Classes")
-
-       self.navigator = Navigator (self, self.leftTabs)
-       self.leftTabs.addTab (self.navigator, "Navigator")
 
        self.tree = Tree (self)
        self.leftTabs.addTab (self.tree, "Tree")
@@ -120,11 +107,6 @@ class MainWindow (QMainWindow):
        self.bookmarks = Bookmarks (self, self.leftTabs, self.firstTabWidget)
        self.leftTabs.addTab (self.bookmarks, "Bookmarks")
 
-       self.structure = Structure (self, self.leftTabs)
-       inx = self.leftTabs.addTab (self.structure, "Structure")
-       self.leftTabs.setTabToolTip (inx, "Text Structure")
-       self.leftTabs.setTabWhatsThis (inx, "Text Structure")
-
        # right
 
        self.rightTabs = QTabWidget (self)
@@ -134,14 +116,6 @@ class MainWindow (QMainWindow):
 
        self.prop = Property (self)
        self.rightTabs.addTab (self.prop, "Properties")
-
-       # self.memo = Memo (self, self.rightTabs)
-       self.memo = Tree (self)
-       self.rightTabs.addTab (self.memo, "Memo")
-
-       # self.references = References (self, self.rightTabs)
-       self.references = Tree (self)
-       self.rightTabs.addTab (self.references, "References")
 
        # bottom
 
@@ -500,15 +474,12 @@ class MainWindow (QMainWindow):
        self.tabsMenu = self.addTopMenu ("T&abs")
        menu = self.tabsMenu
 
-       self.showSideTabAction (menu, "&Project",    self.project,   "Meta+P", "project-development")
        self.showSideTabAction (menu, "&Classes",    self.classes,   "Meta+C", "code-class")
        self.showSideTabAction (menu, "&Tree",       self.tree,      "Meta+T", "view-list-tree")
-       self.showSideTabAction (menu, "&Navigator",  self.navigator, "Meta+N", "view-form-table")
        self.showSideTabAction (menu, "&Files",      self.files,     "Meta+F", "folder")
        self.showSideTabAction (menu, "&Grep",       self.grep,      "Meta+G", "system-search")
        self.showSideTabAction (menu, "&Documents",  self.documents, "Meta+D", "document-multiple")
        self.showSideTabAction (menu, "&Bookmarks",  self.bookmarks, "Meta+B", "bookmarks")
-       self.showSideTabAction (menu, "&Structure",  self.structure, "Meta+S", "edit-copy")
 
        menu.addSeparator ()
 
@@ -518,8 +489,6 @@ class MainWindow (QMainWindow):
        menu.addSeparator ()
 
        self.showSideTabAction (menu, "Properties (&L)", self.prop,       "Meta+L", "document-properties")
-       self.showSideTabAction (menu, "&Memo",           self.memo,       "Meta+M", "help-about")
-       self.showSideTabAction (menu, "&References",     self.references, "Meta+R", "documentation")
 
        menu.addSeparator ()
 
@@ -528,18 +497,12 @@ class MainWindow (QMainWindow):
        self.jumpMenu = self.addTopMenu ("&Jump")
        menu = self.jumpMenu
 
-       self.jumpAction (menu, "&Project",     "P", "project-development", self.project)
        self.jumpAction (menu, "&Class",       "C", "code-class",          self.classes)
        self.jumpAction (menu, "&Tree",        "T", "view-list-tree",      self.tree)
-       self.jumpAction (menu, "&Navigator",   "N", "view-form-table",     self.navigator)
        self.jumpAction (menu, "&Files",       "F", "folder",              self.jumpToFile)
        self.jumpAction (menu, "&Grep",        "G", "system-search",       self.grep)
        self.jumpAction (menu, "&Documents",   "D", "document-multiple",   self.documents)
        self.jumpAction (menu, "&Bookmarks",   "B", "bookmarks",           self.bookmarks)
-       self.jumpAction (menu, "&Structure",   "S", "edit-copy",           self.structure)
-       menu.addSeparator ()
-       self.jumpAction (menu, "Add to &Memo",        "M", "help-about",    self.addToMemo)
-       self.jumpAction (menu, "Add to &References",  "R", "documentation", self.addToReferences)
 
        # keyboard shortcuts
 
@@ -689,7 +652,6 @@ class MainWindow (QMainWindow):
              editorTab = editor.editorTab
              inx = editorTab.indexOf (editor)
              if inx >= 0 :
-                self.navigator.releaseNavigator (editor)
                 editorTab.removeTab (inx)
 
    def checkSave (self, editor) :
@@ -964,16 +926,6 @@ class MainWindow (QMainWindow):
        if e != None :
           e.gotoNextBookmark ()
 
-   def addToMemo (self) :
-       e = self.getEditor ()
-       if e != None :
-          e.showMemo ()
-
-   def addToReferences (self) :
-       e = self.getEditor ()
-       if e != None :
-          e.showReferences ()
-
    def showCursorPosition (self) :
        self.show_cursor_pos = self.show_cursor_action.isChecked ()
        # if not self.show_cursor_pos :
@@ -1014,14 +966,6 @@ class MainWindow (QMainWindow):
 
    def showStatus (self, text) :
        self.status.showMessage (text)
-
-   # Memo and References
-
-   def showMemo (self, editor, name) :
-       pass
-
-   def showReferences (self, editor, name) :
-       pass
 
    # Jump menu
 

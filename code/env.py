@@ -161,7 +161,6 @@ class CodePlugin (QObject) :
 
             grammarEdit = self.win.inputFile (self.grammarFileName)
             self.win.joinProject (grammarEdit)
-            self.win.addNavigatorData (grammarEdit, grammar_data)
             self.win.displayGrammarData (grammarEdit, grammar_data, grammar)
 
             parserEdit = self.win.reloadFile (self.parserFileName)
@@ -241,7 +240,6 @@ class CodePlugin (QObject) :
 
             grammarEdit = self.win.inputFile (self.grammarFileName)
             self.win.joinProject (grammarEdit)
-            self.win.addNavigatorData (grammarEdit, grammar_data)
             self.win.displayGrammarData (grammarEdit, grammar_data, grammar)
 
             parserHeaderEdit = self.win.reloadFile (parserHeaderName)
@@ -389,7 +387,6 @@ class CodePlugin (QObject) :
 
        self.win.showClasses (compiler.global_scope)
        if len (self.sourceFileNames) == 0 :
-          self.win.addNavigatorData (self.sourceEdit, compiler.global_scope)
           self.win.displayCompilerData (self.sourceEdit, compiler.global_scope)
 
        self.win.showVariable ("builder", self)
