@@ -165,7 +165,6 @@ class ViewWindow (MainWindow):
            ("&Python Documentation",  "https://docs.python.org/3/"),
            ("&Qt5 Documentation",     "https://doc.qt.io/qt-5/"),
            ("Py&Qt5 Documentation",   "https://www.riverbankcomputing.com/static/Docs/PyQt5/"),
-           ("&Boef Git",              "https://github.com/zdenekzc/boef"),
        ] :
            act = QAction (title, self)
            act.setIcon (findIcon ("help-browser"))
@@ -397,7 +396,8 @@ class ViewWindow (MainWindow):
        msg = ("boef — minimal PyQt5 editor\n\n"
               "Python " + sys.version.split () [0] + ", Qt " + qVersion () + "\n"
               "Project menu: run with C--, gcc build and run, gdb / LLDB debug\n"
-              "Examples menu: C-- examples")
+              "Examples menu: C-- examples\n\n"
+              "Git: https://github.com/zdenekzc/boef")
        QMessageBox.about (self, "About boef", msg)
 
 # --------------------------------------------------------------------------
