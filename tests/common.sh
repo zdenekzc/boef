@@ -32,7 +32,7 @@ EX=tests/examples
 
 PROGRAMS="dama jezdec avl btree veze classes strings defaults chars dtors floats objcopy pointers sequence dictionary dyncast quicksort heapsort"
 CMM_TESTS=$(cd cmm/tests-cmm 2> /dev/null && ls *.c | sed 's/\.c$//')   # dalsi testy C-- (conddecl)
-X86="dama jezdec quicksort heapsort veze avl btree classes dtors floats objcopy strings defaults chars dyncast sequence dictionary pointers $CMM_TESTS"
+X86="dama jezdec quicksort heapsort veze avl btree classes dtors floats objcopy strings defaults chars dyncast sequence dictionary pointers fixes $CMM_TESTS"
 # zdroje cmm (cmm.bin bez -I lokalni #include preskoci - jako cmm/cmm-self.sh)
 CMM_INC="-I $TOP/cmm -I $TOP/gram"
 GFILES=$(sed -n 's/#include "\(.*\.cc\)"/\1/p' gram/gram_all.cc 2> /dev/null)   # gram (cecko) v boef neni - prazdne

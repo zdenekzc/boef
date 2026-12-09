@@ -371,6 +371,8 @@ protected:
     int empty_label = 0;        // retezec "" (c_str prazdneho retezce)
     void copy_object (int dst, int src, long size, int tmp);
     void zero_mem (Memory m, long size);
+    bool aggregate_init (CmmType * type, int arg_count);
+    CmmInitList * aggregate_list (Sequence <CmmExpr *> & args);
     void set_vptr (int obj, CmmClass * cls, int tmp);
     void obj_calls_expr (CmmExpr * e, Sequence <CmmCallExpr *> & out);
     void obj_calls_stat (CmmItem * stat, Sequence <CmmCallExpr *> & out);

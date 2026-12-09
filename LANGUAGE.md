@@ -67,6 +67,8 @@ Důležité volby `cmm.bin`:
   referenci), pole (i vícerozměrná), ukazatele na funkce (`int (* f) (int)`).
 - `struct`, `class`, `union`, bitová pole (`int a : 3;`).
 - `nullptr`, `NULL`, `sizeof`.
+- `auto` s inicializací: typ výrazu (`auto d = 2.5;`, `auto & r = x;`, `auto * p = &x;`,
+  `const auto k = ...;`, `for (auto i = 0; ...)`).
 
 ## Výrazy a příkazy
 
@@ -79,7 +81,8 @@ Důležité volby `cmm.bin`:
   `continue`, `return`, `goto` a návěští.
 - Deklarace v podmínce: `if (int z = f (3)) ...` (i v `while`, `switch`).
 - Inicializace: `int a [4] = { 1, 2, 3, 4 };`, `P p = { 1, 2 };`, `P a [2] = { { 1, 2 }, { 3, 4 } };`.
-- `static` lokální proměnné, globální proměnné s inicializací (i voláním funkce).
+- `static` lokální proměnné, globální proměnné s inicializací (i voláním funkce,
+  objekty `P g = P (1, 2);`, `P g = mk ();`).
 - `new T`, `new T [n]`, `delete p`, `delete [] p`; také `malloc` / `free`.
 
 ## Funkce
@@ -117,11 +120,14 @@ public:
 - Konstruktory s inicializačním seznamem, přetížené konstruktory, kopírovací
   konstruktor `T (const T &)`, `operator =`, destruktory (volají se na konci bloku,
   při `delete` a při výjimce), dočasné objekty `T (args)`.
-- Jednoduchá dědičnost, volání metody báze `Base::f ()`, virtuální metody, `override`,
+- Struktura bez konstruktoru s argumenty: `P p (1, 2);`, `P (1, 2)`, `P { 1, 2 }`
+  (položky v pořadí, jako `P p = { 1, 2 };`).
+- Jednoduchá dědičnost (další báze jen prázdné, jinak chyba překladu), volání metody báze `Base::f ()`, virtuální metody, `override`,
   abstraktní metody `= 0`, virtuální destruktor.
 - `dynamic_cast <T *> (p)` (neúspěch => `nullptr`).
 - Přetížené operátory: `+ - * / % == != < > <= >= & | ^ << >> += -= *= /= %=`, unární
-  `- + ! ~`, `++` a `--`, `[]`, `=`; jako metoda i jako funkce mimo třídu.
+  `- + ! ~`, `++` a `--`, `[]`, `=`; jako metoda i jako funkce mimo třídu; `()` jen
+  jako metoda (`f (a, b)` pro objekt `f`).
 - Konverzní operátory `operator int ()`.
 - Objekty hodnotou: lokální proměnné, položky, parametry a návratové hodnoty
   (`P mk (int a)`, `double g (P p)`).
@@ -191,6 +197,8 @@ Vstup `cin >> x` není (použijte `scanf`, `fgets`).
 struct Err { int code; };
 try { Err e; e.code = 5; throw e; }
 catch (Err & e) { printf ("%d\n", e.code); }
+try { throw Err { 7 }; }                // i docasny objekt
+catch (Err e) { printf ("%d\n", e.code); }
 catch (...) { }
 throw;                                  // v obsluze: znovu vyhodit
 ```
@@ -202,8 +210,7 @@ Výjimky se přepíší na `setjmp` / `longjmp` (`cminirt.c`).
 
 ## Co C-- neumí
 
-Ověřeno na současném `cmm.bin`. Některé konstrukce se přeloží, ale dají špatný výsledek,
-na ty pozor.
+Ověřeno na současném `cmm.bin`. Nepodporované konstrukce ohlásí chybu překladu.
 
 | konstrukce | chování |
 |---|---|
@@ -213,10 +220,10 @@ na ty pozor.
 | vlastní funkce s `...` (`va_start`, `va_arg`) | nepřeloží se nebo nejde slinkovat |
 | `for (int x : pole)` | jen nad `Sequence` |
 | inicializace složenými závorkami `T x { 9 };` | chyba překladu (`T x = { 9 };` funguje) |
-| **`throw T { 5 };`** | přeloží se, ale zachycená hodnota je špatná (0) |
-| **`auto`** | odvodí vždy `int`: `auto y = 2.5;` dá 2 |
-| **vícenásobná dědičnost** | přeloží se, ale položky druhé báze mají špatné hodnoty |
-| **`operator ()`** | přeloží se, program spadne (segmentation fault) |
+| vícenásobná dědičnost (druhá báze s položkami nebo virtuálními metodami) | chyba překladu „Multiple inheritance is not supported“ |
+| `new P (1, 2)` pro strukturu bez konstruktoru | chyba překladu (`P * p = new P; ...`) |
+| `static P s = mk ();` (statický objekt z výrazu) | chyba překladu (`static P s = P (1, 2);` funguje) |
+| volání objektu třídy bez `operator ()` | chyba překladu „Call of object without operator ()“ |
 | `--plain-containers` | chybí `cmm/lib/cmm-containers.h` |
 
 ## Příklady

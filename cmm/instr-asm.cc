@@ -1741,6 +1741,8 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
          CmmExpr * fp = call->left;
          while (fp->kind == subexprExpr || fp->kind == derefExpr)
             fp = fp->kind == subexprExpr ? fp->toSubexprExpr ()->param : fp->toDerefExpr ()->param;
+         if (class_of_type (fp->item_type) != nullptr && ! is_pointer_type (fp->item_type))
+            fail ("Call of object without operator () (asm): " + get_simple_name (fp));
          target.kind = CALL_POINTER;
          target.pointer = fp;
       }
@@ -3257,7 +3259,8 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
    }
    if (v->global)
    {
-      if (! is_ref_decl (decl) && (object_needs (decl->item_type, true) || object_needs (decl->item_type, false)))
+      if (! is_ref_decl (decl) && (object_needs (decl->item_type, true) || object_needs (decl->item_type, false) ||
+                                   aggregate_init (decl->item_type, decl->construction_list.size ())))
          static_object (decl);
       return;
    }
@@ -3317,7 +3320,9 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
             int cnt = param_count (ctors.get (i), req);
             if (req <= 1 && cnt >= 1) one = true;
          }
-         if (! one) src = decl->construction_list.get (0);
+         // Outer x (inner) u agregatu bez konstruktoru: polozka, ne kopie (aggregate_init)
+         if (! one && (ctors.size () > 0 || complete_class (class_of_type (decl->construction_list.get (0)->item_type)) == complete_class (cls)))
+            src = decl->construction_list.get (0);
       }
       if (src != nullptr)
       {
@@ -3359,6 +3364,15 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
          dtor_vars.add (dv);   // kontejner bez inicializace: cm_drop na konci bloku
       }
    }
+   // T x (a, b), T x {a, b}, docasny objekt T {a, b} (cm_tN, resolve_temps) - trida bez
+   // konstruktoru: polozky v poradi (jako T x = {a, b}), zbytek nulovy
+   bool aggregate = ! v->is_ref && aggregate_init (decl->item_type, decl->construction_list.size ());
+   if (aggregate && ! object_needs (decl->item_type, true) && ! object_needs (decl->item_type, false))
+   {
+      zero_mem (var_mem (v), decl_size (decl));
+      init_local (var_mem (v), decl->item_type, aggregate_list (decl->construction_list));
+      return;
+   }
    if (! v->is_ref && (object_needs (decl->item_type, true) || object_needs (decl->item_type, false)))
    {
       // objekt, pole objektu: konstruktor, destruktor na konci bloku
@@ -3367,7 +3381,7 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
       Sequence <CmmExpr *> args;
       for (int i = 0; i < decl->construction_list.size (); i++)
          args.add (decl->construction_list.get (i));
-      construct_object (loc, decl->item_type, args);
+      construct_object (loc, decl->item_type, args);   // i agregat T x (a, b)
       if (object_needs (decl->item_type, false))
       {
          DtorVar dv;
@@ -3408,6 +3422,52 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
          store (var_mem (v), rax, v->is_ref ? nullptr : decl->item_type);
       }
    }
+}
+
+/* trida (i se svymi bazemi) bez polozek a virtualnich metod */
+static bool empty_class (CmmClass * cls, int depth = 0)
+{
+   if (cls == nullptr || depth > 50) return true;
+   if (has_vptr (cls) || is_cpp_class (cls)) return false;
+   if (cls->members != nullptr)
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * d = item->toSimpleDecl ())
+            if (is_field (d)) return false;
+   if (cls->base_list != nullptr)
+      for (CmmBaseItem * b = cls->base_list->first; b != nullptr; b = b->next)
+         if (b->from_cls != nullptr && ! empty_class (complete_class (convClass (b->from_cls->item_decl)), depth + 1))
+            return false;
+   return true;
+}
+
+/* trida bez uzivatelskeho konstruktoru inicializovana argumenty (T x (a, b), T {a, b}):
+   agregat - polozky v poradi */
+bool AsmModule::aggregate_init (CmmType * type, int arg_count)
+{
+   if (arg_count <= 0 || is_string_type (type) || cont_kind (type) != "") return false;
+   CmmClass * cls = complete_class (class_of_type (type));
+   if (cls == nullptr || is_cpp_class (cls)) return false;
+   Sequence <CmmSimpleDecl *> ctors;
+   constructors (cls, ctors);
+   if (ctors.size () > 0) return false;
+   if (base_class (cls) != nullptr && ! empty_class (base_class (cls)))
+      fail ("Aggregate initialization of derived class is not supported (asm): " + cls->item_name);
+   return true;
+}
+
+/* argumenty T (a, b) jako seznam { a, b } pro init_local */
+CmmInitList * AsmModule::aggregate_list (Sequence <CmmExpr *> & args)
+{
+   CmmInitList * list = new CmmInitList;
+   list->kind = initList;
+   for (int i = 0; i < args.size (); i++)
+   {
+      CmmInitSimple * s = new CmmInitSimple;
+      s->kind = initSimple;
+      s->inner_expr = args.get (i);
+      list->add (s);
+   }
+   return list;
 }
 
 /* inicializace seznamem na miste m: pole, struktura (polozky v poradi), hodnota */
@@ -4731,6 +4791,14 @@ void AsmModule::call_ctor (CmmClass * cls, SelfArg & self, Sequence <CmmExpr *> 
 void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr *> & args)
 {
    CmmClass * cls = class_of_type (type);
+   if (cls != nullptr && aggregate_init (type, args.size ()))
+   {
+      // trida bez konstruktoru s argumenty: implicitni konstruktor (vptr, polozky), pak polozky v poradi
+      Sequence <CmmExpr *> none;
+      construct_object (loc, type, none);
+      init_local (loc.mem, type, aggregate_list (args));
+      return;
+   }
    if (cls != nullptr)
    {
       if (! needs_ctor (cls)) return;
@@ -5274,6 +5342,12 @@ void AsmModule::code_destructor (CmmClass * cls)
 
 void AsmModule::code_class (CmmClass * cls)
 {
+   // rozlozeni objektu zna jen prvni bazi (cmm-classes.cc base_class, c_class_layout):
+   // dalsi baze jen prazdna (bez polozek a virtualnich metod), jinak chyba (ne spatny kod)
+   if (cls->base_list != nullptr && cls->base_list->first != nullptr)
+      for (CmmBaseItem * b = cls->base_list->first->next; b != nullptr; b = b->next)
+         if (b->from_cls != nullptr && ! empty_class (complete_class (convClass (b->from_cls->item_decl))))
+            fail ("Multiple inheritance is not supported (asm): " + cls->item_name);
    class_layout (cls);
    Sequence <CmmSimpleDecl *> ctors;
    constructors (cls, ctors);
@@ -5556,9 +5630,10 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       CmmSimpleDecl * d = vars.get (i);
       global_variable (d);
       global_defs [d->item_name] = d;
-      bool aggregate_init = d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr;
-      if (! is_ref_decl (d) && ! aggregate_init &&
-          (object_needs (d->item_type, true) || object_needs (d->item_type, false)))
+      bool list_init = d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr;
+      if (! is_ref_decl (d) && ! list_init &&
+          (object_needs (d->item_type, true) || object_needs (d->item_type, false) ||
+           aggregate_init (d->item_type, d->construction_list.size ())))   // T g (a, b) - polozky na zacatku main
          global_objects.add (d);
    }
 
@@ -5634,6 +5709,10 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       a_data_begin (v->label, ! data_static.get (i) && ! internal);
       CmmInitItem * init = decl->init != nullptr ? decl->init->value : nullptr;
       long used = 0;
+      if (init != nullptr && init->toInitSimple () != nullptr && is_value_type (decl->item_type) &&
+          ! is_string_type (decl->item_type) && cont_kind (decl->item_type) == "" &&
+          ! (class_of_type (decl->item_type) != nullptr && is_cpp_class (class_of_type (decl->item_type))))
+         fail ("Global object initialization is not supported (asm): " + decl->item_name);   // comp.cc global_object_init
       // seznam { ... } i pro tridy (agregat bez konstruktoru - pole struktur s string)
       if (init != nullptr && (! is_object_type (decl->item_type) || init->toInitList () != nullptr))
       {

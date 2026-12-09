@@ -218,6 +218,7 @@ public:
    CmmType * type_from_decl (CmmDecl * decl);
    CmmType * type_from_expr (CmmItem * expr);
    CmmType * declared_type (CmmItem * type_spec, CmmDeclarator * declarator);
+   CmmType * auto_type (CmmSimpleDecl * decl);   // auto x = expr => typ vyrazu
    CmmType * get_declarator_type (CmmType * init_type, CmmDeclarator * declarator);
 
    /* statements */

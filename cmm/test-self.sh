@@ -23,7 +23,7 @@ rm -rf $T; mkdir -p $T
 gcc -std=gnu11 -w -c ../cminirt/cminirt.c -o $T/cminirt.o || exit 1
 ok=0; bad=""
 # jako X86 v ../tests/common.sh
-for p in dama jezdec quicksort heapsort veze avl btree classes dtors floats objcopy strings defaults chars dyncast sequence dictionary pointers
+for p in dama jezdec quicksort heapsort veze avl btree classes dtors floats objcopy strings defaults chars dyncast sequence dictionary pointers fixes
 do
    f=$EX/$p.cc
    if $S1/cmm-self.bin --pasm $T/$p.asm $f > $T/$p.log 2>&1 &&

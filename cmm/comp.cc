@@ -1217,6 +1217,8 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
 
    // type
    simple_item->item_type = declared_type (simple_item->type_spec, declarator);
+   if (CmmType * deduced = auto_type (simple_item))
+      simple_item->item_type = deduced;
    simple_item->template_instance = get_template_instance (simple_item->type_spec);
 
    // constructor
@@ -2043,6 +2045,41 @@ CmmType * CmmCompiler::declared_type (CmmItem * type_spec, CmmDeclarator * decla
    return get_declarator_type (init_type, declarator);
 }
 
+/* cecko: auto x = expr; auto & r = x; auto * p = &x; const auto x = ... => typ
+   z inicializatoru (bez reference a const na nejvyssi urovni); bez inicializatoru
+   nebo s neznamym typem vyrazu nullptr (zustane drivejsi typ) */
+CmmType * CmmCompiler::auto_type (CmmSimpleDecl * decl)
+{
+   CmmItem * spec = decl->type_spec;
+   while (spec != nullptr)
+   {
+      if (CmmDeclSpec * ds = spec->toDeclSpec ()) spec = ds->type_spec;
+      else if (CmmConstSpecifier * c = spec->toConstSpecifier ()) spec = c->type_spec;
+      else if (CmmVolatileSpecifier * v = spec->toVolatileSpecifier ()) spec = v->type_spec;
+      else break;
+   }
+   CmmSimpleName * name = spec == nullptr ? nullptr : spec->toSimpleName ();
+   if (name == nullptr || name->id != "auto" || name->item_decl != nullptr) return nullptr;
+   if (decl->init == nullptr || decl->init->value == nullptr) return nullptr;
+   CmmInitSimple * simple = decl->init->value->toInitSimple ();
+   if (simple == nullptr || simple->inner_expr == nullptr) return nullptr;
+   CmmExpr * value = simple->inner_expr;
+   CmmType * t = strip_cv (value->item_type);
+   if (CmmCallExpr * call = value->toCallExpr ())
+      if (call->left != nullptr && call->left->type_flag)
+         t = type_from_expr (call->left);   // auto s = string ("abc"); auto p = P (1, 2);
+   if (t == nullptr) return nullptr;
+   CmmDeclarator * d = decl->declarator;
+   if (d != nullptr && d->kind == pointerDeclarator)
+   {
+      // auto * p = &x: typ vyrazu T * => auto je T
+      CmmPointerDeclarator * p = t->toPointerDeclarator ();
+      if (p == nullptr) return nullptr;
+      t = p->type_from;
+   }
+   return get_declarator_type (t, d);
+}
+
 CmmType * CmmCompiler::get_declarator_type (CmmType * init_type, CmmDeclarator * declarator)
 {
    CmmType * result = init_type;
@@ -2619,6 +2656,8 @@ void CmmCompiler::on_base_name (CmmName * qual_name)
           custom_unknown_name (simple_name, decl);
       if (decl == nullptr && template_type_params.contains (id))
           qual_name->type_flag = true;
+      if (decl == nullptr && id == "auto")
+          qual_name->type_flag = true;   // cecko: auto x = ...; for (auto i = 0; ...); auto * p (comp.cc auto_type)
    }
    else if (qual_name->kind == compoundName)
    {
@@ -5801,6 +5840,38 @@ static bool dynamic_init (CmmExpr * e)
    return false;
 }
 
+/* globalni objekt tridy C-- s inicializaci vyrazem (data ji neobsahuji):
+   T g = T (a, b); T g = T {a, b}; => T g (a, b) (konstruktor nebo polozky na zacatku main);
+   T g = f (); T g = h; u tridy bez vlastniho kopirovani a prirazeni => g = f (); na zacatku
+   main (pres lower_global_inits); jinak zustane a generator ohlasi chybu */
+static bool user_assign (CmmClass * cls)
+{
+   for (CmmItem * m = cls->members != nullptr ? cls->members->first : nullptr; m != nullptr; m = m->next)
+      if (CmmSimpleDecl * f = m->toSimpleDecl ())
+         if (f->item_name == "operator_assign" || f->item_name == "operator=") return true;
+   return false;
+}
+
+static bool global_object_init (CmmSimpleDecl * d, CmmExpr * & v)
+{
+   CmmClass * cls = complete_class (class_of_type (d->item_type));
+   if (cls == nullptr || is_cpp_class (cls) || is_string_class (cls) || is_container_class (cls) ||
+       is_array_type (d->item_type) || is_pointer_type (d->item_type))
+      return false;
+   CmmClass * tc = temp_class (v);
+   if (tc != nullptr && tc == cls && d->construction_list.size () == 0)
+   {
+      CmmCallExpr * call = v->toCallExpr ();
+      if (call->param_list != nullptr)
+         for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)
+            if (CmmExpr * x = a->toExpr ()) d->construction_list.add (x);
+      d->init = nullptr;
+      return true;
+   }
+   if (user_copy_ctor (cls) != nullptr || user_assign (cls)) return true;   // chyba v generatoru
+   return false;   // prirazeni na zacatku main
+}
+
 void lower_global_inits (CmmItemSect * list)
 {
    if (list == nullptr) return;
@@ -5817,11 +5888,20 @@ void lower_global_inits (CmmItemSect * list)
       CmmSimpleDecl * d = item->toSimpleDecl ();
       if (d == nullptr || d->is_function || is_func_decl (d) || d->body != nullptr || is_ref_decl (d)) continue;
       CmmExpr * v = simple_init (d);
-      if (v == nullptr || ! dynamic_init (v)) continue;
+      if (v == nullptr) continue;
+      if (global_object_init (d, v)) continue;
+      bool obj_init = class_of_type (d->item_type) != nullptr && ! is_pointer_type (d->item_type);
+      if (! dynamic_init (v) && ! obj_init) continue;   // objekt: hodnota vzdy az v main
       CmmType * t = strip_type (d->item_type);
-      if (t == nullptr || is_string_type (d->item_type) || class_of_type (d->item_type) != nullptr ||
+      bool object = class_of_type (d->item_type) != nullptr && ! is_pointer_type (d->item_type);
+      if (t == nullptr || is_string_type (d->item_type) || (class_of_type (d->item_type) != nullptr && ! object) ||
           is_array_type (d->item_type) || cont_of_typespec (d->type_spec) != nullptr)
          continue;
+      if (object)
+      {
+         CmmClass * oc = complete_class (class_of_type (d->item_type));
+         if (oc == nullptr || is_cpp_class (oc) || is_string_class (oc) || is_container_class (oc)) continue;
+      }
       CmmSimpleName * n = new CmmSimpleName;
       n->id = d->item_name;
       n->item_decl = d;
@@ -6127,11 +6207,12 @@ bool resolve_conversions (CmmItemSect * list)
                    =>  operator_add (a, b)     funkce mimo tridu
            -a      =>  a.operator_neg ()   /   operator_neg (a)
            a [i]   =>  a.operator_index (i)
+           f (x)   =>  f.operator_call (x)     (operator (), jen metoda)
            a ++    =>  a.operator_postinc (0)
         metoda nebo funkce - lepsi shoda argumentu (ov_score); pretizene varianty
         (operator+ (const P &), operator+ (int)) pak vybere resolve_overloads.
    Dal uz jsou to obycejna volani - generatory operatory neznaji.
-   Nepodporuje se: operator= (prirazeni zustava kopii), operator (), operator ->,
+   Nepodporuje se: operator= (prirazeni zustava kopii), operator ->,
    konverze (operator int ()), new / delete, operator<< s cout (lower_streams).
 
    ====================================================================== */
@@ -6181,12 +6262,14 @@ static string op_special_suffix (CmmSpecialFuction * sf)
    if (sf->spec_inc) return "inc";
    if (sf->spec_dec) return "dec";
    if (sf->spec_index) return "index";
+   if (sf->spec_call) return "call";
    return "";
 }
 
 /* jmeno funkce operatoru podle poctu operandu (u metody i objekt), "" = nepodporovany */
 static string op_func_name (string suffix, int operands)
 {
+   if (suffix == "call") return "operator_call";   // f (a, b) - libovolny pocet parametru
    if (operands == 1)
    {
       if (suffix == "mul") return "operator_deref";   // T & operator* () - iterator (Qt 2 QValueListIterator)
@@ -6508,10 +6591,22 @@ public:
       if (CmmExpr * c = functional_cast (e)) return c;
       if (count == 0) return e;
       string name = op_expr_name (e->kind);
+      CmmCallExpr * fcall = e->toCallExpr ();
+      if (fcall != nullptr && fcall->left != nullptr && ! fcall->left->type_flag &&
+          fcall->left->kind != specialName && op_class (fcall->left) != nullptr &&
+          (fcall->left->item_decl == nullptr || fcall->left->item_decl->toClass () == nullptr))
+         name = "operator_call";   // f (a, b) pro objekt f tridy C-- => f.operator_call (a, b)
       if (name == "") return e;
       CmmExpr * obj = nullptr;
       Sequence <CmmExpr *> rest;     // dalsi argumenty (bez objektu)
-      if (CmmIndexExpr * ix = e->toIndexExpr ())
+      if (name == "operator_call")
+      {
+         obj = fcall->left;
+         if (fcall->param_list != nullptr)
+            for (CmmItem * a = fcall->param_list->first; a != nullptr; a = a->next)
+               if (CmmExpr * x = a->toExpr ()) rest.add (x);
+      }
+      else if (CmmIndexExpr * ix = e->toIndexExpr ())
       {
          obj = ix->left;
          if (ix->param_list != nullptr)
@@ -6559,7 +6654,7 @@ public:
       // funkce mimo tridu
       CmmSimpleDecl * ff = nullptr;
       int sf = -1;
-      if (e->kind != indexExpr)
+      if (e->kind != indexExpr && name != "operator_call")
       {
          Sequence <CmmExpr *> all;
          all.add (obj);
@@ -6610,7 +6705,7 @@ public:
       for (int i = 0; i < rest.size (); i++)
       {
          CmmExpr * x = rest.get (i);
-         if (x->up != nullptr) x->remove ();     // a [i] - argument ze seznamu indexu
+         if (x->up != nullptr) x->remove ();     // a [i], f (x) - argument z puvodniho seznamu
          call->param_list->add (x);
       }
       call->item_type = op_result_type (f);
