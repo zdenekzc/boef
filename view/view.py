@@ -102,6 +102,11 @@ class ViewWindow (MainWindow):
                               self.run_cmm_file ("pasm"))
        menu.addAction (act)
 
+       act = QAction ("Debug with &LLDB", self)
+       act.setIcon (findIcon ("debug-run"))
+       act.triggered.connect (self.debug_lldb)
+       menu.addAction (act)
+
        menu.addSeparator ()
 
        act = QAction ("Run &Python File", self)
@@ -116,16 +121,10 @@ class ViewWindow (MainWindow):
        act.triggered.connect (self.run_cpp_file)
        menu.addAction (act)
 
-       act = QAction ("&Debug C++ File", self)
+       act = QAction ("&Debug C++ File using GDB", self)
        act.setIcon (findIcon ("kbugbuster"))
        act.setShortcut ("Shift+F9")
        act.triggered.connect (self.debug_cpp_file)
-       menu.addAction (act)
-
-       act = QAction ("Debug with &LLDB", self)
-       act.setIcon (findIcon ("debug-run"))
-       act.setShortcut ("Ctrl+F5")
-       act.triggered.connect (self.debug_lldb)
        menu.addAction (act)
 
        menu.addSeparator ()
@@ -336,7 +335,15 @@ class ViewWindow (MainWindow):
        if ext in (".c", ".cc", ".cpp", ".cxx") :
           options  = readEmbeddedOptions (fileName)
           compiler = "g++" if ext in (".cc", ".cpp", ".cxx") else "gcc"
-          self.runCommand (compiler + " -g " + options + " " + fileName + " -o " + binary)
+          # synchronous: the binary must exist before Create Target
+          cmd = [compiler, "-g"] + options.split () + [fileName, "-o", binary]
+          print ("RUN:", " ".join (cmd))
+          proc = subprocess.run (cmd, capture_output = True, text = True, cwd = root)
+          sys.stdout.write (proc.stdout)
+          sys.stdout.write (proc.stderr)
+          if proc.returncode != 0 :
+             print ("compile failed — see the output above")
+             return
           target = binary
        else :
           target = fileName

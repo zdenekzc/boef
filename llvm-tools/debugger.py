@@ -483,13 +483,6 @@ class LLDBFrontend(QtWidgets.QMainWindow):
                     self.log(f"[!] Could not re-apply breakpoint at {bp_path}:{bp_line}")
 
             self.update_globals()
-
-            # Debugging starts right away: run the program now — the
-            # breakpoint on main stops it inside the user's code with the
-            # source visible (locals, watches, disassembly all live).
-            # Only on the first CreateTarget; a re-load keeps the state.
-            if not (self.process and self.process.IsValid ()):
-               self.run_target ()
         else:
             self.log(f"[!] Failed to create target: {path}")
             self.status.showMessage("Failed to create target", 3000)
@@ -857,7 +850,12 @@ class LLDBFrontend(QtWidgets.QMainWindow):
 
     # --- SBValue -> tree item ---
 
-    def _value_to_item(self, name, v):
+    # Linked structures (trees, lists: node -> pointer -> node ...) have no
+    # end, so the tree of children is cut at a fixed depth and width.
+    VALUE_MAX_DEPTH = 4
+    VALUE_MAX_CHILDREN = 256
+
+    def _value_to_item(self, name, v, depth=0):
         if not v or not v.IsValid():
             return QtWidgets.QTreeWidgetItem([name, "<invalid>", ""])
 
@@ -874,9 +872,14 @@ class LLDBFrontend(QtWidgets.QMainWindow):
 
         item = QtWidgets.QTreeWidgetItem([name, type_name, value])
 
-        for i in range(v.GetNumChildren()):
-            child = v.GetChildAtIndex(i)
-            item.addChild(self._value_to_item(child.GetName(), child))
+        if depth < self.VALUE_MAX_DEPTH:
+            count = v.GetNumChildren()
+            for i in range(min(count, self.VALUE_MAX_CHILDREN)):
+                child = v.GetChildAtIndex(i)
+                item.addChild(self._value_to_item(child.GetName(), child, depth + 1))
+            if count > self.VALUE_MAX_CHILDREN:
+                item.addChild(QtWidgets.QTreeWidgetItem(
+                    ["...", "", f"{count - self.VALUE_MAX_CHILDREN} more"]))
 
         return item
 
@@ -1189,7 +1192,7 @@ def main():
     sys.exit(app.exec_())
 
 
-# --------------- Embedded entry point used by 10-edit Project menu ---------------
+# --------------- Embedded entry point used by view.py Project menu ---------------
 #
 # Opens a debugger window parented to `parent` (so it follows its lifetime)
 # with `binary_path` pre-filled. Keeps the window alive by stashing it on
@@ -1216,8 +1219,8 @@ def openDebugger (parent, binary_path = "") :
         win.binary_edit.setText (binary_path)
     win.show ()
     if binary_path :
-        # debugging starts right away: CreateTarget sets the breakpoint on
-        # main and runs the program (it stops there with the source shown)
+        # Create Target right after the start: it sets the breakpoint on
+        # main and shows its source; Run starts the program
         win.create_target ()
     # Keep a reference so the window survives after openDebugger() returns.
     if parent is not None :
