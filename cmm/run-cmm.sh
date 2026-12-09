@@ -3,16 +3,16 @@
 #
 #   backend: pasm (vychozi), py, t
 #     pasm  - cmm.bin --pasm => .asm + .o (vlastni assembler pasm),
-#             gcc -no-pie s cminirt.c, spusteni
+#             gcc -no-pie s cminirt.c, spusteni; navic <jmeno>.dump
+#             (--dump-decl --dump-ast: zalozky Classes a Tree ve view.py)
 #     py    - cmm.bin --c2py => Python (experiment) - jen prevod, nespousti se
 #     t     - cmm.bin (ToCpp, c2cpp.cc) => C++ do <jmeno>.t.cpp - jen prevod,
 #             nespousti se; parser v tomto modu neumi #include, zdroj tedy
 #             musi byt samostatny (viz cmm_main.cc, vetev bez backendu)
 #
 # Vystupy v _output/<adresar zdroje>/, zdrojovy adresar zustava cisty.
-# Pouziva view.py (Project menu: Run C-- File using pasm, Run T File,
-# Convert to Python); cmm.bin hleda systemove hlavicky C-- v adresari
-# include vedle sebe.
+# Pouziva view.py (Project menu: Run with C--); cmm.bin hleda systemove
+# hlavicky C-- v adresari include vedle sebe.
 #
 #   sh cmm/run-cmm.sh pasm tests/examples/btree.cc
 
@@ -32,7 +32,10 @@ mkdir -p "$dir"
 
 case $GEN in
    pasm)
-      ./cmm/cmm.bin --pasm "$dir/$name.asm" "$src" || exit 1
+      # --dump-*: strom deklaraci a AST pro zalozky Classes a Tree ve view.py
+      rm -f "$dir/$name.dump"
+      ./cmm/cmm.bin --dump-decl --dump-ast --dump-out "$dir/$name.dump" \
+                    --pasm "$dir/$name.asm" "$src" || exit 1
       [ -s "$dir/$name.o" ] || { echo "run-cmm.sh: chybi objekt $dir/$name.o"; exit 1; }
       gcc -no-pie "$dir/$name.o" cminirt/cminirt.c -o "$dir/$name.bin" -lm || exit 1
       "$dir/$name.bin"

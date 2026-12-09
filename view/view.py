@@ -244,6 +244,26 @@ class ViewWindow (MainWindow):
           script = os.path.join (root, "cmm", "run-cmm.sh")
           self.runCommand ("sh " + _shell_quote (script) + " " + backend +
                            " " + _shell_quote (fileName))
+          # after the compilation: declarations and AST from the dump
+          # (cmm.bin --dump-decl --dump-ast, run-cmm.sh) => Classes and Tree
+          dump = os.path.join (root, "_output",
+                               os.path.basename (os.path.dirname (fileName)),
+                               os.path.splitext (os.path.basename (fileName)) [0] + ".dump")
+          self.info.process.finished.connect (
+             lambda *_a, dump = dump, root = root : self.showCmmDump (dump, root))
+
+   def showCmmDump (self, dump, root) :
+       "Fill the Classes tab (declarations) and the Tree tab (AST) from a cmm dump."
+       if not os.path.isfile (dump) :
+          self.classes.clear ()
+          self.tree.clear ()
+          print ("no dump (compilation failed?):", dump)
+          return
+       from cmm_dump import showDump
+       decl_cnt, ast_cnt = showDump (self, dump, root)
+       self.showStatus ("C-- dump: " + str (decl_cnt) + " declarations, " +
+                        str (ast_cnt) + " AST items (" + dump + ")")
+       self.leftTabs.setCurrentWidget (self.classes)   # editor keeps the focus
 
    def outputBinary (self, fileName) :
        "Map src 'foo/bar.cc' -> '_output/bar.bin' (.exe on Windows)."
