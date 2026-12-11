@@ -94,7 +94,7 @@ note "ISO: $ISO"
 mkdir -p "$WORK"
 isoinfo -R -i "$ISO" -x /kernel > "$WORK/kernel.orig" || die "cannot extract kernel from $ISO"
 isoinfo -R -i "$ISO" -x /ramdisk.igz > "$WORK/ramdisk.igz" || die "cannot extract ramdisk.igz"
-gzip -dc "$WORK/ramdisk.igz" | tar xf - -C "$WORK" lib/crt0.o lib/crti.o lib/crtn.o lib/libc.a \
+gzip -dc "$WORK/ramdisk.igz" | tar xf - -C "$WORK" lib usr/lib/libgcc_s.so usr/lib/libgcc_s.so.1 \
    src/lib/yutani.c src/lib/pex.c src/lib/hashmap.c src/lib/list.c 2> /dev/null \
    || die "the ISO ramdisk is missing lib/ or src/lib/ (not ToaruOS 2.3.2?)"
 
@@ -107,6 +107,13 @@ fi
 # the headers and the compat layer of the port may have changed since the sysroot was created
 cp -a "$TOARU_QT/sysroot/include/." "$SYSROOT/include/"
 TOARU_SYSROOT="$SYSROOT" TOARU_GCC_LOCAL="$GCC_LOCAL" sh "$TOARU_QT/scripts/build-compat.sh"
+# the dynamic runtime (ld.so, libc.so, libtoaru_*.so) for qview and the decorators
+rm -rf "$SYSROOT/dyn"
+mkdir -p "$SYSROOT/dyn"
+cp "$WORK"/lib/libc.so "$WORK"/lib/ld.so "$WORK"/lib/libm.so "$SYSROOT/dyn/"
+cp "$WORK"/lib/libtoaru_*.so "$SYSROOT/dyn/"
+cp "$WORK"/usr/lib/libgcc_s.so* "$SYSROOT/dyn/"
+ln -sf libgcc_s.so.1 "$SYSROOT/dyn/libgcc_s.so"
 
 # ---------------------------------------------------------------- 3) ToaruOS sources (Yutani client)
 if [ ! -f "$TOARU_SRC/yutani.c" ]; then

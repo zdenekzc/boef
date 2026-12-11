@@ -24,5 +24,14 @@ cp -a "$TMP/inc/." "$SF/include/"
 # added constants); they win over the extracted ones:
 cp -a "$HERE/sysroot/include/." "$SF/include/"
 
+# dynamic runtime for qview + ToaruOS decorations (ld.so, libc.so, libtoaru_*.so)
+isoinfo -R -i "$ISO" -x /ramdisk.igz > "$TMP/r.igz" || { echo "cannot extract ramdisk.igz"; exit 1; }
+mkdir -p "$TMP/dynroot" "$SF/dyn"
+gzip -dc "$TMP/r.igz" | tar xf - -C "$TMP/dynroot" lib usr/lib 2> /dev/null
+cp "$TMP/dynroot"/lib/libc.so "$TMP/dynroot"/lib/ld.so "$TMP/dynroot"/lib/libm.so "$SF/dyn/"
+cp "$TMP/dynroot"/lib/libtoaru_*.so "$SF/dyn/"
+cp "$TMP/dynroot"/usr/lib/libgcc_s.so* "$SF/dyn/" 2> /dev/null
+ln -sf libgcc_s.so.1 "$SF/dyn/libgcc_s.so"
+
 sh "$HERE/scripts/build-compat.sh"
 echo "sysroot: $SF"

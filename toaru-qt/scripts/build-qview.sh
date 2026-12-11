@@ -23,6 +23,8 @@ UTILS=$QVIEW/../utils
 ASM=$QVIEW/../asm
 OUT=${OUT:-$HERE/tests/build}
 BACKEND=${BACKEND:-yutani}
+LINK="$HERE/hybrid/toaru-gxx"
+RPATH=""
 GCC="$HERE/hybrid/toaru-gcc"
 GXX="$HERE/hybrid/toaru-gxx"
 mkdir -p "$OUT"
@@ -38,15 +40,19 @@ fi
 # the display backend
 case "$BACKEND" in
    yutani)
+      # dynamic ToaruOS program: the Yutani client and the decoration library are
+      # shared objects (ld.so, dlopen for the decoration theme)
+      DYN=${TOARU_SYSROOT:?set TOARU_SYSROOT for the dynamic build}/dyn
+      [ -f "$DYN/libc.so" ] || { echo "missing $DYN/libc.so (extract the runtime libraries)"; exit 1; }
       "$GCC" $DEF $INC -c "$HERE/cmfb/cmfb-yutani.c" -o "$OUT/cmfb-yutani.o"
-      for f in yutani pex hashmap list; do
-         "$GCC" -O2 -w -c "$SRC/$f.c" -o "$OUT/yutani-$f.o"
-      done
-      BACKEND_OBJS="$OUT/cmfb-yutani.o $OUT/yutani-yutani.o $OUT/yutani-pex.o $OUT/yutani-hashmap.o $OUT/yutani-list.o"
+      BACKEND_OBJS="$OUT/cmfb-yutani.o -L$DYN -ltoaru_decorations -ltoaru_yutani"
+      LINK="$HERE/hybrid/toaru-gxx-dyn"
+      RPATH="-Wl,-rpath-link,$DYN"
       ;;
    mem)
       "$GCC" $DEF $INC -c "$HERE/cmfb/cmfb-mem.c" -o "$OUT/cmfb-mem.o"
       BACKEND_OBJS="$OUT/cmfb-mem.o"
+      LINK="$GXX"
       ;;
    *) echo "BACKEND should be yutani or mem"; exit 1 ;;
 esac
@@ -83,7 +89,7 @@ for f in pasmlib code def expr inst key oth asmlist; do
    "$GCC" $DEF -I"$ASM" -c "$ASM/$f.c" -o "$OUT/asm_$f.o"
 done
 
-"$GXX" -std=gnu++11 "$OUT"/view-main.o "$OUT"/view.o "$OUT"/edit.o "$OUT"/tree.o \
+"$LINK" -std=gnu++11 $RPATH "$OUT"/view-main.o "$OUT"/view.o "$OUT"/edit.o "$OUT"/tree.o \
        "$OUT"/prop.o "$OUT"/info.o "$OUT"/opt.o "$OUT"/colorbutton.o "$OUT"/toolbutton.o \
        "$OUT"/code-utils.o "$OUT"/code-tree.o "$OUT"/code-comp.o "$OUT"/code-import.o \
        "$OUT"/qt-import.o "$OUT"/area.o "$OUT"/files.o "$OUT"/grep.o "$OUT"/moc_*.o \

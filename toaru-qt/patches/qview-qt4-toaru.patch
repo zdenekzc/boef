@@ -14,7 +14,7 @@ index c337eec..31c8c81 100644
  
  OPEN_NAMESPACE
 diff --git a/qview/view-main.cc b/qview/view-main.cc
-index 4429a1d..605f2d1 100644
+index 4429a1d..809c50a 100644
 --- a/qview/view-main.cc
 +++ b/qview/view-main.cc
 @@ -6,6 +6,10 @@
@@ -41,6 +41,16 @@ index 4429a1d..605f2d1 100644
  
      QDir dir;
      // dir.cd ("src"); // !?
+@@ -174,6 +183,9 @@ int main (int argc, char * argv [])
+     #endif
+ 
+     w.resize (1200, 800);
++#ifdef USE_CMFB
++    w.setWindowFlags (Qt::FramelessWindowHint);   /* the frame is drawn by the ToaruOS decorations */
++#endif
+     w.show ();
+ 
+     /* cecko: qview.bin --run-c | --run-nasm | --run-basic | --run-cmm | --run-py SOUBOR - akce Run bez obsluhy
 diff --git a/qview/view.cc b/qview/view.cc
 index fca3189..48278c1 100644
 --- a/qview/view.cc

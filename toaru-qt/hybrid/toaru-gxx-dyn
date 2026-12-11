@@ -1,0 +1,32 @@
+#!/bin/sh
+# toaru-gxx-dyn - like toaru-gxx, but the result is a DYNAMIC ToaruOS executable:
+# the host g++ compiles, Qt/libstdc++/libgcc stay static, libc comes from libc.so and
+# the program starts through /lib/ld.so (which also provides dlopen for decorators).
+#
+#   TOARU_SYSROOT=...   flat sysroot; $TOARU_SYSROOT/dyn holds libc.so, ld.so and the
+#                       libtoaru_*.so libraries extracted from the ISO
+#
+# The executable is linked at 0x40000000 (the ToaruOS convention for dynamic programs;
+# ld.so itself is at 0x3F000000 and the static programs live there).
+TC=${TOARU_GCC_LOCAL:-/abc/tiny/_library/gcc_local}
+SF=${TOARU_SYSROOT:?set TOARU_SYSROOT to the flat ToaruOS sysroot}
+DYN=$SF/dyn
+ELFPAD=${TOARU_ELFPAD:-/abc/tiny/scripts/toaru-elfpad.py}
+CXXVER=${TOARU_CXXVER:-10.3.0}
+HOSTINC=${TOARU_HOSTINC:-$(gcc -print-file-name=include)}
+CXXINC=$TC/x86_64-pc-toaru/include/c++/$CXXVER
+CXXTGT=$CXXINC/x86_64-pc-toaru
+FLAGS="-nostdinc -isystem $CXXINC -isystem $CXXTGT -isystem $SF/include -isystem $HOSTINC -fno-pie -fno-pic -fno-stack-protector -mno-red-zone -D__toaru__=1 -D__linux__=1"
+STD=-std=gnu++98
+for a in "$@"; do case "$a" in -std=*) STD= ;; esac; done
+for a in "$@"; do case "$a" in -c|-E|-S) exec g++ $FLAGS $STD -fpermissive -w "$@" ;; esac; done
+out=""
+prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then out="$a"; fi; prev="$a"; done
+g++ $FLAGS -nostdlib -Wl,--dynamic-linker=/lib/ld.so -Wl,-Ttext-segment=0x40000000 \
+   $SF/crt0.o $SF/crti.o $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/crtbegin.o "$@" \
+   $TC/x86_64-pc-toaru/lib/libstdc++.a $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/libgcc.a \
+   $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/libgcc_eh.a $SF/libtoaru-compat.a $SF/qsort.o \
+   -L$DYN -lc -lm \
+   $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/crtend.o $SF/crtn.o || exit 1
+if [ -n "$out" ] && [ -f "$out" ]; then python3 -I "$ELFPAD" "$out" "$out" || exit 1; fi

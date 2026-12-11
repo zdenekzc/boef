@@ -39,6 +39,26 @@ Cíl: Qt 4.4.3 (Embedded/QWS) přeložené pro ToaruOS a běžící v něm; nejd
 
 ## Jak to funguje
 
+### Dynamické linkování a dekorace
+
+qview je **dynamický** ToaruOS program (built `hybrid/toaru-gxx-dyn`): hostitelský
+g++ překládá, Qt a libstdc++/libgcc zůstávají statické, ale libc je `libc.so` a program
+startuje přes `/lib/ld.so` na adrese `0x40000000` (ld.so je na `0x3F000000`). Jen
+takový program má funkční `dlopen` — statická `libc.a` obsahuje jen stub, skutečný
+`dlopen` je v ld.so. Tomu odpovídá i `libtoaru_decorations.so`, která načítá téma
+`libtoaru_decor-fancy.so` přes `dlopen`.
+
+- Ze stock ramdisku se do `$SYSROOT/dyn` extrahuje `libc.so`, `ld.so`, `libm.so`,
+  všechny `libtoaru_*.so` a `libgcc_s.so` (dělá `make-sysroot.sh`/`run-toaru.sh`).
+- `qsort.o` z `compat/` se přidává i do dynamického odkazu: `libc.so` má stejný
+  rozbitý qsort jako `libc.a` (kopie pivotu) a Qt by se zacyklil.
+- Qt okno je `Qt::FramelessWindowHint`; rám kreslí `cmfb-yutani.c` do horních
+  `decor_bounds.top_height` řádků Yutani okna (`render_decorations`), Qt kreslí
+  do bufferu posunutého o titulní lištu a `cmfb_flush` posouvá souřadnice.
+  Myš v liště dostává `decor_handle_event()` (tažení, tlačítka, resize), zbytek Qt.
+
+## Qt 4.4.3 pro ToaruOS (statická část)
+
 Hybridní nástroj (`hybrid/toaru-gcc`, `hybrid/toaru-gxx`): překládá **hostitelský
 gcc/g++** (současný C++ v režimu `gnu++98 -fpermissive`, jak Qt 4.4.3 potřebuje) proti
 **hlavičkám ToaruOS** a linkuje s **cílovým runtime z cross gcc_local** (libstdc++,

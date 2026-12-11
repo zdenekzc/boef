@@ -1,45 +1,79 @@
 /* cmfb-yutani.c - cmfb.h over Yutani, the ToaruOS compositing window system
 
-   A window of the desktop is the frame buffer (Yutani hands out the window's backing
-   buffer in 0xAARRGGBB, exactly what cmfb.h wants), yutani_flip_region() shows the
-   changed rectangle, yutani_poll_async() delivers key and mouse events.
+   The Yutani window's backing buffer is the frame buffer (0xAARRGGBB, exactly what
+   cmfb.h wants), yutani_flip_region() shows changed rectangles and yutani_poll_async()
+   delivers key and mouse events.
 
-   The client library is part of ToaruOS as a shared object (libtoaru_yutani.so), so the
-   sources from the system (src/lib/{yutani,hashmap,list,pex,graphics,decorations}.c)
-   are compiled into the static program. */
+   The top rows of the window are the title bar of the ToaruOS client-side decoration
+   library (libtoaru_decorations.so, theme from WM_THEME - "fancy" is the default):
+   decorations are rendered there and decor_handle_event() gets the mouse events in
+   that area (drag, close, maximize, resize); Qt draws into the rest of the window
+   (qtview is built with Qt::FramelessWindowHint, so Qt/QWS adds no second frame).
+
+   Build: dynamic ToaruOS executable, linked with libtoaru_yutani.so and
+   libtoaru_decorations.so (see toaru-qt/hybrid/toaru-gxx-dyn). */
 
 #include "cmfb.h"
 
 #include <toaru/yutani.h>
 #include <toaru/kbd.h>
 #include <toaru/mouse.h>
+#include <toaru/graphics.h>
+#include <toaru/decorations.h>
 
 #include <stdlib.h>
 #include <string.h>
 
 static yutani_t * server;
 static yutani_window_t * window;
-static int dragging = 0;              /* a compositor-side window drag is in progress */
-static int previous_buttons = 0;
-static int drag_bar_height = 34;      /* the height of Qt's title bar (CMFB_DRAGBAR, 0 = off) */
+static gfx_context_t gfx;             /* for the decorations (the whole window) */
+static int content_top = 0;           /* height of the title bar */
+static int close_requested = 0;
+
+static void on_close (yutani_window_t * w)
+{
+   (void) w;
+   close_requested = 1;
+}
 
 unsigned int * cmfb_open (int width, int height)
 {
-   const char * drag_bar = getenv ("CMFB_DRAGBAR");
-   drag_bar_height = drag_bar ? atoi (drag_bar) : 34;
+   /* the theme decides the title bar height; ask for it before the window exists */
+   if (getenv ("WM_THEME") == 0) setenv ("WM_THEME", "fancy", 1);
+   const char * theme = getenv ("WM_THEME");
+   int guess = (theme != 0 && strcmp (theme, "simple") == 0) ? 24 : 33;
    server = yutani_init ();
    if (server == 0) return 0;
-   window = yutani_window_create (server, width, height);
+   window = yutani_window_create (server, width, height + guess);
    if (window == 0) return 0;
    yutani_window_advertise (server, window, "qview");
-   yutani_focus_window (server, window->wid);   /* keyboard without a click */
+   yutani_focus_window (server, window->wid);
+   window->focused = 1;
+
+   init_decorations ();
+   decor_set_close_callback (on_close);
+   struct decor_bounds bounds;
+   decor_get_bounds (window, & bounds);
+   content_top = bounds.top_height > 0 ? (int) bounds.top_height : guess;
+
+   memset (& gfx, 0, sizeof (gfx));
+   gfx.width = window->width;
+   gfx.height = window->height;
+   gfx.depth = 32;
+   gfx.size = window->width * window->height * 4;
+   gfx.stride = window->width * 4;
+   gfx._true_stride = gfx.stride;
+   gfx.buffer = window->buffer;
+   gfx.backbuffer = window->buffer;
+   render_decorations (window, & gfx, "qview");
+
    const char * warp = getenv ("CMFB_WARP");    /* CMFB_WARP=x,y - for tests */
    if (warp != 0)
    {
       int x = 0, y = 0;
       if (sscanf (warp, "%d,%d", & x, & y) == 2) yutani_window_warp_mouse (server, window, x, y);
    }
-   return (unsigned int *) window->buffer;
+   return (unsigned int *) (window->buffer + (size_t) content_top * gfx.stride);
 }
 
 void cmfb_close (void)
@@ -52,7 +86,7 @@ void cmfb_close (void)
 void cmfb_flush (int x, int y, int width, int height)
 {
    if (server != 0 && window != 0)
-      yutani_flip_region (server, window, x, y, width, height);
+      yutani_flip_region (server, window, x, y + content_top, width, height);
 }
 
 /* ToaruOS keycodes to Qt::Key values (cmfb.h CMFB_KEY_*); ToaruOS reports Enter
@@ -99,6 +133,17 @@ int cmfb_poll (CmFbEvent * event)
    if (server == 0) return 0;
    yutani_msg_t * msg = yutani_poll_async (server);
    if (msg == 0) return 0;
+
+   /* the decorations first: title bar drag, buttons, focus redraw */
+   int decor = decor_handle_event_flags (server, msg, DECOR_HANDLE_WINDOW_FOCUS);
+   if (decor == DECOR_REDRAW) render_decorations (window, & gfx, "qview");
+   if (close_requested)
+   {
+      event->kind = CMFB_QUIT;
+      free (msg);
+      return 1;
+   }
+
    int result = 0;
    switch (msg->type)
    {
@@ -121,30 +166,14 @@ int cmfb_poll (CmFbEvent * event)
       {
          struct yutani_msg_window_mouse_event * me = (struct yutani_msg_window_mouse_event *) msg->data;
          if (window != 0 && me->wid != window->wid) break;
+         if (me->new_y < content_top) break;   /* title bar: the decorator had it */
          event->kind = CMFB_MOUSE;
          event->x = me->new_x;
-         event->y = me->new_y;
+         event->y = me->new_y - content_top;
          event->buttons = 0;
          if (me->buttons & LEFT_CLICK) event->buttons |= CMFB_LEFT;
          if (me->buttons & RIGHT_CLICK) event->buttons |= CMFB_RIGHT;
          if (me->buttons & MIDDLE_CLICK) event->buttons |= CMFB_MIDDLE;
-         /* The title bar is drawn by Qt/QWS inside the Yutani window; a press on it
-            starts a compositor-side window drag (the same thing the ToaruOS decoration
-            library does).  The window buttons on the right stay Qt's. */
-         if (! dragging && ! (previous_buttons & CMFB_LEFT) && (event->buttons & CMFB_LEFT) &&
-             event->y >= 0 && event->y < drag_bar_height &&
-             event->x > 20 && event->x < (int) window->width - 80)
-         {
-            yutani_window_drag_start (server, window);
-            dragging = 1;
-         }
-         previous_buttons = event->buttons;
-         if (dragging)
-         {
-            if (! (event->buttons & CMFB_LEFT)) dragging = 0;
-            result = 0;
-            break;
-         }
          result = 1;
          break;
       }
