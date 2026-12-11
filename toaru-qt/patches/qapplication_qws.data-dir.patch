@@ -1,0 +1,19 @@
+--- a/src/gui/kernel/qapplication_qws.cpp
++++ b/src/gui/kernel/qapplication_qws.cpp
+@@ -202,12 +202,16 @@
+         qFatal("%s is not a directory", dataDir.constData());
+ 
+ #ifndef Q_OS_INTEGRITY
++#ifndef QT_NO_QWS_MULTIPROCESS
++    /* ToaruOS: QWS runs in one process (QT_NO_QWS_MULTIPROCESS), the data
++       directory is unused - another user (root vs local) may have created it */
+     if (buf.st_uid != getuid())
+         qFatal("Qt for Embedded Linux data directory is not owned by user %d", getuid());
+ 
+     if ((buf.st_mode & 0677) != 0600)
+         qFatal("Qt for Embedded Linux data directory has incorrect permissions: %s", dataDir.constData());
+ #endif
++#endif
+     dataDir += "/";
+ 
+     result = QString::fromLocal8Bit(dataDir);

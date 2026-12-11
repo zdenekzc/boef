@@ -39,6 +39,7 @@ apply()   # patch file
 }
 apply "$HERE/patches/zlib.q_zexport.patch"
 apply "$HERE/patches/qeventdispatcher_unix.pipe-drain.patch"
+apply "$HERE/patches/qapplication_qws.data-dir.patch"
 
 mkdir -p "$QTB"
 cd "$QTB"
