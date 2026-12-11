@@ -117,10 +117,9 @@ fi
 
 # ---------------------------------------------------------------- 4) Qt 4.4.3
 export TOARU_QT_BIN=$TOARU_QT/hybrid TOARU_GCC_LOCAL="$GCC_LOCAL" TOARU_SYSROOT="$SYSROOT"
-if [ ! -f "$QTB/lib/libQtGui.a" ] || [ ! -f "$QTB/lib/libQtCore.a" ]; then
-   note "building Qt 4.4.3 for ToaruOS (this takes a while)"
-   QT_SRC="$QT_SRC" QTB="$QTB" sh "$TOARU_QT/scripts/build-qt.sh" || die "Qt build failed"
-fi
+# build-qt.sh also applies the port patches; an existing build is only refreshed
+note "Qt 4.4.3 for ToaruOS (incremental build, patches applied)"
+QT_SRC="$QT_SRC" QTB="$QTB" sh "$TOARU_QT/scripts/build-qt.sh" || die "Qt build failed"
 
 # ---------------------------------------------------------------- 5) qview
 note "building qview for ToaruOS"
