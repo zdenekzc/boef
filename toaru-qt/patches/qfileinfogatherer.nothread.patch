@@ -1,0 +1,13 @@
+--- a/src/gui/dialogs/qfileinfogatherer.cpp
++++ b/src/gui/dialogs/qfileinfogatherer.cpp
+@@ -73,7 +73,9 @@
+     connect(watcher, SIGNAL(directoryChanged(const QString &)), this, SLOT(list(const QString &)));
+     connect(watcher, SIGNAL(fileChanged(const QString &)), this, SLOT(updateFile(const QString &)));
+ #endif
+-    start(LowPriority);
++    /* ToaruOS: list() fetches the directory synchronously already
++       (fetchExtendedInformation); the run() worker is unused and QThread is not
++       started (no threads on the ToaruOS port). */
+ }
+ 
+ /*!
