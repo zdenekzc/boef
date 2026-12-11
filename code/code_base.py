@@ -319,12 +319,16 @@ def initExtensionStat (self) :
 #    items
 #
 #    description
+#
+#    method showNavigator ()
 
 
 # class Editor
 #    // clang_cursor
 #    translation_unit
 #    compiler_data
+#    navigator_data
+#    navigator_tree
 
 # --------------------------------------------------------------------------
 

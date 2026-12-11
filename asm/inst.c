@@ -2473,7 +2473,7 @@ typedef uint64_t DirSet;
 /* PrefixSet = [iLock, iRep, iRepe, iRepne, iRepnz, iRepz] - viz CompileLineBody */
 
 /* mnoziny jako funkce - konstantni vyraz s posuny v inicializaci promenne
-   nezna cparser */
+   nezna cparser ani cmm --llvm */
 static DirSet NoSegSet (void)
 {
    return

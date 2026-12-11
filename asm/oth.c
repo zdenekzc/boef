@@ -459,6 +459,12 @@ void PublicDir (void)
       {
          StrSet (ref->extname, sizeof (ref->extname), chs);
          Insymbol ();
+         /* slaby symbol:  PUBLIC X 'jmeno' 'weak'  (instance sablon C--, cmm --weak-instances) */
+         if (CurSy == Chars && strcmp (chs, "weak") == 0)
+         {
+            ref->weak = true;
+            Insymbol ();
+         }
       }
    }
    while (!Stop ());

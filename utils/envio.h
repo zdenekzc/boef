@@ -365,6 +365,8 @@ class EnvInput : public TextInput
       string compiler_options;
 
    public:
+      bool tokenFromMacro; // last token comes from a macro expansion (cmm_main.cc preprocess_unit)
+
       bool getCondValue () { return condValue; }
       bool insideDirective () { return inside_directive; } // true => #if, #elif, #include ...
 

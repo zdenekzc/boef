@@ -11,11 +11,7 @@ using namespace std;
 
 OPEN_NAMESPACE
 
-#ifdef PYTHON_GRM
-typedef CmmBasicKind CmmKind;
-#else
 typedef CmmBasic_kind CmmKind;
-#endif
 
 /* ---------------------------------------------------------------------- */
 
@@ -220,6 +216,15 @@ void ToCpp::send_flexible_expr (CmmItem * param)
 void ToCpp::send_expr (CmmExpr * expr)
 {
    bool done = false;
+
+   // Box <int> navazane na tridu instance (sablony v AST, comp.cc tpl_instantiate_class)
+   if (expr != nullptr && expr->kind == templateName)
+      if (CmmClass * inst = convClass (expr->item_decl))
+         if (inst->template_decl == nullptr)
+         {
+            send (inst->mod_rename != "" ? inst->mod_rename : inst->item_name);
+            return;
+         }
 
    #if 0    
    if (expr->kind == newExpr)
@@ -459,6 +464,11 @@ void ToCpp::send_stat (CmmItem * stat)
     {
        // cout << "ARTIFICIAL" << endl;
        send_artificial (stat->toArtificialStat ());
+    }
+    else if (CmmMemberVisibility * vis = stat->toMemberVisibility ())
+    {
+       // cecko: public: / private: ve tride (CmmProduct::send_stat je nezna, jen send_member_item)
+       send_member_visibility (vis);
     }
     else if (stat->toClass () != nullptr || stat->toEnum () != nullptr ||
              stat->toTypedef () != nullptr || stat->toFriend () != nullptr ||
@@ -1127,7 +1137,10 @@ void ToInitCpp::place_variable (CmmSimpleDecl * var)
             custom_variable_setup (var);
             if (var->body != nullptr)
             {
-                send_declaration_list (var->body->body);
+                // cecko: virtualni send_stat (ne send_declaration_list => ToCpp::send_stat),
+                // aby ToQtCpp::send_stat zmenil obsluhu signalu  x->clicked { ... }  na connect
+                for (CmmItem * item = var->body->body->first; item != nullptr; item = item->next)
+                    send_stat (item);
                 style_empty_line ();
             }
         }

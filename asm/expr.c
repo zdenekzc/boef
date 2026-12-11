@@ -200,7 +200,7 @@ bool SourceEof (void)
 }
 
 /* readln (source, LineBuf) jako ve FPC: radka konci LF, CR nebo CR LF,
-   do LineBuf (string [160]) se ulozi nejvyse LineLen znaku, zbytek
+   do LineBuf (string [LineLen]) se ulozi nejvyse LineLen znaku, zbytek
    radky se preskoci */
 static void ReadLine (void)
 {

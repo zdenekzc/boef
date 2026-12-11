@@ -228,6 +228,7 @@ class Struct (object) :
         self.enum_list = [ ]
         self.tag_name = ""
         self.tag_value = ""
+        self.tag_values = [ ]  # vsechny tag hodnoty struktury (trida muze mit vic, jako gram: <set kind=...>)
         self.tag_defined = "" # tag_name for whole type hierarchy
         self.specific_tags = [ ] # tag_value(s) for specific alternatives
         self.conv_list = [ ]
@@ -270,6 +271,7 @@ class Method (object) :
         self.param_type = ""
         self.no_param = False
         self.is_bool = False
+        self.reference = False   # gram execute_on_new: parametr je reference (T * & item)
         self.rule_name = ""
         self.rule_list = [ ]
 
@@ -330,6 +332,7 @@ class Grammar (Lexer) :
        self.execute_on_fork_no_param = { }
        self.predicate_on_choose = { }
        self.execute_on_choose = { }
+       self.execute_on_new = { }   # gram: jednou pro novy uzel <new> v pravidle, parametr reference
 
        self.group_list = [ ]
 
@@ -494,7 +497,15 @@ class Grammar (Lexer) :
           class_type = self.declareStruct (type_name)
           field = self.findField (class_type, field_name)
           if field == None :
-             enum_name = type_name + field_name.capitalize ()
+             # gram konvence (options tag_remove/conv_func_remove): <Trida>_<pole>
+             # (CmmBasic_kind); jinak grm konvence <Trida><Pole> (CmmBasicKind);
+             # --gram-compat pouziva gram konvenci i bez options (jako gram)
+             if getattr (self, "gram_compat", False) or \
+                   self.option_dict.get ("tag_remove", "") != "" or \
+                   self.option_dict.get ("conv_func_remove", "") != "" :
+                enum_name = type_name + "_" + field_name
+             else :
+                enum_name = type_name + field_name.capitalize ()
              enum_type = self.declareEnumType (class_type, enum_name)
              self.declareEnumValue (enum_type, field_value)
              field = self.declareField (type_name, field_name, enum_name)
@@ -503,6 +514,11 @@ class Grammar (Lexer) :
              if field.enum_type == None :
                 self.error ("Field " + field.struct_type.type_name + "." + field_name + " is not enumerated")
              self.declareEnumValue (field.enum_type, field_value)
+             # hodnoty tagu podle vlastnika - trida muze mit vic tag hodnot
+             # (CmmBinaryExpr: binaryExpr, mulExpr, ... z <set kind=...>), jako gram
+             if field_name == self.structTagField (class_type) and \
+                   field_value not in class_type.tag_values :
+                class_type.tag_values.append (field_value)
 
    def declareTagField (self, type_name, field_name, field_value) :
        self.declareFieldValue (type_name, field_name, field_value)
@@ -512,8 +528,53 @@ class Grammar (Lexer) :
           self.error ("Struct " + type_name + " already has tag " + type.tag_name)
        type.tag_name = field_name
        type.tag_value = field_value
+       if field_value not in type.tag_values :
+          type.tag_values.append (field_value)
 
        self.defineTag (type, field_name)
+
+   def structTagField (self, type) :
+       "jmeno tag pole struktury - i zdedeneho z baze (kind je v CmmBasic)"
+       t = type
+       while t != None :
+          if t.tag_name != "" :
+             return t.tag_name
+          sup = t.super_type
+          if sup is None or sup == "" :
+             return ""
+          t = sup if not isinstance (sup, str) else self.struct_dict.get (sup)
+       return ""
+
+   def addTags (self) :
+       # gram add_tags: trida se zdedenym tag polem a bez vlastni hodnoty dostane
+       # hodnotu firstLower (jmeno bez tag_remove) + tag_suffix
+       # (CmmArtificialStat -> artificialStat_Kind)
+       tag_prefix = self.option_dict.get ("tag_prefix", "")
+       tag_remove = self.option_dict.get ("tag_remove", "")
+       tag_suffix = self.option_dict.get ("tag_suffix", "")
+       if getattr (self, "gram_compat", False) :
+          # volby gramu (defaulty v gram/grammar.h), kdyz je gramatika nema
+          if tag_remove == "" :
+             tag_remove = "Cmm"
+          if tag_suffix == "" :
+             tag_suffix = "_Kind"
+       if tag_suffix == "" :
+          return
+       for type in self.struct_list :
+          if type.tag_value != "" or len (type.tag_values) > 0 :
+             # trida uz ma vlastni tag hodnoty (tag_value nebo <set kind=...>)
+             continue
+          field_name = self.structTagField (type)
+          if field_name == "" :
+             continue
+          name = type.type_name
+          if tag_remove != "" and name.startswith (tag_remove) :
+             name = name [len (tag_remove):]
+          name = tag_prefix + name + tag_suffix
+          if name == "" :
+             continue
+          name = name [0].lower () + name [1:]
+          self.declareTagField (type.type_name, field_name, name)
 
    def declareSpecificTag (self, type_name, field_name, field_value) :
        type = self.struct_dict [type_name]
@@ -537,7 +598,7 @@ class Grammar (Lexer) :
           t = t.super_type
 
 
-   def declareMethod (self, method_name, param_type, no_param = False, optional_param = False, is_bool = False) :
+   def declareMethod (self, method_name, param_type, no_param = False, optional_param = False, is_bool = False, reference = False) :
        if method_name in self.method_dict :
           m = self.method_dict [method_name]
           # Track every declared type: the same execute hook may be used
@@ -562,13 +623,15 @@ class Grammar (Lexer) :
           m.method_name = method_name
           m.param_type = param_type
           m.is_bool = is_bool
+          m.reference = reference
 
           self.method_dict [method_name] = m
           self.method_list.append (m)
 
        if no_param:
           m.param_type = ""
-          m.no_param = True
+       if reference:
+          m.reference = True
 
        if optional_param:
           if m.param_type == "" :
@@ -685,6 +748,16 @@ class Grammar (Lexer) :
                  rule.actual_result = "result"
                  item.current_type = rule.actual_type
                  item.current_result = rule.actual_result
+                 # gram process_rule: ulozene pole volaneho pravidla ma puvod
+                 # v select nonterminalu (choose pole) - produkt pak vi, pres
+                 # kterou send_<skupinu> pole vypsat (napr. template_name:
+                 # send_expr (param->left))
+                 callee = item.rule_ref
+                 if callee != None and callee.store_name != "" and callee.store_from == None :
+                    link = alt.continue_link
+                    if link != None and link.select_nonterm != None and \
+                          link.select_nonterm.rule_ref != None :
+                       callee.store_from = link.select_nonterm.rule_ref
                  # self.add_product_type (rule, item.rule_ref.rule_type)
 
               if item.variable != "" :
@@ -836,7 +909,7 @@ class Grammar (Lexer) :
           self.modifyMethod (begin_func, rule_name)
           self.modifyMethod (end_func, rule_name)
 
-   def readMethod (self, no_param = False, optional_param = False, is_bool = False) :
+   def readMethod (self, no_param = False, optional_param = False, is_bool = False, reference = False) :
        func_name = self.readIdentifier ("Method identifier expected")
        param_type = ""
        if not no_param and self.isSeparator ("(") :
@@ -844,7 +917,7 @@ class Grammar (Lexer) :
           if not self.isSeparator (")") :
              param_type = self.readIdentifier ("Type identifier expected")
           self.checkSeparator (")")
-       self.declareMethod (func_name, param_type, no_param = no_param, optional_param = optional_param, is_bool = is_bool)
+       self.declareMethod (func_name, param_type, no_param = no_param, optional_param = optional_param, is_bool = is_bool, reference = reference)
        return func_name
 
    def executeOnBeginEnd (self) :
@@ -874,6 +947,14 @@ class Grammar (Lexer) :
        func_name = self.readMethod ()
        self.checkSeparator (':')
        self.rememberMethod (self.execute_on_choose, func_name)
+
+   def executeOnNew (self) :
+       # gram: < execute_on_new on_new_expr : rule1, rule2, ... >
+       # hook se vola jednou po vytvoreni noveho uzlu v uvedenych pravidlech,
+       # parametrem je reference na promennou vysledku (nahrada uzlu)
+       func_name = self.readMethod (reference = True)
+       self.checkSeparator (':')
+       self.rememberMethod (self.execute_on_new, func_name)
 
    def executeOnBeginNoParam (self) :
        func_name = self.readMethod (no_param = True)
@@ -1317,6 +1398,9 @@ class Grammar (Lexer) :
           elif self.isKeyword ("execute_on_choose") :
              self.nextToken ()
              self.executeOnChoose ()
+          elif self.isKeyword ("execute_on_new") :
+             self.nextToken ()
+             self.executeOnNew ()
           elif self.isKeyword ("group") :
              self.nextToken ()
              self.groupDirective ()

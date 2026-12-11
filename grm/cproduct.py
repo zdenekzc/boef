@@ -15,7 +15,7 @@ if __name__ == "__main__" :
    sys.path.insert (1, os.path.join (work_dir, "..", "code"))
 
 from grammar import Grammar, Rule, Expression, Alternative, Ebnf, Nonterminal, Terminal, Directive, Assign, Style, New, Execute
-from code_output import CodeOutput
+from code_output import CodeOutput, pascal_fixup
 from input import quoteString
 
 # --------------------------------------------------------------------------
@@ -28,8 +28,102 @@ class CProduct (CodeOutput) :
              return grammar.enum_item_dict [name] + "." + name
           else :
              return name
+       elif self.rust :
+          if name in grammar.enum_item_dict :
+             return grammar.enum_item_dict [name] + "::" + name
+          else :
+             return name
        else :
           return name
+
+   # -----------------------------------------------------------------------
+
+   def subst (self, grammar, type_name) :
+       if type_name in grammar.struct_dict :
+          name = grammar.struct_dict [type_name].subst_name
+          if name != "" :
+             return name
+       return type_name
+
+   def rustTypeId (self, grammar, type_name) :
+       # must match CParser.rustTypeId (same struct_list order)
+       if not hasattr (self, "rust_type_ids") :
+          self.rust_type_ids = { }
+          for inx, type in enumerate (grammar.struct_list) :
+              self.rust_type_ids [type.type_name] = inx + 1
+       return self.rust_type_ids.get (type_name, 0)
+
+   def composeStructures (self, grammar) :
+       # The same composition as CParser.composeStructures (): every
+       # subtype is folded into its root (CmmBasic). In the test framework
+       # the parser has already run it on the shared grammar; the CLI
+       # generates the product in a separate process, so run it here too.
+       for type in grammar.struct_list :
+           if type.subst_name != type.type_name :
+              return # already composed
+       # conv_list of the hierarchy root lists its subtypes (CParser.add_conv)
+       for type in grammar.struct_list :
+           if type.super_type != None :
+              target = type
+              while target.super_type != None :
+                 target = target.super_type
+              target.conv_list.append (type.type_name)
+       for type in grammar.struct_list :
+           for sub_type_name in type.conv_list :
+               sub_type = grammar.struct_dict [sub_type_name]
+               sub_type.subst_name = type.type_name
+               sub_type.skip_decl = True
+               for field in sub_type.field_list :
+                   name = field.field_name
+                   add = True
+                   if name in type.fields :
+                      if field.field_type == type.fields [name].field_type :
+                         add = False
+                      else :
+                         if sub_type.tag_value != "" :
+                            name = name + "_from_" + sub_type.tag_value
+                         else :
+                            name = name + "_from_" + sub_type.type_name
+                   if add :
+                      field.composed_name = name
+                      type.fields [name] = field
+                      type.field_list.append (field)
+
+   def productType (self, grammar, type_name) :
+       # Rust structures are composed into the base record (see
+       # CParser.composeStructures); the product borrows it
+       if self.rust :
+          return "& " + self.subst (grammar, type_name)
+       return self.pointer (type_name)
+
+   def fieldName (self, name) :
+       # escaped the same way as the field declaration (CParser: r#type)
+       return self.identifier (name)
+
+   def fieldItem (self, grammar, owner_type, name) :
+       # Rust composes all subtypes into the base record; a field name may
+       # exist in several subtypes under different types, so the composed
+       # name (value_from_CmmInitializer, ...) must be resolved through
+       # the declaring type
+       if self.rust and owner_type != "" and grammar != None :
+          type = grammar.struct_dict.get (owner_type, None)
+          while type != None and name not in type.fields :
+             type = type.super_type
+          if type != None :
+             return self.identifier (type.fields [name].composed_name)
+       return self.identifier (name)
+
+   def lastOwner (self) :
+       rule = getattr (self, "last_rule", None)
+       if self.rust and rule != None :
+          return rule.rule_type
+       return ""
+
+   def borrowField (self, expr) :
+       # an Option <Box <record>> field used as a function argument
+       if self.rust :
+          return expr + ".as_ref ().unwrap ()"
+       return expr
 
    # -----------------------------------------------------------------------
 
@@ -37,31 +131,42 @@ class CProduct (CodeOutput) :
        for item in alt.items :
            if isinstance (item, Nonterminal) :
               if item.variable != "" :
-                 return self.actual_object + self.arrow + item.variable + self.unequal + self.null
+                 return self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable) + self.unequal + self.null
               elif item.add :
                  return "inx < cnt"
            elif isinstance (item, Terminal) :
               if item.multiterminal_name != "" :
-                 return self.actual_object + self.arrow + item.variable + self.unequal + '"' + '"'
+                 return self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable) + self.unequal + self.quote ("")
+           elif isinstance (item, Ebnf) :
+              # ( ';' ( <add> item )? )* - condition of the nested optional part
+              cond = self.conditionFromExpression (grammar, item.expr)
+              if cond == "inx < cnt" :
+                 return cond
            elif isinstance (item, Assign) :
               value = item.value
               if value == "True" :
-                 return self.actual_object + self.arrow + item.variable
+                 return self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable)
               elif value == "False" :
-                 return self.log_not + " " + "param" + self.arrow + item.variable
+                 return self.log_not + " " + "param" + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable)
               else :
-                 return self.actual_object + self.arrow + item.variable + self.equal + self.enumItem (grammar, value)
+                 return self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable) + self.equal + self.enumItem (grammar, value)
        # return "unknown"
        return "false"
        # grammar.error ("Cannot find condition")
 
+   def pascal_paren (self, cond) :
+       "Pascal: comparison joined by or / and in parentheses (they bind tighter than =, <>, <)"
+       if self.pascal :
+          return "(" + cond + ")"
+       return cond
+
    def conditionFromExpression (self, grammar, expr) :
-       result = ""
+       parts = [ ]
        for alt in expr.alternatives :
-           if result != "" :
-              result = result + self.log_or
-           result = result + self.conditionFromAlternative (grammar, alt)
-       return result
+           parts.append (self.conditionFromAlternative (grammar, alt))
+       if len (parts) > 1 :
+          parts = [ self.pascal_paren (c) for c in parts ]
+       return self.log_or.join (parts)
 
    def conditionIsUnknown (self, cond) :
        # return (cond == "unknown")
@@ -99,13 +204,25 @@ class CProduct (CodeOutput) :
           grammar.charLineNum = rule.src_line # !?
           grammar.charColNum = rule.src_column
           self.put_func ("send_" + rule.name, cls = self.class_name)
-          self.put_param ("param", self.pointer (rule.rule_type))
+          self.put_param ("param", self.productType (grammar, rule.rule_type))
           self.put_func_body ()
-          if rule.store_name != "" :
-             self.codeOneStore (grammar, rule)
+          # jako gram: assert na vstupni parametr (ukazatel); dispatche ze
+          # skupin (send_expr, send_artificial), multiterminaly (hodnotovy
+          # param) a artificial (prazdne telo) asert nemaji
+          if self.gram_compat and (self.cpp or self.c) :
+             self.putLn ("assert (param != NULL);")
           if rule.add_used :
-             self.put_local ("int", "inx", "0")
-             self.put_local ("int", "cnt", "param" + self.arrow + "items" + self.vector_size ())
+             if self.old_lists and self.cpp :
+                # gram: seznam je intruzivni (first/next); polozky pridavaji
+                # i pruchody snizovani, ktere plni first/next (ne items)
+                elem = self.addElemType (rule)
+                if elem == "" :
+                   elem = "CmmItem"
+                self.put_local (self.pointer (elem), "subitem",
+                                "param" + self.arrow + self.fieldItem (grammar, rule.rule_type, "first"))
+             else :
+                self.put_local ("int", "inx", "0")
+                self.put_local ("int", "cnt", self.vector_length ("param" + self.arrow + self.fieldItem (grammar, rule.rule_type, "items")))
           if rule.rule_mode == "select" :
              self.codeSelect (grammar, rule)
           else :
@@ -118,6 +235,16 @@ class CProduct (CodeOutput) :
        for alt in expr.alternatives :
            if cnt > 1 :
               cond = self.conditionFromAlternative (grammar, alt)
+              # posledni alternativa bez podminky = tail (gram): plain else
+              # (napr. for (init; cond; step) - druha forma cyklu for)
+              if inx == len (expr.alternatives) - 1 and cond in ("", "false", "unknown") :
+                 self.send ("else")
+                 cond = ""
+                 self.put_begin ()
+                 self.productFromAlternative (grammar, rule, alt)
+                 self.put_end ()
+                 inx = inx + 1
+                 continue
               if self.conditionIsUnknown (cond) :
                  if inx < len (expr.alternatives) - 1 :
                     grammar.error ("Cannot find condition (rule: " + self.last_rule.name+ ")")
@@ -159,6 +286,9 @@ class CProduct (CodeOutput) :
        block = False
 
        cond = self.conditionFromExpression (grammar, ebnf.expr)
+       if self.old_lists and self.cpp and cond == "inx < cnt" :
+          # intruzivni seznam (gram): prvky first/next, ne items [inx]
+          cond = "subitem" + self.unequal + "NULL"
        if ebnf.mark == '?' :
           self.put_if ()
           self.send (cond)
@@ -192,54 +322,93 @@ class CProduct (CodeOutput) :
 
        self.send (self.access + "send_" + proc)
        self.send ("(")
-       self.send (self.actual_object)
 
-       if self.actual_field != "" :
-          self.put (self.arrow + self.actual_field)
-          dst = item.rule_ref.rule_type if item.rule_ref != None else ""
-          src = self.fieldType (grammar, self.actual_owner_type, self.actual_field)
-          if dst != "" and src != "" and dst != src and \
-                self.isTypeDerived (grammar, dst, src) :
-             self.put (self.arrow + "conv_" + dst + " ()")
-       elif item.variable :
-          self.put (self.arrow + item.variable)
-          # a stored field usually has the base type (CmmDeclarator *),
-          # but send_<rule> wants the concrete rule type
-          dst = ""
-          src = ""
-          if item.rule_ref != None :
-             dst = item.rule_ref.rule_type
-          if self.last_rule != None :
-             src = self.fieldType (grammar, self.last_rule.rule_type, item.variable)
-          if dst != "" and src != "" and dst != src and \
-                self.isTypeDerived (grammar, dst, src) :
-             self.put (self.arrow + "conv_" + dst + " ()")
-       elif item.add :
-          self.put (self.arrow + "items" + self.vector_item ("inx"))
+       if self.rust :
+          # all records are one composed type: no conv_ chain, just a
+          # borrow of the stored Option <Box <...>> or of the list element
+          if self.actual_field != "" :
+             self.put (self.actual_object + self.arrow +
+                       self.borrowField (self.fieldItem (grammar, self.actual_owner_type,
+                                                         self.actual_field)))
+          elif item.variable :
+             self.put (self.actual_object + self.arrow +
+                       self.borrowField (self.fieldItem (grammar, self.lastOwner (),
+                                                         item.variable)))
+          elif item.add :
+             self.put ("& " + self.actual_object + self.arrow +
+                       self.fieldItem (grammar, self.lastOwner (), "items") +
+                       self.vector_item ("inx"))
+          else :
+             self.put (self.actual_object)
+          self.send (")")
+          self.putLn (";")
+          if item.add :
+             self.put_inc ("inx")
+          return
+
+       if item.add and self.old_lists and self.cpp :
+          # intruzivni seznam (gram): prvek je lokalni subitem
+          self.put ("subitem")
+          elem = item.rule_ref.rule_type if item.rule_ref != None else ""
+          base = self.addElemType (self.last_rule) if self.last_rule != None else ""
+          if elem != "" and base != "" and elem != base :
+             self.put (self.arrow + "conv_" + elem + " ()")
        else :
-          # narrower type than the rule result => conversion (conv_CmmX)
-          dst = ""
-          src = ""
-          if item.rule_ref != None :
-             dst = item.rule_ref.rule_type
-          if self.last_rule != None :
-             src = self.last_rule.rule_type
-          if dst != "" and src != "" and dst != src and \
-                self.isTypeDerived (grammar, dst, src) :
-             self.put (self.arrow + "conv_" + dst + " ()")
+          self.send (self.actual_object)
+          if self.actual_field != "" :
+             self.put (self.arrow + self.fieldItem (grammar, self.actual_owner_type,
+                                                    self.actual_field))
+             dst = item.rule_ref.rule_type if item.rule_ref != None else ""
+             src = self.fieldType (grammar, self.actual_owner_type, self.actual_field)
+             if dst != "" and src != "" and dst != src and \
+                   self.isTypeDerived (grammar, dst, src) :
+                self.put (self.arrow + "conv_" + dst + " ()")
+          elif item.variable :
+             self.put (self.arrow + self.fieldItem (grammar, self.lastOwner (),
+                                                    item.variable))
+             dst = ""
+             src = ""
+             if item.rule_ref != None :
+                dst = item.rule_ref.rule_type
+             if self.last_rule != None :
+                src = self.fieldType (grammar, self.last_rule.rule_type, item.variable)
+             if dst != "" and src != "" and dst != src and \
+                   self.isTypeDerived (grammar, dst, src) :
+                self.put (self.arrow + "conv_" + dst + " ()")
+          elif item.add :
+             self.put (self.arrow + "items" + self.vector_item ("inx"))
+          else :
+             dst = ""
+             src = ""
+             if item.rule_ref != None :
+                dst = item.rule_ref.rule_type
+             if self.last_rule != None :
+                src = self.last_rule.rule_type
+             if dst != "" and src != "" and dst != src and \
+                   self.isTypeDerived (grammar, dst, src) :
+                self.put (self.arrow + "conv_" + dst + " ()")
 
        self.send (")")
        self.putLn (";")
 
        if item.add :
-          self.put_inc ("inx")
+          if self.old_lists and self.cpp :
+             self.putLn ("subitem = subitem->next;")
+          else :
+             self.put_inc ("inx")
 
    def productFromTerminal (self, grammar, item) :
        if item.multiterminal_name != "" :
           if item.variable != "" :
              # send_<primitiva> (identifier, number, ...) - virtualni, jako v cecko/cmm
-             self.putLn (self.nested + "send_" + item.multiterminal_name + " (" +
-                         self.actual_object + self.arrow + item.variable + ");")
+             expr = self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable)
+             # send_<primitiva> is a Product method (not an Output one)
+             recv = self.access if self.rust else self.nested
+             if self.rust :
+                # the value is a String field of a borrowed record
+                expr = "& " + expr
+             self.putLn (recv + "send_" + item.multiterminal_name + " (" +
+                         expr + ");")
        else :
           self.putLn (self.nested + "send (" + self.quote (item.text) + ");")
 
@@ -252,8 +421,21 @@ class CProduct (CodeOutput) :
        if cond != "" :
           cond = cond + self.log_or
        rule_type = grammar.struct_dict [type_name]
-       if rule_type.tag_name != "" :
-           cond = cond + self.actual_object + self.arrow + rule_type.tag_name + self.equal + self.enumItem (grammar, rule_type.tag_value)
+       if len (getattr (rule_type, "sub_types", [ ])) > 0 :
+           # typ ma podtypy (napr. CmmName -> templateName): rozhoduje rodina
+           # (conv_CmmName () != null), ne presna hodnota kind (gram type_condition)
+           cond = cond + self.is_class (self.actual_object, type_name)
+       elif rule_type.tag_name != "" :
+           tag_test = self.actual_object + self.arrow + self.fieldItem (grammar, type_name, rule_type.tag_name) + self.equal + self.enumItem (grammar, rule_type.tag_value)
+           if self.pascal :
+              # an object without its own tag (TStructExpr) has the default (first) tag value -
+              # the type must match too
+              tag_test = "(" + tag_test + ") and (" + self.actual_object + self.arrow + "conv_" + type_name + " <> nil)"
+           cond = cond + self.pascal_paren (tag_test)
+       elif self.rust :
+           # no grammar tag: compare the synthetic runtime type id that the
+           # parser stores in the composed record (CParser.composeStructures)
+           cond = cond + self.actual_object + self.arrow + "type_tag" + self.equal + str (self.rustTypeId (grammar, type_name))
        else :
            cond = cond + self.is_class (self.actual_object, type_name)
        return cond
@@ -264,7 +446,7 @@ class CProduct (CodeOutput) :
    def condOrAssign (self, grammar, cond, assign) :
        if cond != "" :
           cond = cond + self.log_or
-       cond = cond + self.actual_object + self.arrow + assign.variable + self.equal + self.enumItem (grammar, ssign.value)
+       cond = cond + self.pascal_paren (self.actual_object + self.arrow + assign.variable + self.equal + self.enumItem (grammar, ssign.value))
        return cond
 
    def condSelectionAlternative (self, grammar, sel_alt) :
@@ -287,8 +469,10 @@ class CProduct (CodeOutput) :
    def codeSelect (self, grammar, rule) :
        reorder_start = [ ]
        reorder_next = [ ]
+       reorder_last = [ ]
        for sel_alt in rule.expr.alternatives :
            next = False
+           last = False
            if sel_alt.select_ebnf == None :
               rule_ref = sel_alt.select_nonterm.rule_ref
               rule_type = grammar.struct_dict [rule_ref.rule_type]
@@ -300,11 +484,14 @@ class CProduct (CodeOutput) :
               # potomku, takze ma byt az posledni (else)
               if rule_ref.rule_type == rule.rule_type :
                  next = True
-           if next :
+                 last = True
+           if last :
+              reorder_last.append (sel_alt)
+           elif next :
               reorder_next.append (sel_alt)
            else :
               reorder_start.append (sel_alt)
-       reorder = reorder_start + reorder_next
+       reorder = reorder_start + reorder_next + reorder_last
 
        # posledni nulovatelna alternativa (napr. continue_declarator u declarator) je
        # vsechno, co neodpovida predchozim: jako else, stejne jako cparser.py (fd8c58a)
@@ -420,7 +607,7 @@ class CProduct (CodeOutput) :
           grammar.error ("Missing tag value")
        self.addElse ()
        self.put_if ()
-       self.send ("param" + self.arrow + assign.variable + self.equal + self.enumItem (grammar, assign.value))
+       self.send ("param" + self.arrow + self.fieldItem (grammar, rule.rule_type, assign.variable) + self.equal + self.enumItem (grammar, assign.value))
        self.put_then ()
        self.put_begin ()
 
@@ -555,7 +742,7 @@ class CProduct (CodeOutput) :
    def productFromGroup (self, grammar, group) :
        proc = "send_" + group.group_name
        self.put_func (proc, cls = self.class_name)
-       self.put_param ("param", self.pointer (self.groupType (group)))
+       self.put_param ("param", self.productType (grammar, self.groupType (group)))
        self.put_func_body ()
 
        self.if_cnt = 0
@@ -578,6 +765,8 @@ class CProduct (CodeOutput) :
        grammar.updatePosition (rule)
        grammar.charLineNum = rule.src_line # !?
        grammar.charColNum = rule.src_column
+       # fieldItem resolves composed names through the current rule type
+       self.last_rule = rule
        if rule.rule_mode != "" :
           if rule.reuse_group == group :
              self.ruleFromReuseGroup (grammar, group, rule)
@@ -585,8 +774,16 @@ class CProduct (CodeOutput) :
              self.ruleFromRewriteGroup (grammar, group, rule)
 
    def paramIsType (self, grammar, type) :
+       owner = getattr (type, "type_name", "")
+       if owner == "" :
+          owner = getattr (type, "rule_type", "")
        if getattr (type, "tag_name", "") != "" :
-          self.put ("param" + self.arrow + type.tag_name + self.equal + self.enumItem (grammar, type.tag_value))
+          self.put ("param" + self.arrow + self.fieldItem (grammar, owner, type.tag_name) + self.equal + self.enumItem (grammar, type.tag_value))
+       elif self.rust :
+          # no grammar tag: the parser stores the synthetic runtime type id
+          # (CParser.composeStructures) in the composed record
+          self.put ("param" + self.arrow + "type_tag" + self.equal +
+                    str (self.rustTypeId (grammar, owner)))
        else :
           self.put ("param" + self.arrow + "conv_" + getattr (type, "rule_type", "")  + "()" + self.unequal + self.null) # !?
 
@@ -617,19 +814,28 @@ class CProduct (CodeOutput) :
           self.codeChangeType (rule.rule_type)
           if rule.add_used :
              self.put_local ("int", "inx", "0")
-             self.put_local ("int", "cnt", "param0" + self.arrow + "items" + self.vector_size ())
+             self.put_local ("int", "cnt", self.vector_length ("param0" + self.arrow + self.fieldItem (grammar, rule.rule_type, "items")))
           if rule.store_name != "" :
              self.codeStore (grammar, rule)
-          # postfixovy uzel (index_expr, call_expr, post_inc_expr, ...): <store left:CmmExpr>
-          # je operand pred operatorem; choose ho do send_expr nepise (codeStore nema store_orig)
-          if rule.store_name != "" and rule.store_from == None and rule.store_type == "CmmExpr" \
-             and self.isTypeDerived (grammar, rule.rule_type, "CmmPostfixExpr") :
-             self.putLn (self.access + "send_expr (param0" + self.arrow + rule.store_name + ");")
           self.productFromExpression (grammar, rule, rule.expr)
           self.actual_object = "param"
           self.put_end ()
        elif rule.rule_mode == "select" :
           self.codeSelectGroup (grammar, rule)
+
+   def addElemType (self, rule) :
+      "typ prvku intruzivniho seznamu (podle <add> v pravidle)"
+      def walk (expr) :
+         for alt in expr.alternatives :
+            for item in alt.items :
+               if isinstance (item, Nonterminal) and item.add and item.rule_ref != None :
+                  return item.rule_ref.rule_type
+               if isinstance (item, Ebnf) :
+                  result = walk (item.expr)
+                  if result != "" :
+                     return result
+         return ""
+      return walk (rule.expr)
 
    def fieldType (self, grammar, type_name, field_name) :
        "type of a struct field, following the super types"
@@ -646,41 +852,73 @@ class CProduct (CodeOutput) :
 
    def putStore (self, grammar, rule, r) :
        proc = self.ruleOrGroupName (grammar, r.name)
-       expr = "param0" + self.arrow + rule.store_name
-       # the field is usually stored with the base type (CmmDeclarator *);
-       # send_<rule> wants the concrete rule type
-       dst = getattr (r, "rule_type", "")
-       src = self.storeFieldType (grammar, rule)
-       if dst != "" and src != "" and dst != src and \
-             self.isTypeDerived (grammar, dst, src) :
-          expr = expr + self.arrow + "conv_" + dst + " ()"
-       self.putLn ("send_" + proc + " (" + expr + ")")
+       expr = "param0" + self.arrow + self.fieldItem (grammar, rule.rule_type, rule.store_name)
+       if self.rust :
+          expr = self.borrowField (expr)
+       else :
+          # the field is usually stored with the base type (CmmDeclarator *);
+          # send_<rule> wants the concrete rule type
+          dst = getattr (r, "rule_type", "")
+          src = self.storeFieldType (grammar, rule)
+          if dst != "" and src != "" and dst != src and \
+                self.isTypeDerived (grammar, dst, src) :
+             expr = expr + self.arrow + "conv_" + dst + " ()"
+       self.putLn ("send_" + proc + " (" + expr + ");")
+
+   def storeGroup (self, grammar, store_type) :
+      "skupina pro send_<group> podle typu ulozeneho pole (CmmExpr -> expr, CmmStat -> stat)"
+      best = ""
+      best_depth = -1
+      for group in grammar.group_list :
+          from_type = group.from_type
+          if from_type == "" :
+             continue
+          # je store_type odvozeny od from_type? (nejblizsi skupina vyhrava)
+          t = grammar.struct_dict.get (store_type, None)
+          depth = 0
+          while t != None :
+              if t.type_name == from_type :
+                 if depth > best_depth :
+                    best = group.group_name
+                    best_depth = depth
+                 break
+              t = t.super_type
+              depth += 1
+      return best
+
+   def storeLines (self, grammar, rule, store_type, var = "param0") :
+       "ulozena polozka: send_<rule/group> (var->pole)"
+       if rule.store_from != None :
+          self.putStore (grammar, rule, rule.store_from)
+       elif len (rule.store_orig) > 0 :
+          for r in rule.store_orig :
+              self.putStore (grammar, rule, r)
+       elif store_type != "" :
+          # store_orig neni vyplneny: skupina podle typu ulozeneho pole
+          group = self.storeGroup (grammar, store_type)
+          if group != "" :
+             self.putLn ("send_" + group + " (" + var + self.arrow +
+                         self.fieldItem (grammar, rule.rule_type, rule.store_name) + ");")
 
    def codeStore (self, grammar, rule) :
        # self.putLn ("// store all ")
-       if rule.store_from != None :
-          self.putStore (grammar, rule, rule.store_from)
-       else :
-          # if len (rule.store_orig) > 1 :
-          #    self.putLn ("// store all")
-          for r in rule.store_orig :
-              self.putStore (grammar, rule, r)
+       self.storeLines (grammar, rule, rule.store_type, "param0")
 
    def codeOneStore (self, grammar, rule) :
        if rule.store_from != None :
           self.putStore (grammar, rule, rule.store_from)
-       else :
-          if len (rule.store_orig) == 1 :
-             # self.putLn ("// store one")
-             r = rule.store_orig [0]
-             self.putStore (grammar, rule, r)
+       elif len (rule.store_orig) == 1 :
+          # self.putLn ("// store one")
+          r = rule.store_orig [0]
+          self.putStore (grammar, rule, r)
 
    def codeMultiStore (self, grammar, rule) :
-       if rule.store_from == None :
-          if len (rule.store_orig) > 1 :
-             # self.putLn ("// store multi")
-             for r in rule.store_orig :
-                 self.putStore (grammar, rule, r)
+       if rule.store_from != None :
+          # gram ruleFromReuseGroup: ulozene pole pres send_<puvod>
+          self.putStore (grammar, rule, rule.store_from)
+       elif len (rule.store_orig) > 1 :
+          for r in rule.store_orig :
+              self.putStore (grammar, rule, r)
 
 # --------------------------------------------------------------------------
 
@@ -695,22 +933,42 @@ class CProduct (CodeOutput) :
               self.paramIsType (grammar, type)
               self.put_then ()
 
-              self.incIndent ()
-              # parametr ma typ konkretni struktury (CmmWordStat), ne skupiny (CmmArtificialStat)
-              self.putLn (self.access + "send_" + artificial.call_name + " ((" + artificial.struct_name + " *) param);")
-              self.decIndent ()
+              if self.rust :
+                 # Rust needs a block; the composed record needs no cast
+                 self.put_begin ()
+                 self.putLn (self.access + "send_" + artificial.call_name + " (param);")
+                 self.put_end ()
+              elif self.js :
+                 # dynamically typed: no cast (and no C-style cast syntax)
+                 self.incIndent ()
+                 self.putLn (self.access + "send_" + artificial.call_name + " (param);")
+                 self.decIndent ()
+              elif self.csharp or self.java :
+                 # Managed references use the generated conversion method,
+                 # not a C pointer cast.
+                 self.incIndent ()
+                 self.putLn (self.access + "send_" + artificial.call_name +
+                             " (param.conv_" + artificial.struct_name + " ());")
+                 self.decIndent ()
+              else :
+                 self.incIndent ()
+                 self.putLn (self.access + "send_" + artificial.call_name + " ((" + artificial.struct_name + " *) param);")
+                 self.decIndent ()
 
    def artificialFunctions (self, grammar, group) :
        for artificial in group.artificial_list :
            self.put_func("send_" + artificial.call_name, cls = self.class_name)
-           self.put_param ("param", self.pointer (artificial.struct_name))
+           self.put_param ("param", self.productType (grammar, artificial.struct_name))
            self.put_func_body ()
            func = artificial.func_name
            if func != "" :
               self.send (self.nested + func)
               self.send ("(")
               if func in ["put", "send"] :
-                 self.put ("param" + self.arrow + "text") # !?
+                 if self.rust :
+                    self.put ("& param" + self.arrow + "text")
+                 else :
+                    self.put ("param" + self.arrow + "text") # !?
               self.send (")")
               self.send (";")
               self.putEol ()
@@ -725,11 +983,13 @@ class CProduct (CodeOutput) :
        self.actual_object = "param"
        self.if_cnt = 0 # local
        self.gram_compat = False # cleny trid z gramatiky (class_members_dict)
+       self.old_lists = False   # intruzivni seznamy first/last/prev/next (gram) - plni je pruchody
 
        self.parser_header = "parser.h"
        self.product_header = "product.h"
        self.super_name = "Output"
        self.class_name = "Product"
+       self.base_name = "CmmBasic"   # structure base for Rust/Pascal
        # projektove volby (prikazova radka)
        self.members_dir = ""      # adresar s <Class>.inc (rucne psane cleny)
        self.members_include = ""  # cesta do #include (od adresare hlavicky)
@@ -793,12 +1053,16 @@ class CProduct (CodeOutput) :
        self.putLn ("interface")
        self.empty_line ()
 
-       self.send ("use")
+       self.send ("uses")
+       self.send ("LexerUnit")   # Output
+       self.no_space ()
+       self.send (",")
        self.send (self.parser_header)
        self.send (";")
        self.putEol ()
        self.empty_line ()
 
+       self.putLn ("type")
        self.put_class (self.class_name, above = self.super_name)
        self.put_public ()
 
@@ -871,7 +1135,35 @@ class CProduct (CodeOutput) :
 
    def productRust (self, grammar) :
 
+       self.composeStructures (grammar)
+
+       # the product is a module of the crate: the scanner provides Output,
+       # the parser module provides the composed record and its enums
+       self.putLn ("use crate::lexer::*;")
+       self.putLn ("use crate::" + self.parser_header + "::*;")
+       if self.base_name not in grammar.struct_dict :
+          self.putLn ("use crate::" + self.base_name + ";")
+       self.empty_line ()
+
+       # struct fields are declared once; the methods live in impl (Rust
+       # has no way to put method bodies inside a struct definition)
        self.put_class (self.class_name, above = self.super_name)
+       self.put_class_end ()
+
+       self.send ("impl")
+       self.send (self.class_name)
+       self.new_line ()
+       self.put_begin ()
+
+       # constructor: Product { inner: Output::new () }
+       self.put_func (self.class_name, cls = self.class_name, constructor = True)
+       self.put_func_body ()
+       self.put_func_end ()
+
+       # the product composes Output instead of inheriting it: forward the
+       # result accessor the mains use
+       self.putLn ("pub fn toString (& self) -> String { self.inner.toString () }")
+       self.putLn ("")
 
        self.productFromRules (grammar)
        self.productFromGroups (grammar)
@@ -905,6 +1197,14 @@ class CProduct (CodeOutput) :
        self.put_class (self.class_name, above = self.super_name)
        self.put_public ()
 
+       # send_<primitiva> (identifier, number, ...): registrace uz tady, aby
+       # deklarace (put_method_declarations) i definice (put_method_implementations)
+       # vysly prvni - jako v gramu; tela doplni multiterminalFunctions ()
+       for name in grammar.multiterminals :
+           self.put_func ("send_" + name, cls = self.class_name, virtual = True)
+           self.put_param ("param", "string")
+           self.put_func_decl ()
+
        for rule in grammar.rules :
            if rule.hide_group == None :
               self.headerFromRule (rule);
@@ -920,10 +1220,6 @@ class CProduct (CodeOutput) :
            for artificial in group.artificial_list :
               self.putLn ("   virtual void send_" + artificial.call_name +
                           " (" + artificial.struct_name + " * param);")
-
-       # send_<primitiva> (identifier, number, ...) - deklarace
-       for name in grammar.multiterminals :
-           self.putLn ("   virtual void send_" + name + " (string param);")
 
        self.put_method_declarations (self.class_name)
 
@@ -957,9 +1253,13 @@ class CProduct (CodeOutput) :
           self.putLn (self.ns_open)
           self.putLn ()
 
+       # jako gram: multiterminaly na zacatku (v hlavicce uz jsou prvni)
+       if self.gram_compat :
+          self.multiterminalFunctions (grammar)
        self.productFromRules (grammar)
        self.productFromGroups (grammar)
-       self.multiterminalFunctions (grammar)
+       if not self.gram_compat :
+          self.multiterminalFunctions (grammar)
 
        self.put_method_implementations (self.class_name)
 
@@ -970,7 +1270,10 @@ class CProduct (CodeOutput) :
        # send_<primitiva>: zakladni vypis textu (prepsatelne v potomkovi)
        for name in grammar.multiterminals :
            self.put_func ("send_" + name, cls = self.class_name)
-           self.put_param ("param", "string")
+           if self.rust :
+              self.put_param ("param", "& str")
+           else :
+              self.put_param ("param", "string")
            self.put_func_body ()
            self.putLn (self.nested + "send (param);")
            self.put_func_end ()
@@ -1016,9 +1319,11 @@ if __name__ == "__main__" :
    codeFileName = opts.code
 
    grammar = Grammar ()
+   grammar.gram_compat = True   # jmena enumu a konvertoru jako gram (CmmBasic_kind, toBasic_kind)
    grammar.openFile (inputFileName)
    grammar.parseRules ()
    grammar.close ()
+   grammar.addTags ()   # tag hodnoty trid bez vlastni hodnoty (jako gram add_tags)
 
    # nullable pro alternativy select (codeSelect): stejny vypocet jako cparser.py
    from symbols import nullableRules
@@ -1028,6 +1333,7 @@ if __name__ == "__main__" :
 
    if opts.gram_compat :
       product.gram_compat = True
+      product.old_lists = True   # gram: intruzivni seznamy (prvky first/next)
       # gram: volby z options { ... } v gramatice (CLI ma prednost)
       o = grammar.option_dict
       if opts.class_name == "" and "product_class" in o :
@@ -1102,6 +1408,7 @@ if __name__ == "__main__" :
       product.open (codeFileName)
       product.productPascal (grammar)
       product.close ()
+      pascal_fixup (codeFileName)
    elif product.vala :
       product.open (codeFileName)
       product.productVala (grammar)

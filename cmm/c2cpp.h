@@ -9,11 +9,7 @@
 
 OPEN_NAMESPACE
 
-#ifdef PYTHON_GRM
-typedef CmmMemberVisibilityAccess CmmAccessKind;   // enum pristupu z grm
-#else
 typedef CmmMemberVisibility_access CmmAccessKind;  // stary gram (cecko)
-#endif
 
 /* ---------------------------------------------------------------------- */
 

@@ -3,25 +3,52 @@
 OPEN_NAMESPACE
 
 
+void CmmProduct::send_identifier (string param)
+{
+   send (param);
+}
+
+void CmmProduct::send_number (string param)
+{
+   send (param);
+}
+
+void CmmProduct::send_real_number (string param)
+{
+   send (param);
+}
+
+void CmmProduct::send_character_literal (string param)
+{
+   send (param);
+}
+
+void CmmProduct::send_string_literal (string param)
+{
+   send (param);
+}
+
 void CmmProduct::send_string_cont (CmmStringCont * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmStringItem * subitem = param->first;
+   while (subitem != NULL)
    {
       style_new_line ();
-      send_string_item (param->items[inx]);
-      inx++;
+      send_string_item (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_string_item (CmmStringItem * param)
 {
+   assert (param != NULL);
    send_string_literal (param->value);
 }
 
 void CmmProduct::send_modern_cast_expr (CmmModernCastExpr * param)
 {
+   assert (param != NULL);
    if (param->cast_kind == dynamicCast)
    {
       send ("dynamic_cast");
@@ -50,23 +77,24 @@ void CmmProduct::send_modern_cast_expr (CmmModernCastExpr * param)
 
 void CmmProduct::send_expr_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   if (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   if (subitem != NULL)
    {
-      send_versatile_expr (param->items[inx]);
-      inx++;
-      while (inx < cnt)
+      send_versatile_expr (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         send_versatile_expr (param->items[inx]);
-         inx++;
+         send_versatile_expr (subitem);
+         subitem = subitem->next;
       }
    }
 }
 
 void CmmProduct::send_allocation_expr (CmmNewExpr * param)
 {
+   assert (param != NULL);
    send ("new");
    if (param->type1 != NULL)
    {
@@ -88,19 +116,20 @@ void CmmProduct::send_allocation_expr (CmmNewExpr * param)
 
 void CmmProduct::send_new_type_id (CmmNewTypeId * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmNewArrayLimit * subitem = param->first;
    send_type_specifiers (param->type_spec);
    send_ptr_specifier_list (param->ptr);
-   while (inx < cnt)
+   while (subitem != NULL)
    {
-      send_allocation_array_limit (param->items[inx]);
-      inx++;
+      send_allocation_array_limit (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_allocation_array_limit (CmmNewArrayLimit * param)
 {
+   assert (param != NULL);
    send ("[");
    send_expr (param->value);
    send ("]");
@@ -108,6 +137,7 @@ void CmmProduct::send_allocation_array_limit (CmmNewArrayLimit * param)
 
 void CmmProduct::send_deallocation_expr (CmmDeleteExpr * param)
 {
+   assert (param != NULL);
    send ("delete");
    if (param->a_array)
    {
@@ -119,6 +149,7 @@ void CmmProduct::send_deallocation_expr (CmmDeleteExpr * param)
 
 void CmmProduct::send_stat (CmmItem * param)
 {
+   assert (param != NULL);
    if (param->kind == emptyStat)
    {
       CmmEmptyStat * param0 = param->conv_CmmEmptyStat ();
@@ -189,6 +220,11 @@ void CmmProduct::send_stat (CmmItem * param)
       CmmTryStat * param0 = param->conv_CmmTryStat ();
       send_try_stat (param0->conv_CmmTryStat ());
    }
+   else if (param->kind == classDecl)
+   {
+      CmmClass * param0 = param->conv_CmmClass ();
+      send_class_declaration (param0->conv_CmmClass ());
+   }
    else if (param->kind == enumDecl)
    {
       CmmEnum * param0 = param->conv_CmmEnum ();
@@ -212,6 +248,7 @@ void CmmProduct::send_stat (CmmItem * param)
 
 void CmmProduct::send_nested_stat (CmmItem * param)
 {
+   assert (param != NULL);
    style_indent ();
    send_stat (param);
    style_unindent ();
@@ -219,6 +256,7 @@ void CmmProduct::send_nested_stat (CmmItem * param)
 
 void CmmProduct::send_tail_stat (CmmItem * param)
 {
+   assert (param != NULL);
    style_indent ();
    send_stat (param);
    style_unindent ();
@@ -226,11 +264,13 @@ void CmmProduct::send_tail_stat (CmmItem * param)
 
 void CmmProduct::send_empty_stat (CmmEmptyStat * param)
 {
+   assert (param != NULL);
    send (";");
 }
 
 void CmmProduct::send_compound_stat (CmmCompoundStat * param)
 {
+   assert (param != NULL);
    send ("{");
    style_indent ();
    send_statement_list (param->body);
@@ -240,18 +280,19 @@ void CmmProduct::send_compound_stat (CmmCompoundStat * param)
 
 void CmmProduct::send_statement_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   while (subitem != NULL)
    {
       style_new_line ();
-      send_stat (param->items[inx]);
-      inx++;
+      send_stat (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_if_stat (CmmIfStat * param)
 {
+   assert (param != NULL);
    send ("if");
    send ("(");
    send_condition (param->cond);
@@ -267,6 +308,7 @@ void CmmProduct::send_if_stat (CmmIfStat * param)
 
 void CmmProduct::send_while_stat (CmmWhileStat * param)
 {
+   assert (param != NULL);
    send ("while");
    send ("(");
    send_condition (param->cond);
@@ -276,6 +318,7 @@ void CmmProduct::send_while_stat (CmmWhileStat * param)
 
 void CmmProduct::send_do_stat (CmmDoStat * param)
 {
+   assert (param != NULL);
    send ("do");
    send_nested_stat (param->body);
    send ("while");
@@ -287,6 +330,7 @@ void CmmProduct::send_do_stat (CmmDoStat * param)
 
 void CmmProduct::send_for_stat (CmmForStat * param)
 {
+   assert (param != NULL);
    send ("for");
    send ("(");
    if (param->from_expr != NULL)
@@ -298,8 +342,7 @@ void CmmProduct::send_for_stat (CmmForStat * param)
       send (":");
       send_expr (param->iter_expr);
    }
-   else if (false)
-   {
+   else {
       send (";");
       if (param->cond_expr != NULL)
       {
@@ -317,6 +360,7 @@ void CmmProduct::send_for_stat (CmmForStat * param)
 
 void CmmProduct::send_switch_stat (CmmSwitchStat * param)
 {
+   assert (param != NULL);
    send ("switch");
    send ("(");
    send_condition (param->cond);
@@ -326,6 +370,7 @@ void CmmProduct::send_switch_stat (CmmSwitchStat * param)
 
 void CmmProduct::send_case_stat (CmmCaseStat * param)
 {
+   assert (param != NULL);
    send ("case");
    send_expr (param->case_expr);
    send (":");
@@ -333,24 +378,28 @@ void CmmProduct::send_case_stat (CmmCaseStat * param)
 
 void CmmProduct::send_default_stat (CmmDefaultStat * param)
 {
+   assert (param != NULL);
    send ("default");
    send (":");
 }
 
 void CmmProduct::send_break_stat (CmmBreakStat * param)
 {
+   assert (param != NULL);
    send ("break");
    send (";");
 }
 
 void CmmProduct::send_continue_stat (CmmContinueStat * param)
 {
+   assert (param != NULL);
    send ("continue");
    send (";");
 }
 
 void CmmProduct::send_return_stat (CmmReturnStat * param)
 {
+   assert (param != NULL);
    send ("return");
    if (param->return_expr != NULL || param->return_list != NULL)
    {
@@ -368,6 +417,7 @@ void CmmProduct::send_return_stat (CmmReturnStat * param)
 
 void CmmProduct::send_goto_stat (CmmGotoStat * param)
 {
+   assert (param != NULL);
    send ("goto");
    send_identifier (param->goto_lab);
    send (";");
@@ -375,6 +425,7 @@ void CmmProduct::send_goto_stat (CmmGotoStat * param)
 
 void CmmProduct::send_flexible_stat (CmmItem * param)
 {
+   assert (param != NULL);
    if (param->kind == labelStat)
    {
       CmmLabelStat * param0 = param->conv_CmmLabelStat ();
@@ -399,7 +450,7 @@ void CmmProduct::send_flexible_stat (CmmItem * param)
       send_expr (param0->type_spec);
       send_constructor_declaration (param0->conv_CmmConstructorDecl ());
    }
-   else if (param->kind == simpleDecl)
+   else if (param->conv_CmmSimpleDecl () != NULL)
    {
       CmmSimpleDecl * param0 = param->conv_CmmSimpleDecl ();
       send_expr (param0->type_spec);
@@ -409,23 +460,27 @@ void CmmProduct::send_flexible_stat (CmmItem * param)
 
 void CmmProduct::send_simple_stat (CmmSimpleStat * param)
 {
+   assert (param != NULL);
    send (";");
 }
 
 void CmmProduct::send_label_stat (CmmLabelStat * param)
 {
+   assert (param != NULL);
    style_no_space ();
    send (":");
 }
 
 void CmmProduct::send_with_stat (CmmWithStat * param)
 {
+   assert (param != NULL);
    send_compound_stat (param->body);
 }
 
 void CmmProduct::send_versatile_expr (CmmItem * param)
 {
-   if (param->kind == exprKind)
+   assert (param != NULL);
+   if (param->conv_CmmExpr () != NULL)
    {
       CmmExpr * param0 = param->conv_CmmExpr ();
       send_expr (param0->conv_CmmExpr ());
@@ -539,7 +594,8 @@ void CmmProduct::send_versatile_expr (CmmItem * param)
 
 void CmmProduct::send_decl_specifier (CmmDeclSpec * param)
 {
-   if (param->a_inline || param->a_virtual || param->a_explicit || param->a_constexpr || param->a_mutable || param->a_static || param->a_register)
+   assert (param != NULL);
+   if (false)
    {
       if (param->a_inline)
       {
@@ -569,6 +625,41 @@ void CmmProduct::send_decl_specifier (CmmDeclSpec * param)
       {
          send ("register");
       }
+      if (param->a_inline || param->a_virtual || param->a_explicit || param->a_constexpr || param->a_friend || param->a_mutable || param->a_static || param->a_register)
+      {
+         if (param->a_inline)
+         {
+            send ("inline");
+         }
+         else if (param->a_virtual)
+         {
+            send ("virtual");
+         }
+         else if (param->a_explicit)
+         {
+            send ("explicit");
+         }
+         else if (param->a_constexpr)
+         {
+            send ("constexpr");
+         }
+         else if (param->a_friend)
+         {
+            send ("friend");
+         }
+         else if (param->a_mutable)
+         {
+            send ("mutable");
+         }
+         else if (param->a_static)
+         {
+            send ("static");
+         }
+         else if (param->a_register)
+         {
+            send ("register");
+         }
+      }
    }
    if (param->a_destructor)
    {
@@ -579,6 +670,7 @@ void CmmProduct::send_decl_specifier (CmmDeclSpec * param)
 
 void CmmProduct::send_simple_type (CmmSimpleType * param)
 {
+   assert (param != NULL);
    if (param->a_signed)
    {
       send ("signed");
@@ -587,13 +679,28 @@ void CmmProduct::send_simple_type (CmmSimpleType * param)
          if (param->a_short)
          {
             send ("short");
+            if (param->a_int)
+            {
+               send ("int");
+            }
          }
          else if (param->a_long)
          {
             send ("long");
-            if (param->a_long_long)
+            if (param->a_long_long || param->a_int)
             {
-               send ("long");
+               if (param->a_long_long)
+               {
+                  send ("long");
+                  if (param->a_int)
+                  {
+                     send ("int");
+                  }
+               }
+               else if (param->a_int)
+               {
+                  send ("int");
+               }
             }
          }
          else if (param->a_char)
@@ -614,13 +721,28 @@ void CmmProduct::send_simple_type (CmmSimpleType * param)
          if (param->a_short)
          {
             send ("short");
+            if (param->a_int)
+            {
+               send ("int");
+            }
          }
          else if (param->a_long)
          {
             send ("long");
-            if (param->a_long_long)
+            if (param->a_long_long || param->a_int)
             {
-               send ("long");
+               if (param->a_long_long)
+               {
+                  send ("long");
+                  if (param->a_int)
+                  {
+                     send ("int");
+                  }
+               }
+               else if (param->a_int)
+               {
+                  send ("int");
+               }
             }
          }
          else if (param->a_char)
@@ -676,10 +798,18 @@ void CmmProduct::send_simple_type (CmmSimpleType * param)
          else if (param->a_unsigned)
          {
             send ("unsigned");
+            if (param->a_int)
+            {
+               send ("int");
+            }
          }
          else if (param->a_signed)
          {
             send ("signed");
+            if (param->a_int)
+            {
+               send ("int");
+            }
          }
       }
    }
@@ -715,12 +845,13 @@ void CmmProduct::send_simple_type (CmmSimpleType * param)
 
 void CmmProduct::send_type_specifiers (CmmType * param)
 {
+   assert (param != NULL);
    if (param->kind == simpleType)
    {
       CmmSimpleType * param0 = param->conv_CmmSimpleType ();
       send_simple_type (param0->conv_CmmSimpleType ());
    }
-   else if (param->kind == nameExpr)
+   else if (param->conv_CmmName () != NULL)
    {
       CmmName * param0 = param->conv_CmmName ();
       send_expr (param0->conv_CmmName ());
@@ -744,13 +875,19 @@ void CmmProduct::send_type_specifiers (CmmType * param)
 
 void CmmProduct::send_pointer_declarator (CmmPointerDeclarator * param)
 {
+   assert (param != NULL);
    send ("*");
    send_cv_specifier_list (param->cv_spec);
+   if (param->a_pack)
+   {
+      send ("...");
+   }
    send_declarator (param->inner_declarator);
 }
 
 void CmmProduct::send_reference_declarator (CmmReferenceDeclarator * param)
 {
+   assert (param != NULL);
    if (param->a_rvalue)
    {
       send ("&");
@@ -760,11 +897,16 @@ void CmmProduct::send_reference_declarator (CmmReferenceDeclarator * param)
       send ("&&");
    }
    send_cv_specifier_list (param->cv_spec);
+   if (param->a_pack)
+   {
+      send ("...");
+   }
    send_declarator (param->inner_declarator);
 }
 
 void CmmProduct::send_cv_specifier_list (CmmCvSpecifier * param)
 {
+   assert (param != NULL);
    if (param->cv_const || param->cv_volatile)
    {
       if (param->cv_const)
@@ -780,6 +922,7 @@ void CmmProduct::send_cv_specifier_list (CmmCvSpecifier * param)
 
 void CmmProduct::send_basic_declarator (CmmBasicDeclarator * param)
 {
+   assert (param != NULL);
    send_expr (param->qual_name);
    if (param->member_pointer)
    {
@@ -791,10 +934,12 @@ void CmmProduct::send_basic_declarator (CmmBasicDeclarator * param)
 
 void CmmProduct::send_empty_declarator (CmmEmptyDeclarator * param)
 {
+   assert (param != NULL);
 }
 
 void CmmProduct::send_nested_declarator (CmmNestedDeclarator * param)
 {
+   assert (param != NULL);
    send ("(");
    send_declarator (param->inner_declarator);
    send (")");
@@ -802,6 +947,7 @@ void CmmProduct::send_nested_declarator (CmmNestedDeclarator * param)
 
 void CmmProduct::send_array_declarator (CmmArrayDeclarator * param)
 {
+   assert (param != NULL);
    send ("[");
    if (param->lim != NULL)
    {
@@ -812,12 +958,17 @@ void CmmProduct::send_array_declarator (CmmArrayDeclarator * param)
 
 void CmmProduct::send_function_declarator (CmmFunctionDeclarator * param)
 {
+   assert (param != NULL);
    send ("(");
    send_parameter_declaration_list (param->parameters);
    send (")");
    if (param->a_const)
    {
       send ("const");
+   }
+   if (param->a_volatile)
+   {
+      send ("volatile");
    }
    if (param->a_lvalue_this || param->a_rvalue_this)
    {
@@ -856,6 +1007,7 @@ void CmmProduct::send_function_declarator (CmmFunctionDeclarator * param)
 
 void CmmProduct::send_entry_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    if (param->kind == basicDeclarator)
    {
       CmmBasicDeclarator * param0 = param->conv_CmmBasicDeclarator ();
@@ -874,6 +1026,7 @@ void CmmProduct::send_entry_declarator (CmmDeclarator * param)
 
 void CmmProduct::send_continue_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    if (param->kind == arrayDeclarator)
    {
       CmmArrayDeclarator * param0 = param->conv_CmmArrayDeclarator ();
@@ -893,6 +1046,7 @@ void CmmProduct::send_continue_declarator (CmmDeclarator * param)
 
 void CmmProduct::send_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    if (param->kind == pointerDeclarator)
    {
       CmmPointerDeclarator * param0 = param->conv_CmmPointerDeclarator ();
@@ -911,21 +1065,25 @@ void CmmProduct::send_declarator (CmmDeclarator * param)
 
 void CmmProduct::send_simple_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    send_declarator (param);
 }
 
 void CmmProduct::send_common_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    send_declarator (param);
 }
 
 void CmmProduct::send_constructor_declarator (CmmDeclarator * param)
 {
+   assert (param != NULL);
    send_constructor_declarator_detail (param->conv_CmmConstructorDeclarator ());
 }
 
 void CmmProduct::send_constructor_declarator_detail (CmmConstructorDeclarator * param)
 {
+   assert (param != NULL);
    send ("(");
    send_parameter_declaration_list (param->parameters);
    send (")");
@@ -943,6 +1101,10 @@ void CmmProduct::send_constructor_declarator_detail (CmmConstructorDeclarator * 
          send (")");
       }
    }
+   if (param->a_override)
+   {
+      send ("override");
+   }
    if (param->exception_spec != NULL)
    {
       send_exception_specification (param->exception_spec);
@@ -951,12 +1113,12 @@ void CmmProduct::send_constructor_declarator_detail (CmmConstructorDeclarator * 
 
 void CmmProduct::send_ptr_specifier (CmmPtrSpecifier * param)
 {
+   assert (param != NULL);
    if (param->ref_sprc)
    {
       send ("&");
    }
-   else if (false)
-   {
+   else {
       send ("*");
    }
    send_cv_specifier_list (param->cv_spec);
@@ -964,35 +1126,36 @@ void CmmProduct::send_ptr_specifier (CmmPtrSpecifier * param)
 
 void CmmProduct::send_ptr_specifier_list (CmmPtrSpecifierSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmPtrSpecifier * subitem = param->first;
+   while (subitem != NULL)
    {
-      send_ptr_specifier (param->items[inx]);
-      inx++;
+      send_ptr_specifier (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_parameter_declaration_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   if (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   if (subitem != NULL)
    {
-      send_parameter_declaration (param->items[inx]);
-      inx++;
-      while (inx < cnt)
+      send_parameter_declaration (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         send_parameter_declaration (param->items[inx]);
-         inx++;
+         send_parameter_declaration (subitem);
+         subitem = subitem->next;
       }
    }
 }
 
 void CmmProduct::send_parameter_declaration (CmmItem * param)
 {
-   if (param->kind == simpleDecl)
+   assert (param != NULL);
+   if (param->conv_CmmSimpleDecl () != NULL)
    {
       CmmSimpleDecl * param0 = param->conv_CmmSimpleDecl ();
       send_plain_parameter (param0->conv_CmmSimpleDecl ());
@@ -1006,6 +1169,7 @@ void CmmProduct::send_parameter_declaration (CmmItem * param)
 
 void CmmProduct::send_plain_parameter (CmmSimpleDecl * param)
 {
+   assert (param != NULL);
    send_expr (param->type_spec);
    if (param->a_pack)
    {
@@ -1021,17 +1185,20 @@ void CmmProduct::send_plain_parameter (CmmSimpleDecl * param)
 
 void CmmProduct::send_dots_parameter (CmmDotsParam * param)
 {
+   assert (param != NULL);
    send ("...");
 }
 
 void CmmProduct::send_type_id (CmmTypeid * param)
 {
+   assert (param != NULL);
    send_type_specifiers (param->type_spec);
    send_common_declarator (param->declarator);
 }
 
 void CmmProduct::send_initializer (CmmInitializer * param)
 {
+   assert (param != NULL);
    send ("=");
    if (param->a_default)
    {
@@ -1049,6 +1216,7 @@ void CmmProduct::send_initializer (CmmInitializer * param)
 
 void CmmProduct::send_initializer_item (CmmInitItem * param)
 {
+   assert (param != NULL);
    if (param->kind == initSimple)
    {
       CmmInitSimple * param0 = param->conv_CmmInitSimple ();
@@ -1063,27 +1231,28 @@ void CmmProduct::send_initializer_item (CmmInitItem * param)
 
 void CmmProduct::send_simple_initializer (CmmInitSimple * param)
 {
+   assert (param != NULL);
    send_expr (param->inner_expr);
 }
 
 void CmmProduct::send_initializer_list (CmmInitList * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmInitItem * subitem = param->first;
    send ("{");
    style_indent ();
-   if (inx < cnt)
+   if (subitem != NULL)
    {
-      send_initializer_item (param->items[inx]);
-      inx++;
-      if (false)
+      send_initializer_item (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
          style_new_line ();
-         if (inx < cnt)
+         if (subitem != NULL)
          {
-            send_initializer_item (param->items[inx]);
-            inx++;
+            send_initializer_item (subitem);
+            subitem = subitem->next;
          }
       }
    }
@@ -1093,21 +1262,22 @@ void CmmProduct::send_initializer_list (CmmInitList * param)
 
 void CmmProduct::send_attr_item (CmmAttr * param)
 {
+   assert (param != NULL);
    send_expr (param->attr_expr);
 }
 
 void CmmProduct::send_attr_group (CmmAttrGroup * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmAttr * subitem = param->first;
    send ("[[");
-   send_attr_item (param->items[inx]);
-   inx++;
-   while (inx < cnt)
+   send_attr_item (subitem);
+   subitem = subitem->next;
+   while (subitem != NULL)
    {
       send (",");
-      send_attr_item (param->items[inx]);
-      inx++;
+      send_attr_item (subitem);
+      subitem = subitem->next;
    }
    send ("]");
    style_no_space ();
@@ -1116,59 +1286,72 @@ void CmmProduct::send_attr_group (CmmAttrGroup * param)
 
 void CmmProduct::send_attr_list (CmmAttrSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmAttrGroup * subitem = param->first;
+   while (subitem != NULL)
    {
-      send_attr_group (param->items[inx]);
-      inx++;
+      send_attr_group (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_simple_declaration (CmmSimpleDecl * param)
 {
+   assert (param != NULL);
    send_simple_declarator (param->declarator);
    if (param->width != NULL)
    {
       send (":");
       send_expr (param->width);
    }
-   if (param->init != NULL)
+   if (param->a_deferred_init)
    {
-      send_initializer (param->init);
+   }
+   else {
+      if (param->init != NULL)
+      {
+         send_initializer (param->init);
+      }
    }
    send_attr_list (param->attr);
    send_continue_list (param->continue_block);
-   if (param->body != NULL)
-   {
-      style_new_line ();
-      send_compound_stat (param->body);
-   }
-   else if (false)
+   if (false)
    {
       send (";");
+   }
+   else {
+      style_new_line ();
+      if (param->a_deferred)
+      {
+      }
+      else if (param->body != NULL)
+      {
+         send_compound_stat (param->body);
+      }
    }
 }
 
 void CmmProduct::send_continue_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   while (subitem != NULL)
    {
       send (",");
-      send_continue_item (param->items[inx]);
-      inx++;
+      send_continue_item (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_continue_item (CmmItem * param)
 {
+   assert (param != NULL);
    send_continue_declaration (param->conv_CmmSimpleDecl ());
 }
 
 void CmmProduct::send_continue_declaration (CmmSimpleDecl * param)
 {
+   assert (param != NULL);
    send_simple_declarator (param->declarator);
    if (param->width != NULL)
    {
@@ -1184,20 +1367,10 @@ void CmmProduct::send_continue_declaration (CmmSimpleDecl * param)
 
 void CmmProduct::send_constructor_declaration (CmmConstructorDecl * param)
 {
+   assert (param != NULL);
    send_constructor_declarator (param->declarator);
    send_attr_list (param->attr);
-   if (param->body != NULL)
-   {
-      if (param->ctor_init != NULL)
-      {
-         send (":");
-         style_new_line ();
-         send_ctor_initializer (param->ctor_init);
-      }
-      style_new_line ();
-      send_compound_stat (param->body);
-   }
-   else if (false)
+   if (false)
    {
       if (param->a_assign)
       {
@@ -1217,17 +1390,34 @@ void CmmProduct::send_constructor_declaration (CmmConstructorDecl * param)
       }
       send (";");
    }
+   else {
+      if (param->a_deferred)
+      {
+      }
+      else if (param->body != NULL)
+      {
+         if (param->ctor_init != NULL)
+         {
+            send (":");
+            style_new_line ();
+            send_ctor_initializer (param->ctor_init);
+         }
+         style_new_line ();
+         send_compound_stat (param->body);
+      }
+   }
 }
 
 void CmmProduct::send_condition (CmmItem * param)
 {
+   assert (param != NULL);
    if (param->kind == simpleStat)
    {
       CmmSimpleStat * param0 = param->conv_CmmSimpleStat ();
       send_expr (param0->inner_expr);
       send_condition_value (param0->conv_CmmSimpleStat ());
    }
-   else if (param->kind == simpleDecl)
+   else if (param->conv_CmmSimpleDecl () != NULL)
    {
       CmmSimpleDecl * param0 = param->conv_CmmSimpleDecl ();
       send_expr (param0->type_spec);
@@ -1237,6 +1427,7 @@ void CmmProduct::send_condition (CmmItem * param)
 
 void CmmProduct::send_condition_declaration (CmmSimpleDecl * param)
 {
+   assert (param != NULL);
    send_simple_declarator (param->declarator);
    if (param->init != NULL)
    {
@@ -1247,22 +1438,24 @@ void CmmProduct::send_condition_declaration (CmmSimpleDecl * param)
 
 void CmmProduct::send_condition_value (CmmSimpleStat * param)
 {
+   assert (param != NULL);
 }
 
 void CmmProduct::send_declaration_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   while (subitem != NULL)
    {
-      send_declaration (param->items[inx]);
-      inx++;
+      send_declaration (subitem);
+      subitem = subitem->next;
       style_new_line ();
    }
 }
 
 void CmmProduct::send_declaration (CmmItem * param)
 {
+   assert (param != NULL);
    if (param->kind == emptyStat)
    {
       CmmEmptyStat * param0 = param->conv_CmmEmptyStat ();
@@ -1346,6 +1539,7 @@ void CmmProduct::send_declaration (CmmItem * param)
 
 void CmmProduct::send_namespace_declaration (CmmNamespace * param)
 {
+   assert (param != NULL);
    send ("namespace");
    send_identifier (param->name);
    send_attr_list (param->attr);
@@ -1360,10 +1554,18 @@ void CmmProduct::send_namespace_declaration (CmmNamespace * param)
 
 void CmmProduct::send_using_declaration (CmmUsing * param)
 {
+   assert (param != NULL);
    send ("using");
-   if (param->a_namespace)
+   if (param->a_namespace || param->a_typename)
    {
-      send ("namespace");
+      if (param->a_namespace)
+      {
+         send ("namespace");
+      }
+      else if (param->a_typename)
+      {
+         send ("typename");
+      }
    }
    send_expr (param->qual_name);
    if (param->alias_type != NULL)
@@ -1376,6 +1578,7 @@ void CmmProduct::send_using_declaration (CmmUsing * param)
 
 void CmmProduct::send_extern_declaration (CmmExtern * param)
 {
+   assert (param != NULL);
    send ("extern");
    if (param->language != "")
    {
@@ -1395,6 +1598,7 @@ void CmmProduct::send_extern_declaration (CmmExtern * param)
 
 void CmmProduct::send_typedef_declaration (CmmTypedef * param)
 {
+   assert (param != NULL);
    send ("typedef");
    send_typedef_type (param->type_spec);
    send_simple_declarator (param->declarator);
@@ -1403,6 +1607,7 @@ void CmmProduct::send_typedef_declaration (CmmTypedef * param)
 
 void CmmProduct::send_typedef_type (CmmType * param)
 {
+   assert (param != NULL);
    if (param->kind == classDecl)
    {
       CmmClass * param0 = param->conv_CmmClass ();
@@ -1421,12 +1626,14 @@ void CmmProduct::send_typedef_type (CmmType * param)
 
 void CmmProduct::send_friend_declaration (CmmFriend * param)
 {
+   assert (param != NULL);
    send ("friend");
    send_declaration (param->inner_declaration);
 }
 
 void CmmProduct::send_enum_declaration (CmmEnum * param)
 {
+   assert (param != NULL);
    send ("enum");
    if (param->a_scoped || param->a_scoped)
    {
@@ -1466,19 +1673,19 @@ void CmmProduct::send_enum_declaration (CmmEnum * param)
 
 void CmmProduct::send_enum_list (CmmEnumSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   if (inx < cnt)
+   assert (param != NULL);
+   CmmEnumItem * subitem = param->first;
+   if (subitem != NULL)
    {
-      send_enumerator (param->items[inx]);
-      inx++;
-      if (false)
+      send_enumerator (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         if (inx < cnt)
+         if (subitem != NULL)
          {
-            send_enumerator (param->items[inx]);
-            inx++;
+            send_enumerator (subitem);
+            subitem = subitem->next;
          }
       }
    }
@@ -1486,6 +1693,7 @@ void CmmProduct::send_enum_list (CmmEnumSect * param)
 
 void CmmProduct::send_enumerator (CmmEnumItem * param)
 {
+   assert (param != NULL);
    style_new_line ();
    send_identifier (param->name);
    if (param->init_value != NULL)
@@ -1497,6 +1705,7 @@ void CmmProduct::send_enumerator (CmmEnumItem * param)
 
 void CmmProduct::send_class_declaration (CmmClass * param)
 {
+   assert (param != NULL);
    if (param->style == classStyle)
    {
       send ("class");
@@ -1512,12 +1721,22 @@ void CmmProduct::send_class_declaration (CmmClass * param)
    if (param->name != "")
    {
       send_identifier (param->name);
+      if (param->name != "")
+      {
+         send ("::");
+         send_identifier (param->name);
+      }
    }
-   if (param->template_params != NULL)
+   if (param->a_skipped_spec)
    {
-      send ("<");
-      send_template_param_list (param->template_params);
-      send (">");
+   }
+   else {
+      if (param->template_params != NULL)
+      {
+         send ("<");
+         send_template_param_list (param->template_params);
+         send (">");
+      }
    }
    send_attr_list (param->attr);
    if (param->members != NULL)
@@ -1542,6 +1761,7 @@ void CmmProduct::send_class_declaration (CmmClass * param)
 
 void CmmProduct::send_member_visibility (CmmMemberVisibility * param)
 {
+   assert (param != NULL);
    if (param->access == privateAccess)
    {
       send ("private");
@@ -1560,6 +1780,7 @@ void CmmProduct::send_member_visibility (CmmMemberVisibility * param)
 
 void CmmProduct::send_member_item (CmmItem * param)
 {
+   assert (param != NULL);
    if (param->kind == visibilityKind)
    {
       CmmMemberVisibility * param0 = param->conv_CmmMemberVisibility ();
@@ -1628,32 +1849,33 @@ void CmmProduct::send_member_item (CmmItem * param)
 
 void CmmProduct::send_member_list (CmmItemSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmItem * subitem = param->first;
+   while (subitem != NULL)
    {
-      send_member_item (param->items[inx]);
-      inx++;
+      send_member_item (subitem);
+      subitem = subitem->next;
       style_new_line ();
    }
 }
 
 void CmmProduct::send_base_specifier_list (CmmBaseSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   send_base_specifier (param->items[inx]);
-   inx++;
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmBaseItem * subitem = param->first;
+   send_base_specifier (subitem);
+   subitem = subitem->next;
+   while (subitem != NULL)
    {
       send (",");
-      send_base_specifier (param->items[inx]);
-      inx++;
+      send_base_specifier (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_base_specifier (CmmBaseItem * param)
 {
+   assert (param != NULL);
    if (param->a_virtual)
    {
       send ("virtual");
@@ -1678,23 +1900,24 @@ void CmmProduct::send_base_specifier (CmmBaseItem * param)
 
 void CmmProduct::send_ctor_initializer (CmmCtorInitializer * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmMemberInitializer * subitem = param->first;
    style_indent ();
-   send_member_initializer (param->items[inx]);
-   inx++;
-   while (inx < cnt)
+   send_member_initializer (subitem);
+   subitem = subitem->next;
+   while (subitem != NULL)
    {
       send (",");
       style_new_line ();
-      send_member_initializer (param->items[inx]);
-      inx++;
+      send_member_initializer (subitem);
+      subitem = subitem->next;
    }
    style_unindent ();
 }
 
 void CmmProduct::send_member_initializer (CmmMemberInitializer * param)
 {
+   assert (param != NULL);
    send_expr (param->simp_name);
    if (param->targs != NULL)
    {
@@ -1716,12 +1939,14 @@ void CmmProduct::send_member_initializer (CmmMemberInitializer * param)
 
 void CmmProduct::send_conversion_specifiers (CmmConvSpec * param)
 {
+   assert (param != NULL);
    send_type_specifiers (param->type_spec);
    send_ptr_specifier_list (param->ptr_spec);
 }
 
 void CmmProduct::send_special_function (CmmSpecialFuction * param)
 {
+   assert (param != NULL);
    send ("operator");
    if (param->conv != NULL)
    {
@@ -1837,11 +2062,11 @@ void CmmProduct::send_special_function (CmmSpecialFuction * param)
    {
       send (">>");
    }
-   else if (param->spec_shl_assign)
+   else if (param->spec_shr_assign)
    {
       send (">>=");
    }
-   else if (param->spec_shr_assign)
+   else if (param->spec_shl_assign)
    {
       send ("<<=");
    }
@@ -1903,6 +2128,7 @@ void CmmProduct::send_special_function (CmmSpecialFuction * param)
 
 void CmmProduct::send_template_declaration (CmmTemplate * param)
 {
+   assert (param != NULL);
    send ("template");
    if (param->params != NULL)
    {
@@ -1915,23 +2141,24 @@ void CmmProduct::send_template_declaration (CmmTemplate * param)
 
 void CmmProduct::send_template_param_list (CmmTemplateParamSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   if (inx < cnt)
+   assert (param != NULL);
+   CmmTemplateParam * subitem = param->first;
+   if (subitem != NULL)
    {
-      send_template_param (param->items[inx]);
-      inx++;
-      while (inx < cnt)
+      send_template_param (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         send_template_param (param->items[inx]);
-         inx++;
+         send_template_param (subitem);
+         subitem = subitem->next;
       }
    }
 }
 
 void CmmProduct::send_template_param (CmmTemplateParam * param)
 {
+   assert (param != NULL);
    if (param->kind == templateTypeParam)
    {
       CmmTemplateTypeParam * param0 = param->conv_CmmTemplateTypeParam ();
@@ -1946,6 +2173,7 @@ void CmmProduct::send_template_param (CmmTemplateParam * param)
 
 void CmmProduct::send_template_type_param (CmmTemplateTypeParam * param)
 {
+   assert (param != NULL);
    if (param->params != NULL)
    {
       send ("template");
@@ -1978,7 +2206,12 @@ void CmmProduct::send_template_type_param (CmmTemplateTypeParam * param)
 
 void CmmProduct::send_template_normal_param (CmmTemplateNormalParam * param)
 {
+   assert (param != NULL);
    send_type_specifiers (param->type_spec);
+   if (param->a_pack)
+   {
+      send ("...");
+   }
    send_common_declarator (param->declarator);
    if (param->init != NULL)
    {
@@ -1989,18 +2222,18 @@ void CmmProduct::send_template_normal_param (CmmTemplateNormalParam * param)
 
 void CmmProduct::send_template_arg_list (CmmTemplateArgSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmTemplateArg * subitem = param->first;
    send ("<");
-   if (inx < cnt)
+   if (subitem != NULL)
    {
-      send_template_arg (param->items[inx]);
-      inx++;
-      while (inx < cnt)
+      send_template_arg (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         send_template_arg (param->items[inx]);
-         inx++;
+         send_template_arg (subitem);
+         subitem = subitem->next;
       }
    }
    send (">");
@@ -2008,11 +2241,20 @@ void CmmProduct::send_template_arg_list (CmmTemplateArgSect * param)
 
 void CmmProduct::send_template_arg (CmmTemplateArg * param)
 {
-   send_parameter_declaration (param->value);
+   assert (param != NULL);
+   if (param->const_value != NULL)
+   {
+      send_expr (param->const_value);
+   }
+   else if (param->value != NULL)
+   {
+      send_parameter_declaration (param->value);
+   }
 }
 
 void CmmProduct::send_try_stat (CmmTryStat * param)
 {
+   assert (param != NULL);
    send ("try");
    style_new_line ();
    send_compound_stat (param->body);
@@ -2021,19 +2263,20 @@ void CmmProduct::send_try_stat (CmmTryStat * param)
 
 void CmmProduct::send_handler_list (CmmHandlerSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
-   send_handler (param->items[inx]);
-   inx++;
-   while (inx < cnt)
+   assert (param != NULL);
+   CmmHandlerItem * subitem = param->first;
+   send_handler (subitem);
+   subitem = subitem->next;
+   while (subitem != NULL)
    {
-      send_handler (param->items[inx]);
-      inx++;
+      send_handler (subitem);
+      subitem = subitem->next;
    }
 }
 
 void CmmProduct::send_handler (CmmHandlerItem * param)
 {
+   assert (param != NULL);
    style_new_line ();
    send ("catch");
    send ("(");
@@ -2053,19 +2296,19 @@ void CmmProduct::send_handler (CmmHandlerItem * param)
 
 void CmmProduct::send_exception_specification (CmmExceptionSect * param)
 {
-   int inx = 0;
-   int cnt = param->items.size ();
+   assert (param != NULL);
+   CmmExceptionItem * subitem = param->first;
    send ("throw");
    send ("(");
-   if (inx < cnt)
+   if (subitem != NULL)
    {
-      send_exception_specification_item (param->items[inx]);
-      inx++;
-      while (inx < cnt)
+      send_exception_specification_item (subitem);
+      subitem = subitem->next;
+      while (subitem != NULL)
       {
          send (",");
-         send_exception_specification_item (param->items[inx]);
-         inx++;
+         send_exception_specification_item (subitem);
+         subitem = subitem->next;
       }
    }
    send (")");
@@ -2073,6 +2316,7 @@ void CmmProduct::send_exception_specification (CmmExceptionSect * param)
 
 void CmmProduct::send_exception_specification_item (CmmExceptionItem * param)
 {
+   assert (param != NULL);
    send_type_id (param->type);
 }
 
@@ -2124,6 +2368,7 @@ void CmmProduct::send_expr (CmmExpr * param)
    else if (param->kind == compoundName)
    {
       CmmCompoundName * param0 = param->conv_CmmCompoundName ();
+      send_expr (param0->left);
       style_no_space ();
       send ("::");
       style_no_space ();
@@ -2132,6 +2377,7 @@ void CmmProduct::send_expr (CmmExpr * param)
    else if (param->kind == templateName)
    {
       CmmTemplateName * param0 = param->conv_CmmTemplateName ();
+      send_expr (param0->left);
       send_template_arg_list (param0->template_args);
    }
    else if (param->kind == intValue)
@@ -2199,14 +2445,6 @@ void CmmProduct::send_expr (CmmExpr * param)
       send ("[");
       send_expr_list (param0->param_list);
       send ("]");
-   }
-   else if (param->kind == callExpr)
-   {
-      CmmCallExpr * param0 = param->conv_CmmCallExpr ();
-      send_expr (param0->left);
-      send ("{");
-      send_expr_list (param0->param_list);
-      send ("}");
    }
    else if (param->kind == groupExpr)
    {
@@ -2280,6 +2518,10 @@ void CmmProduct::send_expr (CmmExpr * param)
    {
       CmmSizeofExpr * param0 = param->conv_CmmSizeofExpr ();
       send ("sizeof");
+      if (param0->a_pack)
+      {
+         send ("...");
+      }
       send_expr (param0->value);
    }
    else if (param->kind == noexceptExpr)
@@ -2599,6 +2841,12 @@ void CmmProduct::send_artificial (CmmArtificialStat * param)
       send_new_line_stat ((CmmNewLineStat *) param);
    if (param->kind == emptyLineStat)
       send_empty_line_stat ((CmmEmplyLineStat *) param);
+   if (param->kind == destroyStat)
+      send_destroy_stat ((CmmDestroyStat *) param);
+   if (param->kind == returnCleanStat)
+      send_return_clean_stat ((CmmReturnCleanStat *) param);
+   if (param->kind == tempInitStat)
+      send_temp_init_stat ((CmmTempInitStat *) param);
 }
 
 void CmmProduct::send_word_stat (CmmWordStat * param)
@@ -2629,29 +2877,16 @@ void CmmProduct::send_empty_line_stat (CmmEmplyLineStat * param)
 {
 }
 
-void CmmProduct::send_identifier (string param)
+void CmmProduct::send_destroy_stat (CmmDestroyStat * param)
 {
-   send (param);
 }
 
-void CmmProduct::send_number (string param)
+void CmmProduct::send_return_clean_stat (CmmReturnCleanStat * param)
 {
-   send (param);
 }
 
-void CmmProduct::send_real_number (string param)
+void CmmProduct::send_temp_init_stat (CmmTempInitStat * param)
 {
-   send (param);
-}
-
-void CmmProduct::send_character_literal (string param)
-{
-   send (param);
-}
-
-void CmmProduct::send_string_literal (string param)
-{
-   send (param);
 }
 
 CLOSE_NAMESPACE

@@ -1018,7 +1018,9 @@ class ToParser (CodeOutput) :
        self.putLn ()
 
        for m in grammar.method_list :
-          if m.no_param :
+          # metoda bez parametru ({ m () }?, { m }?) se deklaruje bez item -
+          # stejne ji vola condition () a stejne ji definuje cmm_comp.py
+          if m.no_param or m.param_type == "" :
              self.putLn ("def " +  m.method_name + " (self) :")
           else :
              self.putLn ("def " +  m.method_name + " (self, item) :")

@@ -19,9 +19,6 @@ test-cmm:
 test: all
 	$(MAKE) test-cmm
 
-qtcmm:
-	$(MAKE) -C qtcmm
-
 # CLEAN
 
 CLEAN_FILES =
@@ -36,4 +33,4 @@ clean:
 	$(MAKE) -C code clean
 	$(MAKE) -C llvm-tools clean
 
-.PHONY: all clean subdirs test-cmm test qtcmm
+.PHONY: all clean subdirs test-cmm test

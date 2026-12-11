@@ -1,56 +1,27 @@
 #!/bin/sh
-# run-cmm.sh [backend] <zdroj.cc | zdroj.t> - prelozi a spusti jeden zdroj C--
+# run-cmm.sh <source.cc> - compile and run one C-- source
 #
-#   backend: pasm (vychozi), py, t
-#     pasm  - cmm.bin --pasm => .asm + .o (vlastni assembler pasm),
-#             gcc -no-pie s cminirt.c, spusteni; navic <jmeno>.dump
-#             (--dump-decl --dump-ast: zalozky Classes a Tree ve view.py)
-#     py    - cmm.bin --c2py => Python (experiment) - jen prevod, nespousti se
-#     t     - cmm.bin (ToCpp, c2cpp.cc) => C++ do <jmeno>.t.cpp - jen prevod,
-#             nespousti se; parser v tomto modu neumi #include, zdroj tedy
-#             musi byt samostatny (viz cmm_main.cc, vetev bez backendu)
+#   cmm.bin --pasm => .asm + .o (own assembler pasm), gcc -no-pie with cminirt.c, run
 #
-# Vystupy v _output/<adresar zdroje>/, zdrojovy adresar zustava cisty.
-# Pouziva view.py (Project menu: Run with C--); cmm.bin hleda systemove
-# hlavicky C-- v adresari include vedle sebe.
+# Outputs in _output/<source directory>/, the source directory stays clean.
+# cmm.bin looks for the C-- system headers in the directory include next to itself.
 #
-#   sh cmm/run-cmm.sh pasm tests/examples/btree.cc
+#   sh cmm/run-cmm.sh tests/examples/btree.cc
 
-cd "$(dirname "$0")/.." || exit 2          # koren projektu boef
+cd "$(dirname "$0")/.." || exit 2          # project root
 
-GEN=pasm
-case $1 in pasm|py|t) GEN=$1; shift ;; esac
-
-[ $# = 1 ] || { echo "usage: run-cmm.sh [pasm|py|t] <zdroj.cc|.t>"; exit 2; }
+[ "$1" = pasm ] && shift                   # former backend argument
+[ $# = 1 ] || { echo "usage: run-cmm.sh <source.cc>"; exit 2; }
 src=$1
-[ -f "$src" ] || { echo "run-cmm.sh: soubor neexistuje: $src"; exit 2; }
-[ -x ./cmm/cmm.bin ] || { echo "run-cmm.sh: chybi cmm/cmm.bin (make)"; exit 2; }
+[ -f "$src" ] || { echo "run-cmm.sh: file does not exist: $src"; exit 2; }
+[ -x ./cmm/cmm.bin ] || { echo "run-cmm.sh: missing cmm/cmm.bin (make)"; exit 2; }
 
 base=$(basename "$src"); name=${base%.*}
 dir=_output/$(basename $(dirname "$src"))
 mkdir -p "$dir"
 
-case $GEN in
-   pasm)
-      # --dump-*: strom deklaraci a AST pro zalozky Classes a Tree ve view.py
-      rm -f "$dir/$name.dump"
-      ./cmm/cmm.bin --dump-decl --dump-ast --dump-out "$dir/$name.dump" \
-                    --pasm "$dir/$name.asm" "$src" || exit 1
-      [ -s "$dir/$name.o" ] || { echo "run-cmm.sh: chybi objekt $dir/$name.o"; exit 1; }
-      gcc -no-pie "$dir/$name.o" cminirt/cminirt.c -o "$dir/$name.bin" -lm || exit 1
-      "$dir/$name.bin"
-      ;;
-   py)
-      # c2py.cc (experiment) - jen prevod do .py, nespousti se
-      ./cmm/cmm.bin --c2py "$dir/$name.py" "$src" || exit 1
-      echo "$dir/$name.py"
-      ;;
-   t)
-      # c2cpp (ToCpp, volby -h/-c z dediny cmini .tt => .h + .cpp): vystup
-      # jde cely do -h souboru (jako <jmeno>.t.cpp, jako v grm), -c je
-      # povinna volba, kterou generator nepouziva
-      ./cmm/cmm.bin -h "$dir/$name.t.cpp" -c "$dir/$name.t.code" "$src" || exit 1
-      rm -f "$dir/$name.t.code"
-      echo "$dir/$name.t.cpp"
-      ;;
-esac
+rm -f "$dir/$name.o"
+./cmm/cmm.bin --pasm "$dir/$name.asm" "$src" || exit 1
+[ -s "$dir/$name.o" ] || { echo "run-cmm.sh: missing object $dir/$name.o"; exit 1; }
+gcc -no-pie "$dir/$name.o" cminirt/cminirt.c -I cminirt -o "$dir/$name.bin" -lm || exit 1
+"$dir/$name.bin"

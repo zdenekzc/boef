@@ -3,14 +3,24 @@
 top_srcdir = ..
 BUILD = $(top_srcdir)/_build/cmm
 
+OPT ?= -O2
+
 CXX = g++
 CXXFLAGS = \
    -g \
+   $(OPT) \
    -w \
    -I . \
    -I $(top_srcdir)/utils \
    -I $(top_srcdir)/cminirt \
-   -DPYTHON_GRM
+   -DPYTHON_GRM \
+   -DGRAM_COMPAT
+
+CC = gcc
+CFLAGS = \
+   -std=gnu11 \
+   -g \
+   -w
 
 GRM_DIR = $(top_srcdir)/grm
 GRAMMAR_DEPS = cmm.g $(wildcard $(GRM_DIR)/*.py) $(wildcard $(top_srcdir)/code/*.py)
@@ -23,37 +33,69 @@ $(top_srcdir)/asm/libpasm.a: FORCE
 $(top_srcdir)/utils/libutils.a: FORCE
 	$(MAKE) -C $(top_srcdir)/utils libutils.a
 
+CONFIG_STAMP = $(BUILD)/.config
+CONFIG_TEXT = OPT=$(OPT)
+
+$(CONFIG_STAMP): FORCE
+	@mkdir -p $(@D)
+	@echo '$(CONFIG_TEXT)' | cmp -s - $@ || echo '$(CONFIG_TEXT)' > $@
+
 FORCE:
 
 cmm_OBJECTS = \
    $(BUILD)/cmm/cmm_parser.o \
    $(BUILD)/cmm/cmm_product.o \
+   $(BUILD)/cmm/cmm_lexer.o \
+   $(BUILD)/cmm/cmm_data.o \
    $(BUILD)/cmm/cmm_decl.o \
    $(BUILD)/cmm/comp.o \
+   $(BUILD)/cmm/comp-passes.o \
+   $(BUILD)/cmm/comp-lower.o \
    $(BUILD)/cmm/cmm-classes.o \
+   $(BUILD)/cmm/lower-lifetime.o \
+   $(BUILD)/cmm/cmm-passes.o \
+   $(BUILD)/cmm/sem-types.o \
    $(BUILD)/cmm/c2cpp.o \
    $(BUILD)/cmm/cpp-common.o \
-   $(BUILD)/cmm/c2py.o \
+   $(BUILD)/cmm/cpp-lib.o \
+   $(BUILD)/cmm/cmm-front.o \
+   $(BUILD)/cmm/cmm_main.o \
    $(BUILD)/cmm/instr-asm.o \
+   $(BUILD)/cmm/instr-asm-data.o \
+   $(BUILD)/cmm/instr-asm-stat.o \
+   $(BUILD)/cmm/instr-asm-class.o \
    $(BUILD)/cmm/instr-pasm.o \
    $(BUILD)/cmm/dump.o \
-   $(BUILD)/cmm/cmm_main.o
+   $(BUILD)/cmm/cminirt-host.o \
+   $(BUILD)/cmm/cminirt.o
 
 cmm_FLAGS =
 
 cmm_LDFLAGS = \
-   -lm
+   -ldl \
+   -lm \
+   -rdynamic
 
 cmm.bin: $(cmm_OBJECTS) $(top_srcdir)/asm/libpasm.a $(top_srcdir)/utils/libutils.a
 	$(CXX) $(CXXFLAGS) $(cmm_OBJECTS) $(top_srcdir)/asm/libpasm.a $(top_srcdir)/utils/libutils.a $(cmm_LDFLAGS) -o $@
 
 $(cmm_OBJECTS): | $(BUILD)/cmm-grammar.stamp
 
+$(cmm_OBJECTS): $(CONFIG_STAMP)
+
 $(BUILD)/cmm/cmm_parser.o: cmm_parser.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cmm/cmm_product.o: cmm_product.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm_lexer.o: cmm_lexer.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm_data.o: cmm_data.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -65,7 +107,27 @@ $(BUILD)/cmm/comp.o: comp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/comp-passes.o: comp-passes.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-lower.o: comp-lower.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/cmm-classes.o: cmm-classes.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/lower-lifetime.o: lower-lifetime.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-passes.o: cmm-passes.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/sem-types.o: sem-types.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -77,11 +139,31 @@ $(BUILD)/cmm/cpp-common.o: cpp-common.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/c2py.o: c2py.cc
+$(BUILD)/cmm/cpp-lib.o: cpp-lib.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-front.o: cmm-front.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm_main.o: cmm_main.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cmm/instr-asm.o: instr-asm.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/instr-asm-data.o: instr-asm-data.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/instr-asm-stat.o: instr-asm-stat.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/instr-asm-class.o: instr-asm-class.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -93,9 +175,13 @@ $(BUILD)/cmm/dump.o: dump.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/cmm_main.o: cmm_main.cc
+$(BUILD)/cmm/cminirt-host.o: cminirt-host.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cminirt.o: $(top_srcdir)/cminirt/cminirt.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 -include $(cmm_OBJECTS:.o=.d)
 
@@ -110,10 +196,39 @@ $(BUILD)/cmm-grammar.stamp: $(GRAMMAR_DEPS)
 
 parser: $(BUILD)/cmm-grammar.stamp
 
-cmm_parser.cpp cmm_product.cpp: $(BUILD)/cmm-grammar.stamp
+cmm_parser.cpp cmm_product.cpp cmm_lexer.cpp cmm_data.cpp: $(BUILD)/cmm-grammar.stamp
 
 test-self: cmm.bin
 	sh test-self.sh
+
+test-pasm: cmm.bin
+	sh test-pasm.sh
+
+test-errors: cmm.bin
+	sh test-errors.sh
+
+test-lowered: cmm.bin
+	sh test-lowered.sh
+
+test-rewind:
+	sh ../utils/tests/test-rewind.sh
+
+test-mangle: cmm.bin
+	sh test-mangle.sh
+
+test-weak: cmm.bin
+	sh test-weak.sh
+
+test-ti: cmm.bin
+	sh test-ti.sh
+
+test-lib-headers: cmm.bin
+	sh test-lib-headers.sh
+
+test-qt-headers: cmm.bin
+	sh test-qt-headers.sh
+
+quick: test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers
 
 # CLEAN
 
@@ -122,10 +237,14 @@ CLEAN_FILES = \
    cmm_parser.hpp \
    cmm_parser.cpp \
    cmm_product.hpp \
-   cmm_product.cpp
+   cmm_product.cpp \
+   cmm_lexer.hpp \
+   cmm_lexer.cpp \
+   cmm_data.hpp \
+   cmm_data.cpp
 
 clean:
 	- rm -rf $(BUILD)
 	test -z "$(CLEAN_FILES)" || rm -f $(CLEAN_FILES)
 
-.PHONY: all clean FORCE parser test-self
+.PHONY: all clean FORCE parser test-self test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-qt-headers quick

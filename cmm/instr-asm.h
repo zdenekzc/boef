@@ -5,22 +5,18 @@
 #include "std.h"
 #include <cstdint>
 #include "cmm_decl.h" // Memory
-#ifdef PYTHON_GRM
-#include "cmm_parser.hpp"
-#else
 #include "cmm_data.hpp"
-#endif
 #include "sequence.h"   // cecko: Sequence a Dictionary misto std::vector a std::map (samopreklad)
 #include "dictionary.h"
 #include "cpp-common.h" // tridy C++ (Qt): plan volani
+#include "cpp-lib.h"    // classes of library headers: symbols, layout
+
+extern "C" void * cm_host_symbol (const char * name);   // cminirt-host.cc
+void * asm_extern_symbol (string name);   // instr-asm.cc: cminirt, libc, knihovny CMM_LOAD
 
 OPEN_NAMESPACE
 
-#ifdef PYTHON_GRM
-typedef CmmBasicKind CmmKind;
-#else
 typedef CmmBasic_kind CmmKind;
-#endif
 
 /* ---------------------------------------------------------------------- */
 
@@ -52,9 +48,11 @@ const int NO_REG = 16;
 
 /* ------------------------------------------------------------------------ */
 
-/* Generator kodu x86-64 (System V ABI); instrukce vypisuje odvozena trida (a_...)
-   v instr-pasm.cc: seznam instrukci pasm (../asm/asmlist.h - i uzly AN_CFI pro
-   .eh_frame), ktery prelozi knihovna pasm (libpasm.a) primo na objekt ELF64.
+/* Generator kodu x86-64 (System V ABI); instrukce vypisuji odvozene tridy (a_...):
+   instr-pasm.cc (seznam instrukci pasm, ../asm/asmlist.h - i uzly AN_CFI pro .eh_frame)
+   a instr-asm64.cc (vlastni kodovani).  Ze seznamu (instr-list.h) se tvori dalsi
+   vystupy: instr-as.cc (GNU as, .cfi_...), instr-nasm.cc (NASM), instr-asmjit.cc
+   (asmjit) - README kap. 101.
 
    Prirazovani registru (Sethi-Ullman):
      count_expr - reg_count: pocet registru potrebnych pro podstrom,
@@ -133,9 +131,7 @@ struct DtorVar
 {
     ObjLoc loc;
     CmmType * type;
-    bool str;          // vlastni lokalni retezec (cminirt): cm_release
-    int desc;          // kontejner: popis typu (cminirt cm_Type) - cm_drop
-    DtorVar () : type (nullptr), str (false), desc (0) { }
+    DtorVar () : type (nullptr) { }
 };
 
 class AsmModule : public ConstSizes   // sizeof v konstantach (cmm-classes.cc)
@@ -148,7 +144,7 @@ public:
     void code_program (CmmItemSect * decl_list);
 
 protected:
-    /* ---- vystup instrukci (instr-pasm.cc: seznam instrukci pasm) ---- */
+    /* ---- vystup instrukci (NASM text, asmjit) ---- */
 
     virtual void a_symbol (int label, string name, bool function) = 0; // jmeno navesti
     virtual void a_func_begin (int label, string name) = 0;
@@ -237,10 +233,19 @@ protected:
     /* tridy C++ (instr-asm-cpp.cc): docasne objekty v ramci, destruktory na konci vyrazu */
     long cpp_temp_base;         // posun oblasti docasnych objektu (rbp + ...)
     long cpp_temp_size;         // vyhrazeno v ramci
+    CmmClass * cpp_stat_result = nullptr;   // cpp_stat_bytes: trida C++ vysledku funkce (return - cpp_return)
     long cpp_temp_used;         // pridelene v teto funkci
     Sequence <long> cpp_live_off;          // zive docasne objekty: posun, trida
     Sequence <CmmClass *> cpp_live_cls;
     Sequence <int> cpp_live_desc;          // objekt C-- / kontejner s popisem cm_Type: cm_drop
+    Sequence <long> cpp_live_flag;         // podmineny objekt (&&, ||, ?:): posun priznaku "vytvoren", 0 = vzdy
+    long cpp_flag_base = 0;                // oblast priznaku (nuluje se pri vstupu do funkce)
+    long cpp_flag_size = 0;
+    long cpp_flag_used = 0;
+    int cpp_cond_depth = 0;                // > 0: podminena cast vyrazu (pravy operand &&, ||, vetev ?:)
+    long cpp_cond_nodes (CmmBasic * b, bool cond);
+    void cpp_live_add (long off, CmmClass * cls, int desc);
+    void cpp_zero_flags ();
     long cpp_expr_bytes (CmmBasic * e);
     long cpp_stat_bytes (CmmItem * stat);
     long cpp_alloc_temp (CmmClass * cls);
@@ -259,16 +264,18 @@ protected:
     int cpp_thunk_label (string name);
     int cpp_load_args (Sequence <int> & kinds, int & nxmm);
     void cpp_derived_ctor (CmmClass * cls, Sequence <CmmExpr *> & args);
+    void cpp_field_ctor (CmmClass * cls, long off, Sequence <CmmExpr *> & args);
     void cpp_derived_dtor (CmmClass * cls);
     void cpp_derived_thunks (CmmClass * cls);
     long cpp_ctor_init_bytes (CmmSimpleDecl * pdecl, CmmClass * cls);
-    bool cpp_return (CmmExpr * e);
+    bool cpp_return (CmmExpr * e, CmmItemSect * cleanup);   // cleanup: CmmReturnCleanStat
     void cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, int r, int avail);
     void cpp_global (CmmSimpleDecl * decl, ObjLoc loc);
     void cpp_dtor_at (CmmClass * cls, int addr_reg);
     bool cpp_new (CmmNewExpr * n, int t, int avail);
     bool cpp_delete (CmmDeleteExpr * d, int t, int avail);
-    Sequence <int> param_src; // zdroj parametru: 0..5 registr, 100+k xmm k, -1 zasobnik
+    Sequence <int> param_src; // zdroj parametru: 0..5 registr, 100+k xmm k, -1 zasobnik,
+                              // -(16 + 8 k) objekt hodnotou na zasobniku (adresa v [rbp + 16 + 8 k])
     bool enum_value (CmmEnumItem * item, long long & v);
     long type_size (CmmType * type);
     long decl_size (CmmSimpleDecl * decl);
@@ -304,21 +311,20 @@ protected:
     void emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpleDecl * fdecl,
                     CallTarget & target, int avail, SelfArg * ret = nullptr);
     bool returns_object (CmmSimpleDecl * d);
-    /* Sequence, Dictionary */
-    string cont_kind (CmmType * t);
+    long cpp_alloc_bytes (long size);
+    bool cpp_abi_params;        // parameters of the compiled function follow the ABI of the library (method of a library class)
+    bool flags_result;          // the compiled method returns QFlags <E> of Qt 4: int stored to [ret_var]
+    /* objekty hodnotou */
     bool is_value_type (CmmType * type);
     long value_size (CmmType * type);
     bool needs_rt_copy (CmmType * type);
-    void copy_value (int dst, int src, CmmType * type, int tmp, int cdesc = 0);
+    void copy_value (int dst, int src, CmmType * type, int tmp);
     void move_value (int dst, int src, CmmType * type, int tmp);   // bitova kopie docasne hodnoty
-    /* popisy typu cm_Type (cminirt): uvolneni a kopie retezcu, kontejneru, objektu */
+    /* popisy typu cm_Type (cminirt): uvolneni a kopie objektu */
     int desc_new (string key, long kind, long size);
-    int desc_str ();
-    int desc_cont (CmmTemplateName * tn);
-    int desc_targ (CmmTemplateName * tn, int inx);
     int desc_class (CmmClass * cls);
     int desc_decl (CmmSimpleDecl * decl);
-    int desc_value (CmmType * type, CmmExpr * e);   // hodnota typu (objekt, kontejner - z vyrazu e)
+    int desc_value (CmmType * type);                // hodnota typu (objekt s popisem)
     void desc_arg (int desc);                       // adresa popisu jako argument cminirt (rt_arg)
     void emit_descs ();
     bool moves_from (CmmExpr * e);                  // docasna hodnota (vysledek volani) - presun
@@ -334,45 +340,16 @@ protected:
     Sequence <long> desc_foff;
     Sequence <int> desc_flab;
     void copy_fields (int dst, int src, long base, CmmClass * cls);
-    CmmType * pointer_to (CmmType * t);
-    CmmType * targ_type (CmmTemplateName * tn, int inx);
-    void load32 (int r, Memory m);
-    long elem_size (CmmType * et);
-    void check_dict_key (CmmTemplateName * tn);
-    void elem_value (CmmTemplateName * tn, int inx, CmmExpr * x, int r, int all);
-    void dict_key (CmmTemplateName * tn, CmmExpr * x, int r, int all);
-    bool container_index (CmmIndexExpr * ix, int t, int avail);
-    bool container_method (CmmCallExpr * call, int t, int avail);
-    void range_for (CmmForStat * s);
-    Dictionary <CmmForStat *, long> range_slots;   // for (T x : s): index, adresa kontejneru
     int class_info_label (CmmClass * cls);
     void gen_modern_cast (CmmModernCastExpr * m, int t, int avail, bool want_addr);
     Dictionary <CmmClass *, int> info_labels;      // Trida_cm_info { jmeno, baze }
     Sequence <CmmClass *> info_order;
-    /* std::string */
+    /* volani behove knihovny cminirt */
     void rt_arg ();                         // argument volani behove knihovny je v rax => zasobnik
     void rt_finish (string name, int count); // argumenty do registru, volani
-    void str_obj_value (CmmExpr * obj, bool is_ptr, int r, int all);
-    void cont_addr (CmmExpr * obj, bool is_ptr, int r, int all);
-    void dict_ref (CmmTemplateName * tn, CmmExpr * obj, bool is_ptr, int kind, CmmExpr * key, long vs, bool get, int all);
-    void store_elem (CmmTemplateName * tn, int inx, CmmExpr * x, CmmType * et, int all);
-    void elem_result (int t, CmmType * et);
     void fit_int (int r, CmmType * type, bool with_bool);
-    void bool_result (int t);
-    void str_value (CmmExpr * x, int t, int avail);
-    void str_operand (CmmExpr * x, int t, int avail);
-    void str_cstr (int t);
-    bool string_expr (CmmExpr * e, int t, int avail);
-    bool is_string_ctor_call (CmmCallExpr * call);
-    bool str_expr (CmmExpr * x);
-    void string_ctor (Sequence <CmmExpr *> & args, int t, int avail);
-    bool string_method (CmmCallExpr * call, int t, int avail);
-    bool to_string_call (CmmCallExpr * call, Sequence <CmmExpr *> & args, int t, int avail);
-    int empty_label = 0;        // retezec "" (c_str prazdneho retezce)
     void copy_object (int dst, int src, long size, int tmp);
     void zero_mem (Memory m, long size);
-    bool aggregate_init (CmmType * type, int arg_count);
-    CmmInitList * aggregate_list (Sequence <CmmExpr *> & args);
     void set_vptr (int obj, CmmClass * cls, int tmp);
     void obj_calls_expr (CmmExpr * e, Sequence <CmmCallExpr *> & out);
     void obj_calls_stat (CmmItem * stat, Sequence <CmmCallExpr *> & out);
@@ -390,6 +367,13 @@ protected:
     bool is_object_type (CmmType * type);       // trida hodnotou (ne ukazatel)
     bool is_aggregate (CmmType * type);         // pole nebo objekt: hodnota = adresa
     int method_label (CmmClass * cls, CmmSimpleDecl * decl);
+    void code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym);   // constructor of a library class (C1, C2)
+    void code_lib_dtor (CmmClass * cls, CmmSimpleDecl * defn, string sym);   // destructor (D2, D1, D0)
+    void lib_store_vptrs (CmmClass * cls);                                   // this->vptr of a library class
+    void lib_init_args (CmmCtorInitializer * init, string name, Sequence <CmmExpr *> & args, bool & found);
+    void code_lib_methods (bool labels_only);   // methods of library classes defined in the main file
+    Dictionary <string, int> lib_symbol_labels;  // symbol of C++ => label of the code compiled in this unit
+    void cpp_call_symbol (string symbol);        // call of a C++ function: here (label) or extern
     int ctor_label (CmmClass * cls, int inx);
     int dtor_label (CmmClass * cls);
     int vtable_label (CmmClass * cls);
@@ -403,20 +387,16 @@ protected:
     void destruct_object (ObjLoc loc, CmmType * type);
     bool object_needs (CmmType * type, bool ctor);
     CmmExpr * copy_init_field (CmmSimpleDecl * field, CmmCtorInitializer * init);   // a (x) - kopie objektu
-    void emit_dtors (size_t mark);
-    /* retezce s pocitanim referenci (cminirt) */
-    Dictionary <CmmSimpleDecl *, bool> owned_strings;   // vlastni lokalni retezce
-    bool owned_string (CmmExpr * e);
-    void rt_call0 (string name);                        // volani bez argumentu (rdi ... uz nastavene)
-    void str_mark_begin ();                             // cm_tmp_mark - znacka na zasobnik
-    void str_retain_inline (int r);                     // cm_retain bez volani
-    void str_mark_end (bool keep_rax);                  // cm_tmp_end (znacka ze zasobniku)
+    void run_cleanup (CmmItemSect * cleanup);   // CmmReturnCleanStat: CmmDestroyStat items
+    void emit_dtor (DtorVar & d);
+    void destroy_local (CmmSimpleDecl * decl);   // CmmDestroyStat (lower-lifetime.cc)
     void register_fini (int label);
     void gen_new (CmmNewExpr * n, int t, int avail);
     void gen_delete (CmmDeleteExpr * d, int t, int avail);
     void func_prologue (int label, string name);
     void func_epilogue ();
-    long frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this, Sequence <CmmSimpleDecl *> & params);
+    long frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this, Sequence <CmmSimpleDecl *> & params,
+                   CmmClass * ctor_cls = nullptr, CmmCtorInitializer * ctor_init = nullptr);
     void store_params (Sequence <CmmSimpleDecl *> & params, bool with_this);
     void code_method (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl * defn);
     void code_constructor (CmmClass * cls, CmmSimpleDecl * ctor, int inx);
@@ -429,12 +409,13 @@ protected:
     void code_expr (CmmExpr * e);
     void code_cond (CmmItem * item, bool jump_if, int label);
     void test_value (int t, CmmType * type, bool jump_if, int label);
-    void cond_decl_value (CmmSimpleDecl * decl, int t);
     void code_local (CmmSimpleDecl * decl);
+    void local_value (CmmSimpleDecl * decl, AsmVar * v);   // inicializace na miste promenne
     void init_local (Memory m, CmmType * type, CmmInitItem * init);
     void init_local_string (Memory m, CmmType * type, CmmStringValue * sv, long size);
+    void code_return (CmmExpr * expr, CmmItemSect * cleanup);
     void code_stat (CmmItem * stat);
-    void loop_body (CmmItem * body, int brk, int cont, long mark = -1);
+    void loop_body (CmmItem * body, int brk, int cont);
     void code_switch (CmmSwitchStat * s);
     void alloc_local (CmmSimpleDecl * decl, long & offset);
     void scan_locals (CmmItem * stat, long & offset, long & min_offset);
@@ -450,6 +431,7 @@ protected:
        konstruktor / destruktor, static funkce - lokalni symbol (v kazdem souboru);
        ostatni globalni; navesti bez definice v souboru vypisi vystupni tridy jako extern */
     bool func_local = false;
+    bool func_weak = false;    // --weak-instances: slaby globalni symbol (instance sablony)
     Dictionary <string, int> goto_labels;           // navesti goto ve funkci (again:)
     Dictionary <CmmSimpleDecl *, bool> extern_vars; // extern int x; (definice v jinem souboru)
     Sequence <CmmSimpleDecl *> extern_decls;         // totez jako seznam (propojeni s definici ve stejnem souboru)
@@ -469,13 +451,13 @@ protected:
     Dictionary <CmmClass *, int> ctor_count;     //   pocet navesti konstruktoru tridy
     Dictionary <CmmClass *, int> dtor_labels;
     Dictionary <CmmClass *, int> vtable_labels;
+    Dictionary <CmmSimpleDecl *, int> vthunk_labels;   // &T::f virtualni metody (method_value_label)
+    Sequence <CmmSimpleDecl *> vthunk_order;
+    int method_value_label (CmmSimpleDecl * f);
     Dictionary <CmmSimpleDecl *, int> static_field_labels;
     Sequence <CmmSimpleDecl *> static_field_order;   // poradi statickych polozek (data)
     Sequence <CmmClass *> all_classes;
     Sequence <CmmSimpleDecl *> global_objects;
-    Sequence <DtorVar> dtor_vars;
-    Sequence <long> break_marks;
-    Sequence <long> continue_marks;
     AsmVar * this_var;          // this v metode, konstruktoru, destruktoru
     int pure_label;             // cm_pure_virtual (abort)
     int fini_tab;               // tabulka funkci fini (destruktory po main), pocet
@@ -507,6 +489,8 @@ CmmExpr * get_index (CmmIndexExpr * expr);
 
 /* ------------------------------------------------------------------------ */
 
+void asm_jit_test (CmmItemSect * decl_list);
+long long asmjit_run (CmmItemSect * decl_list, string system_dir); // vraci vysledek main
 void pasm_compile (CmmItemSect * decl_list, string output_file_name, string system_dir); // x.asm, x.o, x.lst
 
 /* ------------------------------------------------------------------------ */

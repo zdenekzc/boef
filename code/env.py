@@ -30,9 +30,6 @@ import toproduct
 import cparser
 import cproduct
 
-# import pparser
-# import pproduct
-
 # --------------------------------------------------------------------------
 
 class CodePlugin (QObject) :
@@ -42,7 +39,7 @@ class CodePlugin (QObject) :
        self.win = main_window
        self.mod = self.win.current_mod
 
-       self.grammarFileName = "" # "cmm/cmm.g"
+       self.grammarFileName = "" # "cmm-example/cmm.g"
 
        self.parserFileName = "" # self.win.outputFileName ("cmm_parser.py")
        self.productFileName = "" # self.win.outputFileName ("cmm_product.py")
@@ -53,17 +50,17 @@ class CodePlugin (QObject) :
        self.pasParserFileName = "" # self.win.outputFileName ("cmm_parser.pas")
        self.pasProductFileName = "" # self.win.outputFileName ("cmm_product.pas")
 
-       self.basicCompilerFileName = "" # "cmm/cmm_comp.py"
+       self.basicCompilerFileName = "" # "cmm-example/cmm_comp.py"
 
-       self.compilerFileName = "" # "cmm/cmm_comp.py"
+       self.compilerFileName = "" # "cmm-example/cmm_comp.py"
        self.compilerClassName = "" # "CmmCustomCompiler"
        self.compilerFuncName = "" # "compile_program"
 
-       self.cppWriterFileName = "" # "cmm/c2cpp.py"
+       self.cppWriterFileName = "" # "cmm-example/c2cpp.py"
        self.cppClassName = "" # "ToCustomCpp"
        self.cppSimpleClassName = "" # "ToCpp"
 
-       self.pythonWriterFileName = "" # "cmm/c2py.py"
+       self.pythonWriterFileName = "" # "cmm-example/c2py.py"
        self.pythonClassName = "" # "ToCustomPy"
        self.pythonSimpleClassName = "" # "ToPy"
 
@@ -86,12 +83,12 @@ class CodePlugin (QObject) :
 
        self.foreign_modules = find_qt_modules ()
 
-       self.extensionFileNames = [ ] # "cmm/cmm_set.py"
+       self.extensionFileNames = [ ] # "cmm-example/cmm_set.py"
 
        self.attribute_modules = [ ]
 
        module_names = [ ]
-       # module_names = [ "cmm/cmm_view.py" ]
+       # module_names = [ "cmm-example/cmm_view.py" ]
        for name in module_names :
            module = self.win.loadModule (name)
            self.attribute_modules.append (module)
@@ -161,6 +158,7 @@ class CodePlugin (QObject) :
 
             grammarEdit = self.win.inputFile (self.grammarFileName)
             self.win.joinProject (grammarEdit)
+            self.win.addNavigatorData (grammarEdit, grammar_data)
             self.win.displayGrammarData (grammarEdit, grammar_data, grammar)
 
             parserEdit = self.win.reloadFile (self.parserFileName)
@@ -240,6 +238,7 @@ class CodePlugin (QObject) :
 
             grammarEdit = self.win.inputFile (self.grammarFileName)
             self.win.joinProject (grammarEdit)
+            self.win.addNavigatorData (grammarEdit, grammar_data)
             self.win.displayGrammarData (grammarEdit, grammar_data, grammar)
 
             parserHeaderEdit = self.win.reloadFile (parserHeaderName)
@@ -387,6 +386,7 @@ class CodePlugin (QObject) :
 
        self.win.showClasses (compiler.global_scope)
        if len (self.sourceFileNames) == 0 :
+          self.win.addNavigatorData (self.sourceEdit, compiler.global_scope)
           self.win.displayCompilerData (self.sourceEdit, compiler.global_scope)
 
        self.win.showVariable ("builder", self)

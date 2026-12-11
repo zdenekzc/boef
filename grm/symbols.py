@@ -577,6 +577,10 @@ def reorderTag (cls, new_tags, old_tags) :
     if cls.tag_value != "" :
        current_tags.append (cls.tag_value)
     current_tags = current_tags + cls.specific_tags
+    # hodnoty z <set kind=...> patri tride na jejim miste ve strome (jako gram)
+    for tag in getattr (cls, "tag_values", [ ]) :
+       if tag not in current_tags :
+          current_tags.append (tag)
 
     for tag in current_tags :
        if tag in old_tags :

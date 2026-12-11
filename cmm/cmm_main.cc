@@ -12,15 +12,12 @@
 // #include "textio.h"
 // #include "cmm_parser.hpp"
 // #include "cmm_product.hpp"
-#include "c2cpp.h"
-#include "c2py.h"
-#include "cmm-classes.h" /* resolve_program_late_names */
-#include "instr-asm.h" /* generator x86-64 (--pasm) */
+#include "cmm-classes.h" /* cecko: --c (jako qview Run / C-- to C) */
+#include "instr-asm.h" /* pasm_compile (--pasm) */
 #include "dump.h" /* cecko: --dump-decl, --dump-ast (vypisy vnitrniho stavu) */
-
-#ifdef USE_STENCILS
-   #include "comp_stencils.h"  /* cecko: comp_stencils.* zatim nejsou */
-#endif
+#include "cpp-lib.h" /* --lib-symbols */
+#include "cmm-front.h" /* text programu: jednotka, sablony, vyjimky (cmm_parse_source) */
+#include "sem-types.h" /* CMM_CHECK_TYPES: semanticke typy (bod 7) */
 
 OPEN_NAMESPACE
 
@@ -28,6 +25,87 @@ OPEN_NAMESPACE
 
 // global variables
 string inp_name = "";
+string ti_name = "";   // --instances SOUBOR.ti
+
+/* --instances: ze souboru .ti (radky C, M, H od jednotek s --ti) zdroj SOUBOR.ti.cc - hlavicky,
+   typedef pro kazdou instanci; pozadavky M do cm_ti_requests (bod 7.17 planu) */
+static string ti_source (string ti)
+{
+   string text = read_source (ti);
+   Dictionary <string, bool> seen;
+   string heads = "";
+   string insts = "";
+   int n = 0;
+   int start = 0;
+   for (int k = 0; k <= (int) text.length (); k ++)
+   {
+      if (k < (int) text.length () && text [k] != '\n') continue;
+      string line = text.substr (start, k - start);
+      start = k + 1;
+      if (line.length () < 3 || seen.contains (line)) continue;
+      seen.store (line, true);
+      string rest = line.substr (2);
+      if (line [0] == 'H') heads = heads + "#include \"" + rest + "\"\n";
+      else if (line [0] == 'M') cm_ti_requests.add (rest);
+      else if (line [0] == 'F')
+      {
+         // F alias hash jednotka soubor radka sloupec argumenty... (instance funkcni sablony, bod 7.20)
+         Sequence <string> f;
+         int b = 0;
+         for (int i = 0; i <= (int) rest.length (); i ++)
+            if (i == (int) rest.length () || rest [i] == '\t') { f.add (rest.substr (b, i - b)); b = i + 1; }
+         if (f.size () < 6) continue;
+         // i jmeno vzoru: Holder_int::mul a Holder_double::mul maji stejne misto i alias (bod 7.29)
+         string key = "F\t" + f.get (0) + "@" + f.get (3) + ":" + f.get (4) + ":" + f.get (5) + (f.size () > 6 ? "@" + f.get (6) : string (""));
+         if (cm_ti_hash.contains (key))
+         {
+            string prev = cm_ti_hash.get (key);   // hash \t jednotka
+            int p1 = (int) prev.find ('\t');
+            if (prev.substr (0, p1) != f.get (1))
+               error ("ODR: template instance " + f.get (0) + " differs in " + prev.substr (p1 + 1) + " and " + f.get (2) +
+                      " (different template definition)");
+            continue;
+         }
+         cm_ti_hash.store (key, f.get (1) + "\t" + f.get (2));
+         cm_ti_functions.add (rest);
+      }
+      else if (line [0] == 'C' || line [0] == 'S')
+      {
+         // C alias pattern args hash unit; S alias hash unit (uplna specializace, jen kontrola ODR)
+         Sequence <string> f;
+         int b = 0;
+         for (int i = 0; i <= (int) rest.length (); i ++)
+            if (i == (int) rest.length () || rest [i] == '\t') { f.add (rest.substr (b, i - b)); b = i + 1; }
+         bool spec = line [0] == 'S';
+         if (f.size () < 3) continue;
+         string alias = f.get (0);
+         string hash = spec ? f.get (1) : (f.size () >= 5 ? f.get (3) : string ("-"));
+         string unit = spec ? f.get (2) : (f.size () >= 5 ? f.get (4) : string ("?"));
+         string what = (spec ? "S\t" : "C\t") + hash;
+         if (cm_ti_hash.contains (alias))
+         {
+            string prev = cm_ti_hash.get (alias);   // druh \t hash \t jednotka
+            int p2 = (int) prev.find ('\t', 2);
+            if (prev.substr (0, p2) != what && hash != "-" && prev.substr (2, p2 - 2) != "-")
+               error ("ODR: template instance " + alias + " differs in " + prev.substr (p2 + 1) + " and " + unit +
+                      ((prev [0] == 'S') != spec ? " (explicit specialization visible in only one of them)" : " (different template definition)"));
+            if (spec || prev [0] == 'C') continue;   // typedef jen jednou
+         }
+         cm_ti_hash.store (alias, what + "\t" + unit);
+         if (spec) continue;
+         n ++;
+         insts = insts + "typedef " + f.get (1) + " <" + f.get (2) + " > cm_ti_" + IntToStr (n) + ";\n";
+      }
+   }
+   cmm_ti_emit = true;
+   string name = ti + ".cc";
+   FILE * f = fopen (name.c_str (), "w");
+   if (f == nullptr) error ("Cannot write " + name);
+   string all = "/* " + name + " - instance sablon z " + ti + " (cmm --instances) */\n" + heads + insts;
+   fputs (all.c_str (), f);
+   fclose (f);
+   return name;
+}
 string out_name = "";
 
 /* ---------------------------------------------------------------------- */
@@ -36,24 +114,37 @@ static void usage ()
 {
    err_putln ("Usage: " + get_prog_name () + " [options]... input-file");
    err_putln ("");
-   err_putln ("A program for translation of .tt files to .cpp");
-   err_putln ("");
    err_putln ("Options:");
-   err_putln ("  -h, --header FILENAME       header file name");
-   err_putln ("  -c, --code FILENAME         code file name");
-   err_putln ("  -o, --output FILENAME       output file name");
-   err_putln ("  -D NAME[=VALUE]             makro preprocesoru (--pasm, ...)");
-   err_putln ("  -I DIRECTORY                adresar pro #include (--pasm, ...); systemove hlavicky C-- v include vedle cmm.bin");
-   err_putln ("  --c2py FILENAME             c2py.cc: preklad do Pythonu (spusteni python3, experiment)");
+   err_putln ("  -D NAME[=VALUE]             makro preprocesoru");
+   err_putln ("  -I DIRECTORY                adresar pro #include; systemove hlavicky C-- v include vedle cmm.bin");
+   err_putln ("  -isystem DIRECTORY          directory of C++ library headers (Qt): bodies are skipped, a declaration");
+   err_putln ("                              that cannot be read is skipped (summary at the end, CMM_LIB_VERBOSE=1: each)");
+   err_putln ("  --lib-headers               every included file is a library header (the main file is a source of");
+   err_putln ("                              the library itself: its headers are in the same directories)");
+   err_putln ("  -imacros FILENAME           file with #define lines read before the program: predefined macros of the");
+   err_putln ("                              host compiler (g++ -std=c++11 -dM -E -x c++ /dev/null), for the real libstdc++");
+   err_putln ("  --lib-symbols FILENAME      symbols (Itanium C++ ABI) of the functions declared in the library headers:");
+   err_putln ("                              symbol, name, flags (inline virtual static), header:line");
+   err_putln ("  --lib-classes FILENAME      layout of the classes of the library headers (Itanium C++ ABI):");
+   err_putln ("                              name, size, alignment, flags, bases with offsets");
+   err_putln ("  --uses FILENAME             only read the program (a declaration or statement that cannot be read is skipped)");
+   err_putln ("                              and write the declarations of the library headers (-isystem) it uses");
    err_putln ("  --pasm FILENAME.asm         instr-pasm.cc: seznam instrukci pro pasm (../asm/asmlist.h) => .asm, .o, .lst");
-   err_putln ("  --plain-containers          Sequence, Dictionary jako bezne sablony (lib/cmm-containers.h)");
+   err_putln ("  --rc-string                 std::string jako trida C-- nad cm_string (lib/cmm-string-rc.h, vychozi)");
+   err_putln ("  --plain-string              std::string jako trida s vlastnim polem znaku (lib/cmm-string.h)");
+   err_putln ("  --weak-instances            template instance methods and functions as weak symbols (one copy after linking)");
+   err_putln ("  --mangle=itanium            function and method names by the Itanium C++ ABI (nm -C, c++filt); --mangle=simple: f, f__d");
+   err_putln ("  --import-classes            imported C++ classes (Qt, g++ - declarations from the gcc plugin, .t);");
+   err_putln ("                              CMM_IMPORT_CLASSES=1 (default: plain C-- only)");
    err_putln ("  --plain-classes             tridy jako struktury a funkce pred generatorem (cls_lower)");
-   err_putln ("  --wide-int                  mezivysledky int 64bitove (pasm;");
-   err_putln ("                              ulozeni do int dal 4 bajty) - jinak preteceni jako v C");
+   err_putln ("  --wide-int                  mezivysledky int 64bitove (ulozeni do int dal 4 bajty) - jinak preteceni jako v C");
+   err_putln ("  --lower-lifetime            lower-lifetime.cc: CmmDestroyStat nodes (vypis: --dump-ast)");
+   err_putln ("  --list-passes               names of the semantic passes (cmm_passes) and exit");
    err_putln ("  --dump-decl[=uses]          dump.cc: strom deklaraci (=uses: i pouziti jmen a navazane deklarace)");
    err_putln ("  --dump-ast[=NAME]           dump.cc: obecny vypis AST (properties, subitems z cmm_data.cpp);");
    err_putln ("                              =NAME jen trida / funkce (opakovane), filtr dump-filter.inc");
    err_putln ("  --dump-system               dump.cc: i deklarace z vestavenych hlavicek (include vedle cmm.bin)");
+   err_putln ("  --dump-lowered FILENAME     dump.cc: program before the backend (after the passes and lowering) as C--");
    err_putln ("  --dump-out FILENAME         dump.cc: vypis do souboru (jinak standardni vystup)");
    // cerr << "  -l, --line-numbers, --no-line-numbers   generate #line directives" << endl;
    // cerr << "  -c, --comments, --no-comments           copy source comments" << endl;
@@ -103,216 +194,13 @@ static string next_option (int & i, // current argument index
 
 /* ---------------------------------------------------------------------- */
 
-/* --plain-containers: lib/cmm-containers.h vedle include/ (ne v systemovem adresari -
-   deklarace z include/ se neprekladaji, funkce cm_hash_key musi do vystupu) */
-string plain_header (string sys_dir)
-{
-   string dir = sys_dir;
-   if (dir.length () >= 8 && dir.substr (dir.length () - 8) == "/include") dir = dir.substr (0, dir.length () - 8);
-   else dir = dir + "/..";
-   return dir + "/lib/cmm-containers.h";
-}
-
-/* parser pro generatory (hlavicky, makra) */
-CmmInitCompiler * new_parser (Sequence <string> & incl_dirs, Sequence <string> & defines, string sys_dir)
-{
-   CmmInitCompiler * parser = new CmmInitCompiler;
-   for (int k = 0; k < incl_dirs.size (); k++)
-      parser->incl_directories.addInclDir (incl_dirs [k]);
-   parser->incl_directories.addInclDir (sys_dir, system_incl);
-   parser->opt.tolerateIncludes = true; // nenalezene hlavicky <...> se ignoruji (<string>, <cassert>, ...)
-   parser->opt.tolerateOnlySystemIncludes = true; // nenalezeny "..." je chyba (jako gcc)
-
-   // Sequence, Dictionary jsou vestavene jako v cparseru (../cmini/ownheaders/containers.h se preskoci)
-   parser->symbols.defineSymbol ("__CPARSER__", "1");
-   parser->symbols.defineSymbol ("__CMM__", "1");
-   parser->symbols.defineSymbol ("__cplusplus", "201103L");   // C-- je podmnozina C++ (#ifdef __cplusplus v hlavickach)
-   parser->symbols.defineSymbolWithParams ("__attribute__", "x", "");   // atributy GNU se vynechaji (Qt 2: qDebug (...) __attribute__ ((format ...)))
-   if (cmm_wide_int) parser->symbols.defineSymbol ("__CMM_WIDE_INT__", "1");
-   if (cmm_plain_containers) parser->symbols.defineSymbol ("__CMM_PLAIN_CONTAINERS__", "1");   // cmm.h bez vestavenych typu
-   for (int k = 0; k < defines.size (); k++)
-   {
-      string d = defines.get (k);
-      string::size_type eq = d.find ('=');
-      if (eq == string::npos) parser->symbols.defineSymbol (d, "1");
-      else parser->symbols.defineSymbol (d.substr (0, eq), d.substr (eq + 1));
-   }
-   return parser;
-}
-
-/* prvni pruchod sablon: parser a typy => argumenty volani funkcnich sablon */
-class CmmTplParser : public TplParser
-{
-public:
-   Sequence <string> * incl_dirs;
-   Sequence <string> * defines;
-   string sys_dir;
-   string inp_name;
-   CmmDeclSect * parse (string text)
-   {
-      if (getenv ("CMM_TPL_FIRST") != nullptr)   // ladeni: text prvniho pruchodu sablon
-         if (FILE * ff = fopen (getenv ("CMM_TPL_FIRST"), "w"))
-         {
-            fputs (text.c_str (), ff);
-            fclose (ff);
-         }
-      CmmInitCompiler * parser = new_parser (* incl_dirs, * defines, sys_dir);
-      parser->openString (text);
-      parser->setFileName (inp_name);
-      if (cmm_plain_containers) parser->include (plain_header (sys_dir));
-      parser->include (sys_dir + "/cmm.h");
-      parser->nextToken ();
-      CmmDeclSect * list = parser->parse_declaration_list ();
-      parser->checkEnd ();
-      resolve_program_late_names (list);
-      resolve_types (list);
-      return list;
-   }
-   void deduce (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      tpl_deduce_calls (parse (text), inp_name, keys, values);
-   }
-   void throw_types (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      exc_throw_types (parse (text), inp_name, keys, values);
-   }
-   void range_fors (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      range_for_list (parse (text), inp_name, keys, values);
-   }
-   void used_methods (string text, Sequence <string> & classes, Sequence <string> & result) override
-   {
-      tpl_used_methods (parse (text), classes, result);
-   }
-   void cleanup_decls (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      exc_cleanup_decls (parse (text), inp_name, keys, values);
-   }
-   CmmItemSect * tree (string text, string & main_file) override
-   {
-      main_file = inp_name;
-      CmmDeclSect * list = parse (text);
-      if (getenv ("CMM_NO_OVERLOAD") == nullptr) resolve_overloads (list, sys_dir);   // volana deklarace (prevody argumentu)
-      resolve_types (list);
-      return list;
-   }
-};
-
-
-/* sablony v hlavickach projektu (Qt 2: QArray v qarray.h, QList, QDict ...): tpl_expand
-   (cmm-classes.cc) vidi jen text hlavniho souboru.  Prekladova jednotka se proto
-   predzpracuje do jednoho textu: tokeny po rozvinuti maker a podminek, hlavicky
-   projektu (-I, "...") vlozene, #line "soubor" pro puvodni pozice (envio.cc
-   lineDirective); systemove hlavicky C-- (include vedle cmm.bin) zustanou jako
-   #include <...>.  header_templates - nektera vlozena hlavicka obsahuje template
-   (jen pak cmm_main.cc text pouzije; jinak puvodni cesta beze zmeny). */
-static string preprocess_unit (Sequence <string> & incl_dirs, Sequence <string> & defines, string sys_dir,
-                               string inp_name, bool & header_templates)
-{
-   header_templates = false;
-   CmmInitCompiler * p = new_parser (incl_dirs, defines, sys_dir);
-   p->open (inp_name);
-   p->nextToken ();
-   string out = "";
-   int cur_file = -1;
-   int cur_line = 0;
-   Dictionary <string, bool> sys_done;
-   string sys_prefix = sys_dir + "/";
-   while (! p->isEof ())
-   {
-      int fi = p->getTokenFileInx ();
-      int ln = p->getTokenLine ();
-      string fn = recallFileName (fi);
-      if (fn.substr (0, sys_prefix.length ()) == sys_prefix)
-      {
-         // systemova hlavicka C-- - jen #include (deklarace a vestavene typy cte parser znovu)
-         if (! sys_done.contains (fn))
-         {
-            sys_done.store (fn, true);
-            out += "\n#include <" + fn.substr (sys_prefix.length ()) + ">\n";
-            cur_file = -1;
-         }
-         p->nextToken ();
-         continue;
-      }
-      // #line jen pri zmene souboru (tpl_expand direktivy v tele sablony nedovoli);
-      // ve stejnem souboru prazdne radky, navrat (rozvinuti makra) se nevypisuje
-      if (fi != cur_file)
-      {
-         out += "\n#line " + IntToStr (ln) + " \"" + fn + "\"\n";
-         cur_file = fi;
-         cur_line = ln;
-      }
-      else if (ln > cur_line)
-      {
-         while (cur_line < ln)
-         {
-            out += "\n";
-            cur_line ++;
-         }
-      }
-      else
-         out += " ";
-      if (p->tokenTxt == "template" && fn != inp_name) header_templates = true;
-      // oddelovac: cely text podle tokenu (tokenTxt u "..." je jen ".")
-      if (p->tokenKind == separatorToken && p->symbol > 0) out += p->conv (p->symbol);
-      else out += p->tokenTxt;
-      p->nextToken ();
-   }
-   return out + "\n";
-}
-
-/* pozice v predzpracovanem textu (preprocess_unit) => puvodni soubor a radek podle
-   posledniho #line pred radkem line (chyby tpl_expand, range_lower) */
-static void unit_position (string & text, string & file, int & line)
-{
-   int cur = 1;
-   int mark_line = 0;
-   int mark_value = 0;
-   string mark_file = "";
-   size_t pos = 0;
-   while (pos < text.length () && cur < line)
-   {
-      size_t eol = text.find ('\n', pos);
-      if (eol == string::npos) break;
-      if (text.substr (pos, 6) == "#line ")
-      {
-         size_t sp = text.find (' ', pos + 6);
-         size_t q1 = text.find ('"', pos + 6);
-         size_t q2 = q1 != string::npos ? text.find ('"', q1 + 1) : string::npos;
-         if (sp != string::npos && q2 != string::npos && q2 < eol)
-         {
-            mark_line = cur;
-            mark_value = atoi (text.substr (pos + 6, sp - pos - 6).c_str ());
-            mark_file = text.substr (q1 + 1, q2 - q1 - 1);
-         }
-      }
-      pos = eol + 1;
-      cur ++;
-   }
-   if (mark_file == "") return;
-   file = mark_file;
-   line = mark_value + (line - mark_line - 1);
-}
-
-/* cely zdrojovy soubor (sablony - cmm-classes.cc tpl_expand) */
-string read_source (string name)
-{
-   string result = "";
-   FILE * f = fopen (name.c_str (), "rb");
-   if (f == nullptr) return result;
-   char buf [4096];
-   while (fgets (buf, sizeof (buf), f) != nullptr)
-      result = result + buf;
-   fclose (f);
-   return result;
-}
 
 CLOSE_NAMESPACE
 
 USING_NAMESPACE
 
-extern "C" int main (int argc, char * argv [])
+/* vlastni beh prekladace (main ho spusti ve vlakne s velkym zasobnikem) */
+static int cmm_run (int argc, char * argv [])
 {
    int err_code = 0;
 
@@ -337,49 +225,64 @@ extern "C" int main (int argc, char * argv [])
          return 1; // !?
       }
 
-      // CmmProduct cmm;
-      ToCpp cmm;
-
-      string header_name;
-      string code_name;
       string pasm_name;
-      string py_name;
+      string lowered_name;  // --dump-lowered
+      string uses_name;     // --uses
+      bool lib_headers = false;   // --lib-headers
+      string lib_symbols_name;   // --lib-symbols
+      string lib_classes_name;   // --lib-classes
       Sequence <string> incl_dirs;
       Sequence <string> defines;
       DumpOptions dump;
-
-      // cmm.line_numbers = false;
-      // cmm.comments = false;
+      bool want_list_passes = false;
+      bool want_lower_lifetime = false;   // --lower-lifetime: CmmDestroyStat nodes (step 2a, dump only)
 
       for (int i = 1; i < argc; i++)
       {
          string txt = argv [i];
 
-         if (txt == "-o" || txt == "--output")
-         {
-            if (out_name != "")
-               error ("Output file name already defined");
-            out_name = next_option (i, argc, argv); // read next option
-         }
-
-         else if (txt == "-h" || txt == "--header")
-         {
-            if (header_name != "")
-               error ("Header filename already defined");
-            header_name = next_option (i, argc, argv); // read next option
-         }
-
-         else if (txt == "-I")
+         if (txt == "-I")
             incl_dirs.add (next_option (i, argc, argv));
+
+         else if (txt == "-isystem")
+         {
+            // library headers (Qt): read tolerantly (comp.cc lib_parse), also an include directory
+            string dir = next_option (i, argc, argv);
+            if (dir.length () > 0 && dir [dir.length () - 1] != '/') dir = dir + "/";
+            cmm_lib_dirs.add (dir);
+            cmm_import_classes = true;   // the classes of the library headers are C++ classes
+         }
+
+         else if (txt == "--lib-headers")
+            lib_headers = true;
+
+         else if (txt == "-imacros")
+            cmm_imacros = next_option (i, argc, argv);   // macros of the host compiler (real libstdc++)
+
+         else if (txt == "--lib-symbols")
+            lib_symbols_name = next_option (i, argc, argv);
+
+         else if (txt == "--lib-classes")
+            lib_classes_name = next_option (i, argc, argv);
+
+         else if (txt == "--uses")
+         {
+            // only read the sources (tolerantly), write the used library declarations
+            uses_name = next_option (i, argc, argv);
+            cmm_tolerant = true;
+         }
 
          else if (txt == "-D")
             defines.add (next_option (i, argc, argv));   // -D JMENO nebo -D JMENO=hodnota
 
-         else if (txt == "--c2py")
-            py_name = next_option (i, argc, argv);
-
          else if (txt == "--pasm")
             pasm_name = next_option (i, argc, argv);
+
+         else if (txt == "--lower-lifetime")
+            want_lower_lifetime = true;
+
+         else if (txt == "--list-passes")
+            want_list_passes = true;   // print the names of the semantic passes and exit
 
          else if (txt == "--dump-decl")
             dump.decl = true;
@@ -402,37 +305,35 @@ extern "C" int main (int argc, char * argv [])
          else if (txt == "--dump-system")
             dump.system = true;
 
+         else if (txt == "--dump-lowered")
+            lowered_name = next_option (i, argc, argv);
          else if (txt == "--dump-out")
             dump.out_name = next_option (i, argc, argv);
 
          else if (txt == "--plain-containers")
-            cmm_plain_containers = true;   // Sequence, Dictionary jako bezne sablony (lib/cmm-containers.h)
+            ;   // drivejsi prepinac: Sequence, Dictionary jsou vzdy sablony (lib/cmm-containers.h)
+         else if (txt == "--plain-string")
+         {
+            cmm_rc_string = false;   // string jako trida s vlastnim polem znaku (lib/cmm-string.h)
+         }
+         else if (txt == "--rc-string")
+            cmm_rc_string = true;   // vychozi: trida nad cm_string (lib/cmm-string-rc.h)
+         else if (txt == "--mangle=itanium")
+            cmm_mangle_itanium = true;   // jmena funkci a metod podle Itanium ABI (nm -C, c++filt)
+         else if (txt == "--ti")
+            cmm_ti_file = next_option (i, argc, argv);   // instance sablon z hlavicek do souboru .ti (bod 7.17)
+         else if (txt == "--instances")
+            ti_name = next_option (i, argc, argv);       // zaverecny krok: instance ze souboru .ti
+         else if (txt == "--weak-instances")
+            cmm_weak_instances = true;   // instance sablon jako slabe symboly (jedna kopie po linkovani)
+         else if (txt == "--mangle=simple")
+            cmm_mangle_itanium = false;   // vychozi: f, f__d (prvni signatura si jmeno necha)
+         else if (txt == "--import-classes")
+            cmm_import_classes = true;   // importovane tridy C++ (deklarace z pluginu gcc)
          else if (txt == "--plain-classes")
             cmm_plain_classes = true;   // tridy jako struktury a funkce (cmm-classes.cc cls_lower)
          else if (txt == "--wide-int")
-            cmm_wide_int = true;   // mezivysledky int 64bitove (pasm)
-
-         else if (txt == "-c" || txt == "--code")
-         {
-            if (code_name != "")
-               error ("Code filename already defined");
-            code_name = next_option (i, argc, argv);
-         }
-
-         #if 0
-         else if (txt == "-l" || txt == "--line-numbers")
-            cmm.line_numbers = true;
-
-         else if (txt == "--no-line-numbers")
-            cmm.line_numbers = false;
-
-         else if (txt == "-c" || txt == "--comments")
-            cmm.comments = true;
-
-         else if (txt == "--no-comments")
-            cmm.comments = false;
-         #endif
-
+            cmm_wide_int = true;   // mezivysledky int 64bitove
          else
          {
             if (txt[0] == '-')
@@ -443,10 +344,26 @@ extern "C" int main (int argc, char * argv [])
          }
       }
 
+      if (want_list_passes)
+      {
+         list_semantic_passes ();
+         return 0;
+      }
+
+      if (ti_name != "") inp_name = ti_source (ti_name);   // --instances: zdroj z hlavicek a instanci
+      if (lib_headers)
+      {
+         // every included file is a library header (the source of a library is compiled)
+         cmm_lib_main = inp_name;
+         if (cmm_lib_dirs.size () == 0) cmm_lib_dirs.add ("//");   // (library mode on; no directory matches)
+         cmm_import_classes = true;
+      }
       if (inp_name == "") error ("Missing input file name");
 
-      bool instr = pasm_name != "" || py_name != "" || dump.any ();
-      if (instr)
+      if (want_lower_lifetime && ! dump.any ())
+         error ("--lower-lifetime is only for --dump-ast / --dump-decl (step 2a: no backend reads CmmDestroyStat yet)");
+      if (pasm_name == "" && ! dump.any () && lowered_name == "" && uses_name == "" && lib_symbols_name == "" && lib_classes_name == "")
+         error ("Missing output: --pasm FILENAME.asm (or --dump-decl, --dump-ast, --dump-lowered)");
       {
          // nahradni hlavicky C-- (adresar include vedle cmm.bin) - systemove
          string self = argv [0];
@@ -458,188 +375,41 @@ extern "C" int main (int argc, char * argv [])
          #endif
          string sys_dir = (slash == string::npos ? string (".") : self.substr (0, slash)) + "/include";
 
-         // sablony v hlavnim souboru: rozvinuti v textu (cmm-classes.cc), funkcni sablony
-         // potrebuji typy argumentu volani z prvniho pruchodu (CmmTplParser)
-         string source = read_source (inp_name);
-         bool rewritten = false;   // text upraven (sablony, vyjimky) => parser cte source
-         CmmTplParser first;
-         first.incl_dirs = &incl_dirs;
-         first.defines = &defines;
-         first.sys_dir = sys_dir;
-         first.inp_name = inp_name;
-         if (getenv ("CMM_PLAIN_CONTAINERS") != nullptr) cmm_plain_containers = true;
-         string prelude = "";   // --plain-containers: sablony Sequence, Dictionary z hlavicky
-         if (cmm_plain_containers && (source.find ("Sequence") != string::npos || source.find ("Dictionary") != string::npos))
-            prelude = read_source (plain_header (sys_dir));
-         // sablony z hlavicek projektu => cela prekladova jednotka jako jeden text (#line)
-         if (getenv ("CMM_NO_TEMPLATES") == nullptr && getenv ("CMM_NO_UNIT") == nullptr)
-         {
-            bool header_templates = false;
-            string unit = preprocess_unit (incl_dirs, defines, sys_dir, inp_name, header_templates);
-            if (header_templates) source = unit;
-            if (header_templates && getenv ("CMM_UNIT_OUT") != nullptr)   // ladeni: predzpracovany text
-               if (FILE * uf = fopen (getenv ("CMM_UNIT_OUT"), "w"))
-               {
-                  fputs (unit.c_str (), uf);
-                  fclose (uf);
-               }
-         }
-         if (getenv ("CMM_NO_TEMPLATES") == nullptr && (tpl_check (source) || prelude != ""))
-         {
-            string tpl_err = "";
-            int tpl_line = 0;
-            int tpl_col = 0;
-            string unit_text = source;
-            source = tpl_expand (source, &first, tpl_err, tpl_line, tpl_col, prelude);
-            if (tpl_err != "")
-            {
-               string tpl_file = inp_name;
-               unit_position (unit_text, tpl_file, tpl_line);   // predzpracovany text (#line)
-               error (tpl_err, tpl_file, tpl_line, tpl_col);
-            }
-            if (getenv ("CMM_TPL_OUT") != nullptr)   // ladeni: text po rozvinuti sablon
-               if (FILE * tf = fopen (getenv ("CMM_TPL_OUT"), "w"))
-               {
-                  fputs (source.c_str (), tf);
-                  fclose (tf);
-               }
-            rewritten = true;
-         }
-         // for (x : s) nad tridou se size () a operator [] (Sequence pri --plain-containers)
-         if (rewritten && range_check (source))
-         {
-            string r_err = "";
-            int r_line = 0;
-            int r_col = 0;
-            source = range_lower (source, &first, r_err, r_line, r_col);
-            if (r_err != "") error (r_err, inp_name, r_line, r_col);
-         }
-         // try / catch / throw => setjmp / longjmp (cmm-classes.cc exc_lower, cminirt.c)
-         if (exc_check (source))
-         {
-            string exc_err = "";
-            int exc_line = 0;
-            int exc_col = 0;
-            source = exc_lower (source, &first, exc_err, exc_line, exc_col);
-            if (exc_err != "") error (exc_err, inp_name, exc_line, exc_col);
-            rewritten = true;
-         }
-         // tridy => struktury a funkce (cmm-classes.cc cls_lower, --plain-classes)
+         // text programu (jednotka, sablony, for ( : ), vyjimky, --plain-classes) a parser
+         // (cmm-front.cc, totez qview)
+         if (getenv ("CMM_PLAIN_STRING") != nullptr) cmm_rc_string = false;
+         if (getenv ("CMM_RC_STRING") != nullptr) cmm_rc_string = true;
          if (getenv ("CMM_PLAIN_CLASSES") != nullptr) cmm_plain_classes = true;
-         if (cmm_plain_classes && cls_check (source))
-         {
-            string c_err = "";
-            int c_line = 0;
-            int c_col = 0;
-            string lowered = cls_lower (source, &first, c_err, c_line, c_col);
-            if (c_err != "") error (c_err, inp_name, c_line, c_col);
-            if (lowered != source) { source = lowered; rewritten = true; }
-         }
-         if (rewritten && getenv ("CMM_TEMPLATE_TEXT") != nullptr) printf ("%s", source.c_str ());
-
-         // generatory: prekladaji deklarace (bez textIO, compileTimeIO)
+         if (getenv ("CMM_IMPORT_CLASSES") != nullptr) cmm_import_classes = true;
+         if (getenv ("CMM_WEAK") != nullptr) cmm_weak_instances = true;
+         if (getenv ("CMM_MANGLE") != nullptr) cmm_mangle_itanium = string (getenv ("CMM_MANGLE")) == "itanium";
+         cmm_sys_include = sys_dir + "/";
          CmmInitCompiler * parser = new_parser (incl_dirs, defines, sys_dir);
-         if (rewritten)
+         CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, inp_name, false);
+         cmm_lib_report ();   // -isystem: summary of the library headers
+         if (lib_symbols_name != "") cpp_lib_symbols_write (decl_list, lib_symbols_name);
+         if (lib_classes_name != "") cpp_lib_classes_write (decl_list, lib_classes_name);
+         if (uses_name != "")
          {
-            parser->openString (source);
-            parser->setFileName (inp_name);
+            // --uses: no semantic passes, no code (the sources are C++ with a library, not C--)
+            cmm_uses_write (uses_name);
+            error_jump_ready = false;
+            show_info ("O.K.");
+            clearFileNames ();
+            return 0;
          }
-         else
-            parser->open (inp_name);
-         if (cmm_plain_containers) parser->include (plain_header (sys_dir));   // hash, sablony (neprekladaji se)
-         parser->include (sys_dir + "/cmm.h"); // vestavene typy Sequence, Dictionary
-         parser->nextToken ();
-         CmmDeclSect * decl_list = parser->parse_declaration_list ();
-         parser->checkEnd ();
-         resolve_program_late_names (decl_list);   // tela metod ve tride pred deklaraci polozek
-         hoist_nested_classes (decl_list);   // vnorene tridy G::D => G_D na urovni vnejsi tridy
-         lower_operators (decl_list);   // tridy C--: a + b => a.operator_add (b), operator_add (a, b)
-         lower_global_inits (decl_list);   // int k = f (21); globalne => prirazeni na zacatku main
-         resolve_temps (decl_list);   // tridy C--: docasne objekty T (args) => skryte promenne
-         if (getenv ("CMM_NO_OVERLOAD") == nullptr) resolve_overloads (decl_list, sys_dir);    // pretizene funkce: jmena podle typu, vyber u volani
-         resolve_defaults (decl_list);   // implicitni hodnoty parametru z prototypu do definice
-         if (resolve_conversions (decl_list))   // prevodni konstruktor: f ("abc") pro f (string s) => docasny objekt
-            resolve_temps (decl_list);
-         resolve_types (decl_list);   // typy vyrazu, ktere parser neurcil ((T) x, -x, ?:, ...), polozky vyctu a o.f
-         if (lower_conv_operators (decl_list))   // konverzni operatory: int k = a => a.operator_conv_i ()
-            resolve_types (decl_list);
-         lower_streams (decl_list);   // cout << x << endl;  => printf / dprintf (comp.cc)
-         resolve_types (decl_list);   // typy novych uzlu (printf ...)
-         resolve_cpp (decl_list);     // tridy C++ (Qt): vyber pretizene funkce a operatoru, typ vysledku
-         lower_copy_ctors (decl_list);   // T w (v) => T w = v (trida bez vlastniho kopirovaciho konstruktoru)
-         resolve_ctors (decl_list);   // tridy C--: vyber konstruktoru v mistech konstrukce
+         if (! cmm_import_classes) check_imported_classes (decl_list);   // jen jasny C--
+         if (getenv ("CMM_CHECK_TYPES") != nullptr) check_parser_types (decl_list);   // typy z parseru proti resolve_types (sem-types.cc)
+         run_semantic_passes (decl_list, sys_dir);   // semantic passes, order: see cmm-passes.cc
+         // lifetime lowering (lower-lifetime.cc): the pasm generator has no destructor stack of its
+         // own, it runs CmmDestroyStat / CmmReturnCleanStat
+         bool lifetime_ok = pasm_name != "" || lowered_name != "";
+         run_lowering (decl_list, lifetime_ok, want_lower_lifetime || lifetime_ok, lifetime_ok);   // cmm-passes.cc
          if (dump.any ()) dump_run (parser, decl_list, &dump, sys_dir);   // vypisy vnitrniho stavu (dump.cc)
+         if (lowered_name != "") dump_lowered (decl_list, lowered_name, sys_dir);   // dump.cc ToLowered
 
-         if (py_name != "")
-         {
-            ToPy product;
-            product.open (py_name);
-            product.send_program (decl_list);
-            product.close ();
-            product.store ();
-         }
-         if (pasm_name != "") pasm_compile (decl_list, pasm_name, sys_dir);
+         if (pasm_name != "") { pasm_compile (decl_list, pasm_name, sys_dir); cmm_time ("gen-pasm"); }
       }
-      else
-      {
-      // if (out_name == "") error ("Missing output file name");
-      if (header_name == "") error ("Missing header file name");
-      if (code_name == "") error ("Missing code file name");
-
-      // std::cerr << get_prog_name () << ": " << inp_name << " -> " << out_name << std::endl;
-      err_putln (string ("") + get_prog_name () + ": " + inp_name + " -> " + header_name + " " + code_name);
-
-      // open input file
-      CmmInitCompiler * parser = new CmmInitCompiler;
-      parser->open (inp_name);
-
-      // NO parser->opt.HashDirectives = false;
-      parser->opt.reportIncludes = true;
-
-      // parser->opt.ShowTokens = true;
-
-      parser->nextToken(); // read first token
-
-      // parse input file
-      CmmDeclSect * decl_list = parser->parse_declaration_list ();
-
-      // check end of source
-      parser->checkEnd ();
-
-      // add generated methods
-      #ifdef USE_STENCILS
-         textIO (decl_list);
-         compileTimeIO (decl_list);
-      #endif
-
-      /*
-      for (CmmDecl * decl = decl_list->first; decl != nullptr; decl = decl->next)
-      {
-          cout << "DECL " << decl->item_name << endl;
-          CmmSimpleDecl * simple_decl = decl->toSimpleDecl ();
-          if (simple_decl != nullptr)
-          {
-             cout << "SIMPLE DECL " << simple_decl->item_name << endl;
-             CmmCompoundStat * body = simple_decl->body;
-             if (body != nullptr)
-             {
-                cout << "FUNCTION BODY " << body << endl;
-                // for (CmmDecl * stat = body->body->first; stat != nullptr; stat = stat->next)
-                //   cout << "STATEMENT " <<  stat  << endl;
-             }
-          }
-      }
-      */
-
-      // open output file
-      // cmm.open (out_name);
-      cmm.open (header_name);
-
-      // write output
-      cmm.send_declaration_list (decl_list);
-
-      if (err_code == 0) cmm.store ();
-      } // ! instr
    }
    else
    {
@@ -655,4 +425,11 @@ extern "C" int main (int argc, char * argv [])
    clearFileNames (); // to prevent strange errors during cleanup
 
    return err_code;
+}
+
+extern "C" int cm_host_big_stack (int (* func) (int, char * *), int argc, char * * argv, long size);   // cminirt-host.cc
+
+extern "C" int main (int argc, char * argv [])
+{
+   return cm_host_big_stack (cmm_run, argc, argv, 1024L * 1024 * 1024);   // 1 GB (rezervace, ne pamet)
 }

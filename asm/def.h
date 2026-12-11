@@ -48,10 +48,10 @@ void StrAddChr (char * dst, int size, char c);
 
 /**************************** LEXICAL ANALYSIS ****************************/
 
-#define LineLen  160
+#define LineLen  600   /* i dva symboly po ChsLen (--mangle=itanium: _ZN11CmmCompiler9tpl_unify...) */
 #define AlphaLen  31
 #define NumLen    80
-#define ChsLen    80
+#define ChsLen    255   /* i jmena symbolu wrapperu Qt (cw__ZN11QFileDialog15getOpenFileName...) */
 
 typedef char alpha [AlphaLen + 1];
 
@@ -207,6 +207,7 @@ struct TreeRec
 
    alpha   orig;                  /* jmeno, jak bylo napsano (velka / mala pismena) */
    char    extname [ChsLen + 1];  /* jmeno pro linker (EXTRN / PUBLIC 'jmeno'), jinak orig */
+   bool    weak;                  /* PUBLIC X 'jmeno' 'weak' - slaby symbol (STB_WEAK) */
 
    TreePtr left;
    TreePtr right;

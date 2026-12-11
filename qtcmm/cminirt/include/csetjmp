@@ -1,2 +1,0 @@
-/* csetjmp - C-- */
-#include <setjmp.h>

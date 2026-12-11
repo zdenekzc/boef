@@ -97,7 +97,13 @@ inline bool FileExists (string file_name)
    FILE * f = fopen (file_name.c_str (), "rb");
    bool found = (f != NULL);
    if (found)
+   {
+      // a directory can be opened too, but not read (#include <QtWidgets> with a directory
+      // QtWidgets in an earlier include directory)
+      fgetc (f);
+      if (ferror (f)) found = false;
       fclose (f);
+   }
 
    return found;
 }
@@ -180,7 +186,12 @@ string InclDirectories::findInclFile (string name,
       }
    }
 
-   if (result == "") debug ("findInclFile missing " + name);
+   // cecko: absolutni jmeno (#include "/abc/.../x.h" - cmm --instances, soubor .ti)
+   if (hasPrefixChar (name, '/') && FileExists (name))
+      result = name;
+
+   // bez adresaru (qedit tree.cc: tolerateIncludes, hlavicky se zamerne preskakuji) se nic nehledalo
+   if (result == "" && first_dir != NULL) debug ("findInclFile missing " + name);
    return result;
 }
 
@@ -1043,6 +1054,8 @@ EnvInput::EnvInput ():
 
    compound_separators (false),
 
+   tokenFromMacro (false),
+
    symbols (),
    incl_directories (),
    used_files (),
@@ -1841,7 +1854,7 @@ void EnvInput::compoundSymbol (StrSubInput * macro_input) // @@
       // inpCh ... next character after current token
 
       if (condValue &&
-          tokenKind == nameToken &&
+          (tokenKind == nameToken || tokenKind == numberToken || tokenKind == realToken) &&   // 0.5F##BITSIZE
           opt.hashDirectives &&
           inpCh == '#')
       {
@@ -2362,6 +2375,11 @@ bool EnvInput::condSymbolDefined ()
    // search identifier
    CondSymbol * symbol = localSearchSymbol (tokenTxt);
    bool result = (symbol != NULL);
+   // the feature tests are known (their value is always 0, condSimpleExpr): libstdc++ uses
+   // them without a test when the compiler is new enough
+   if (tokenTxt == "__has_builtin" || tokenTxt == "__has_attribute" || tokenTxt == "__has_cpp_attribute" ||
+       tokenTxt == "__has_include" || tokenTxt == "__has_include_next")
+      result = true;
 
    getExprToken (); // skip identifier
 
@@ -2549,6 +2567,25 @@ int EnvInput::condSimpleExpr (bool cont)
                localSearchSymbol (tokenTxt) == NULL)
       {
          result = condHasInclude ();
+      }
+      else if ((tokenTxt == "__has_builtin" || tokenTxt == "__has_attribute" || tokenTxt == "__has_cpp_attribute" ||
+                tokenTxt == "__has_feature" || tokenTxt == "__has_extension" || tokenTxt == "__has_c_attribute") &&
+               localSearchSymbol (tokenTxt) == NULL)
+      {
+         // tests of compiler features (libstdc++): nothing of that is available => 0
+         getSimpleToken (); // skip the name, no macro expansion
+         skipSpaces ();
+         if (! isSeparator ('('))
+            error ("'(' expected (in __has_...)");
+         int level = 1;
+         while (level > 0 && tokenKind != eofToken && tokenKind != eolToken)
+         {
+            getSimpleToken ();
+            if (isSeparator ('(')) level ++;
+            if (isSeparator (')')) level --;
+         }
+         getExprToken (); // skip parenthesis, expand symbol
+         result = 0;
       }
       else
       {
@@ -2929,8 +2966,11 @@ void EnvInput::elifDirective ()
    {
       // only read condition and skip following conditional section
       // debug ("Before reading expression");
-      getExprToken (); // skip elif and expand next symbol
-      condExpression (false);
+      // the expression is not evaluated (it may use what this preprocessor does not know:
+      // #ifdef X ... #elif L'\0' - 1 > 0 in glibc bits/wchar.h)
+      getSimpleToken (); // skip elif, no macro expansion
+      while (tokenKind != eolToken && tokenKind != eofToken)
+         getSimpleToken ();
       condTable.current_level->value = false;
       // debug ("After reading expression");
    }
@@ -3311,6 +3351,7 @@ void EnvInput::getToken ()
    again:
 
    resolveSymbol (); // read one token
+   tokenFromMacro = input != real_input; // macro input (StrSubInput), not file or include
 
    string name = "";
 

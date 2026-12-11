@@ -5,6 +5,7 @@
 #include "conv.h"     // IntToStr
 #include "textio.h"   // recallFileName
 #include "inf.h"      // error
+#include "c2cpp.h"    // ToCpp (--dump-lowered)
 
 OPEN_NAMESPACE
 
@@ -93,7 +94,7 @@ static bool dump_ends (string s, string t)
    return s.length () >= t.length () && s.substr (s.length () - t.length ()) == t;
 }
 
-/* jmeno ze zdrojaku: resolve_overloads (comp.cc) prejmenuje pretizene funkce
+/* jmeno ze zdrojaku: resolve_overloads (c2c.cc) prejmenuje pretizene funkce
    (item_name = open__i), item_qual zustava (N.Win.open) */
 static string dump_name (CmmDecl * d)
 {
@@ -390,7 +391,7 @@ public:
       bool save_body = body_seen;
       body_seen = false;
       b->subitems (this);
-      /* telo metody ve tride: subitems ho nemusi predat (viz resolve_class_late_names v comp.cc) */
+      /* telo metody ve tride: subitems ho nemusi predat (drive resolve_class_late_names) */
       if (CmmSimpleDecl * d = b->toSimpleDecl ())
          if (d->body != nullptr && ! body_seen)
             visit (d->body);
@@ -422,6 +423,7 @@ void dump_uses (DumpOutput * out, CmmItemSect * decl_list, DumpOptions * opt, st
    zbytek jsou udaje generatoru a IDE bez vyznamu pro strom */
 bool dump_noise (string name)
 {
+   if (name.length () >= 6 && name.substr (0, 6) == "clang_") return true;
    return name == "src_file" || name == "src_line" || name == "src_col" ||
           name == "lldb_info" || name == "qt_info" || name == "addr" ||
           name == "item_ink" || name == "item_icon";
@@ -508,7 +510,7 @@ public:
 };
 
 /* podrizene uzly: subitems () a telo metody ve tride, ktere subitems nemusi
-   predat (viz resolve_class_late_names v comp.cc) */
+   predat (drive resolve_class_late_names) */
 static void dump_children (CmmBasic * node, DumpTree * tree)
 {
    node->subitems (tree);
@@ -684,6 +686,220 @@ void dump_run (CmmCompiler * parser, CmmItemSect * decl_list, DumpOptions * opt,
 
    if (out.f != stdout)
       fclose (out.f);
+}
+
+/* ======================================================================
+
+   --dump-lowered: program tak, jak ho dostanou backendy (po semantickych pruchodech
+   a loweringu), vypsany jako text C-- (ToCpp, product). Jmena podle deklaraci
+   (pretizene funkce f__i, operatory operator_add), umele uzly loweringu jako
+   pseudoprikazy __destroy, __return_value, __init. Deklarace z nahradnich hlavicek
+   (include vedle cmm.bin, lib/) se vynechaji.
+
+   ====================================================================== */
+
+class ToLowered : public ToCpp
+{
+public:
+   string sys_dir;
+
+   bool from_system (CmmBasic * item)
+   {
+      if (item == nullptr || sys_dir == "") return false;
+      string name = recallFileName (item->src_file);
+      string lib = sys_dir.substr (0, sys_dir.length () - string ("include").length ()) + "lib/";
+      return name.substr (0, sys_dir.length () + 1) == sys_dir + "/" ||
+             (lib.length () > 4 && name.substr (0, lib.length ()) == lib);
+   }
+
+   void send_declaration_list (CmmDeclSect * sect) override
+   {
+      if (sect != nullptr)
+         for (CmmItem * item = sect->first; item != nullptr; item = item->next)
+            if (! from_system (item))
+               send_declaration (item);
+   }
+
+   /* jmeno podle deklarace: pruchody prejmenuji deklaraci (f => f__i, operator+ =>
+      operator_add), uzel jmena si nese puvodni text */
+   /* skryta promenna s konstruktorem (cm_tN, T (x) z pruchodu temps): argumenty jen
+      v construction_list, deklarator je bez nich (Num a (1) ma argumenty v deklaratoru) */
+   void custom_variable (CmmSimpleDecl * var) override
+   {
+      send_expr (var->type_spec);
+      simple_item_declarator (var);
+      if (var->init != nullptr)
+         send_initializer (var->init);
+      else if (var->construction_list.size () > 0 && convFunctionDeclarator (var->declarator) == nullptr)
+      {
+         send ("(");
+         for (int k = 0; k < var->construction_list.size (); k ++)
+         {
+            if (k > 0) send (",");
+            send_expr (var->construction_list.get (k));
+         }
+         send (")");
+      }
+      send (";");
+   }
+
+   void send_expr (CmmExpr * expr) override
+   {
+      /* polozka v metode: vlastnik je metoda (konstruktor "(constructor)T") - jen jmeno */
+      if (expr != nullptr && expr->kind == simpleName && expr->item_owner != nullptr)
+         if (CmmSimpleDecl * od = convSimpleDecl (expr->item_owner->owner_var))
+            if (od->is_function || od->is_constructor || is_func_decl (od))
+            {
+               CmmSimpleDecl * d = convSimpleDecl (expr->item_decl);
+               send (d != nullptr && d->item_name != "" ? d->item_name : expr->toSimpleName ()->id);
+               return;
+            }
+      if (expr != nullptr && expr->kind == simpleName)
+         if (CmmSimpleDecl * d = convSimpleDecl (expr->item_decl))
+            if (d->item_name != "" && d->item_name != expr->toSimpleName ()->id && d->mod_rename == "")
+            {
+               send (d->item_name);
+               return;
+            }
+      ToCpp::send_expr (expr);
+   }
+
+   void send_destroy_stat (CmmDestroyStat * param) override
+   {
+      send ("__destroy");
+      send ("(");
+      send (param->var != nullptr ? param->var->item_name : string ("?"));
+      send (")");
+      send (";");
+      style_new_line ();
+   }
+
+   void send_return_clean_stat (CmmReturnCleanStat * param) override
+   {
+      send ("{");
+      style_new_line ();
+      style_indent ();
+      send ("__return_value");
+      send ("=");
+      send_expr (param->return_expr);
+      send (";");
+      style_new_line ();
+      if (param->cleanup != nullptr)
+         for (CmmItem * item = param->cleanup->first; item != nullptr; item = item->next)
+            send_stat (item);
+      send ("return");
+      send ("__return_value");
+      send (";");
+      style_new_line ();
+      style_unindent ();
+      send ("}");
+      style_new_line ();
+   }
+
+   void send_temp_init_stat (CmmTempInitStat * param) override
+   {
+      send ("__init");
+      send ("(");
+      send (param->var != nullptr ? param->var->item_name : string ("?"));
+      if (param->elem > 0)
+      {
+         send ("[");
+         send (IntToStr (param->elem - 1));
+         send ("]");
+      }
+      CmmSimpleDecl * from = param->from;
+      if (from != nullptr)
+      {
+         CmmExpr * v = from->init != nullptr && from->init->value != nullptr && from->init->value->toInitSimple () != nullptr ?
+                       from->init->value->toInitSimple ()->inner_expr : nullptr;
+         if (v != nullptr)
+         {
+            send (",");
+            send_expr (v);
+         }
+         if (from->construction_list.size () > 0)
+         {
+            send (",");
+            send_expr (from->type_spec);   // T (args)
+            send ("(");
+            for (int k = 0; k < from->construction_list.size (); k ++)
+            {
+               if (k > 0) send (",");
+               send_expr (from->construction_list.get (k));
+            }
+            send (")");
+         }
+      }
+      send (")");
+      send (";");
+      style_new_line ();
+   }
+};
+
+/* sablony v AST (CMM_AST_TEMPLATES): vzor tridy vypsany s dosazenymi argumenty - jmeno
+   parametru => text argumentu, jmeno sablony (Box, Box <T>) => jmeno instance (Box_int) */
+class TplPrinter : public ToLowered
+{
+public:
+   Dictionary <string, string> subst;
+   string tpl_name;
+   string alias;
+
+   void send_expr (CmmExpr * expr) override
+   {
+      // const T s T = Item *: ukazatel je konstantni (Item * const), ne Item (jako v C++)
+      if (CmmConstSpecifier * cs = expr != nullptr ? expr->toConstSpecifier () : nullptr)
+         if (CmmSimpleName * n = cs->type_spec != nullptr ? cs->type_spec->toSimpleName () : nullptr)
+            if (subst.contains (n->id))
+            {
+               string a = subst.get (n->id);
+               if (a.length () > 0 && a [a.length () - 1] == '*')
+               {
+                  send (a);
+                  send ("const");
+                  return;
+               }
+            }
+      if (expr != nullptr && expr->kind == simpleName)
+      {
+         string id = expr->toSimpleName ()->id;
+         if (subst.contains (id)) { send (subst.get (id)); return; }
+         if (id == tpl_name) { send (alias); return; }
+      }
+      if (CmmTemplateName * tn = expr != nullptr ? expr->toTemplateName () : nullptr)
+         if (get_simple_name (tn->left) == tpl_name)
+         {
+            send (alias);   // Box <T> uvnitr vzoru
+            return;
+         }
+      ToCpp::send_expr (expr);
+   }
+};
+
+string tpl_instance_text (CmmDecl * inner, string tpl_name, string alias, Sequence <string> & params, Sequence <string> & args)
+{
+   TplPrinter out;
+   out.tpl_name = tpl_name;
+   out.alias = alias;
+   for (int k = 0; k < params.size () && k < args.size (); k ++)
+      out.subst.store (params.get (k), args.get (k));
+   CmmClass * cls = inner->toClass ();
+   string save_name = cls != nullptr ? cls->name : string ("");
+   string save_item = cls != nullptr ? cls->item_name : string ("");
+   if (cls != nullptr) { cls->name = alias; cls->item_name = alias; }
+   out.send_stat (inner);
+   if (cls != nullptr) { cls->name = save_name; cls->item_name = save_item; }
+   return out.toString ();
+}
+
+void dump_lowered (CmmDeclSect * decl_list, string file_name, string sys_dir)
+{
+   ToLowered out;
+   out.sys_dir = sys_dir;
+   out.open (file_name);
+   out.send_program (decl_list);
+   out.close ();
+   out.store ();
 }
 
 CLOSE_NAMESPACE

@@ -1411,8 +1411,9 @@ static void CloseElfObj (void)
       TreePtr t = ref->data;
       ExprRec * o = &t->ope;
       uint32_t name = BufStr (&strtab, ElfSymName (t));
+      int bind = t->weak ? 0x20 : 0x10;   /* STB_WEAK / STB_GLOBAL */
       if (o->sort == mem && o->target != NULL && o->target->ope.sort == segment)
-         ElfSymEnt (&symtab, name, 0x10, o->target->ope.SegInx, (uint64_t) (int64_t) o->val);
+         ElfSymEnt (&symtab, name, bind, o->target->ope.SegInx, (uint64_t) (int64_t) o->val);
       else if (o->sort == imm && o->target == NULL && o->add == NULL)
          ElfSymEnt (&symtab, name, 0x10, 0xFFF1, (uint64_t) (int64_t) o->val);   /* SHN_ABS */
       else

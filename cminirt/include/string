@@ -1,34 +1,5 @@
-/* string - std::string pro C-- (cm_string z ../cminirt.h) */
+/* string - std::string pro C--: trida C-- z lib/cmm-containers.h (lib/cmm-string-rc.h,
+   --plain-string lib/cmm-string.h), vlozena predehrou; tato hlavicka je jen pro #include <string>. */
 #ifndef CMM_STD_STRING
 #define CMM_STD_STRING
-#ifndef __CMINI__   /* cmini (CMini), cmini_check predava -D __CMINI__: std::string je vestaveny typ */
-#ifndef __CMM_PLAIN_CONTAINERS__   /* --plain-containers: lib/cmm-string.h */
-#include <stddef.h>
-namespace std
-{
-   class string
-   {
-   public:
-      typedef unsigned long size_type;
-      static const size_type npos = -1;
-      string ();
-      string (const char * p, int n);
-      string (int n, char c);
-      const char * c_str ();
-      int length ();
-      int size ();
-      bool empty ();
-      void clear ();
-      void reserve (int n);
-      string substr (size_type pos, size_type n);
-      size_type find (string s, size_type pos);
-      size_type rfind (string s, size_type pos);
-   };
-
-   /* generatory: podle typu argumentu cm_str_long, cm_str_ulong, cm_str_double
-      (../../cmini/cminirt.h) - double jako g++ "%f" */
-   string to_string (long long value);
-}
-#endif
-#endif
 #endif

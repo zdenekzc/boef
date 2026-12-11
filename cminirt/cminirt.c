@@ -91,11 +91,6 @@ void cm_try_pop (void)
    if (cm_try_top > 0) cm_try_top --;
 }
 
-void cm_exc_keep (void * p)
-{
-   (void) p;
-}
-
 /* typ (jmeno bez |) je v seznamu "|a|b|" */
 static int cm_exc_has (const char * list, const char * type, size_t n)
 {
@@ -126,6 +121,15 @@ static int cm_exc_caught (void)
    return 0;
 }
 
+/* interpret (cmm --basic, basic.cc): misto longjmp zavola hook s cilovym blokem try a cm_throw,
+   cm_rethrow, cm_exc_resume, cm_exc_end se normalne vrati - interpret vyjimku siri sam */
+static void (* cm_unwind_hook) (void * target) = NULL;
+
+void cm_set_unwind_hook (void (* hook) (void * target))
+{
+   cm_unwind_hook = hook;
+}
+
 static void cm_unwind (void)
 {
    if (! cm_exc_caught ())
@@ -139,6 +143,11 @@ static void cm_unwind (void)
       abort ();
    }
    cm_try_top --;
+   if (cm_unwind_hook != NULL)   /* interpret --basic: zadny longjmp, tok FLOW_THROW (basic.cc) */
+   {
+      cm_unwind_hook (& cm_try_buf [cm_try_top]);
+      return;
+   }
    longjmp (cm_try_buf [cm_try_top], 1);
 }
 
@@ -240,22 +249,20 @@ void cm_exc_end (int escaped)
 
 /****************************** STRING ******************************/
 
-/* hlavicka pred znaky retezce; magic odlisi retezec z cm_alloc_str od jineho ukazatele
-   (retezcova konstanta, char * z knihovny C) - pro ten jsou cm_retain a cm_release prazdne */
+/* hlavicka pred znaky retezce (trida string, cmm/lib/cmm-string-rc.h); magic odlisi
+   retezec z cm_alloc_str od jineho ukazatele (retezcova konstanta, char * z knihovny C) -
+   pro ten jsou cm_retain a cm_release prazdne */
 typedef struct
 {
-   unsigned int magic;
-   int          refs;
+   long         len;     /* delka (p - 16): lib/cmm-string-rc.h length () bez strlen */
+   unsigned int magic;   /* p - 8 */
+   int          refs;    /* p - 4 (lib/cmm-string-rc.h operator []) */
 }
    cm_strhdr;
 
 #define CM_STR_MAGIC 0x52545343u
 
-static long        cm_str_alive = 0;      /* zive retezce (CM_STR_STATS) */
-static int         cm_rc_on = 0;          /* zasobnik zapnuty (prvni cm_tmp_mark) */
-static cm_string * cm_pool = NULL;        /* docasne retezce (kazdy drzi 1 referenci) */
-static long        cm_pool_n = 0;
-static long        cm_pool_cap = 0;
+static long cm_str_alive = 0;      /* zive retezce (CM_STR_STATS) */
 
 static void cm_str_stats (void)
 {
@@ -269,20 +276,6 @@ static cm_strhdr * cm_hdr (const char * s)
    return h->magic == CM_STR_MAGIC ? h : NULL;
 }
 
-/* novy retezec - 1 reference patri zasobniku (je-li zapnuty) */
-static cm_string cm_pool_push (cm_string s)
-{
-   if (! cm_rc_on || s == NULL) return s;
-   if (cm_pool_n == cm_pool_cap)
-   {
-      cm_pool_cap = cm_pool_cap == 0 ? 256 : 2 * cm_pool_cap;
-      cm_pool = (cm_string *) realloc (cm_pool, cm_pool_cap * sizeof (cm_string));
-      if (cm_pool == NULL) cm_fatal ("new (out of memory)");
-   }
-   cm_pool [cm_pool_n ++] = s;
-   return s;
-}
-
 static cm_string cm_alloc_str (size_t n)
 {
    static int first = 1;
@@ -292,34 +285,11 @@ static cm_string cm_alloc_str (size_t n)
       if (getenv ("CM_STR_STATS") != NULL) atexit (cm_str_stats);
    }
    cm_strhdr * h = (cm_strhdr *) cm_new (sizeof (cm_strhdr) + n + 1);
+   h->len = (long) n;
    h->magic = CM_STR_MAGIC;
    h->refs = 1;
    cm_str_alive ++;
-   return cm_pool_push ((cm_string) (h + 1));
-}
-
-long cm_tmp_mark (void)
-{
-   cm_rc_on = 1;
-   return cm_pool_n;
-}
-
-int cm_tmp_active (void)
-{
-   return cm_rc_on;
-}
-
-void cm_tmp_end (long mark)
-{
-   while (cm_pool_n > mark)
-      cm_release (cm_pool [-- cm_pool_n]);
-}
-
-cm_string cm_tmp_own (cm_string s)
-{
-   if (! cm_rc_on) return s;
-   if (cm_hdr (s) == NULL) return s;
-   return cm_pool_push (s);
+   return (cm_string) (h + 1);
 }
 
 cm_string cm_retain (cm_string s)
@@ -340,168 +310,30 @@ void cm_release (cm_string s)
    }
 }
 
-cm_string cm_store (cm_string * p, cm_string v)
-{
-   cm_retain (v);
-   * p = v;
-   return v;
-}
-
-cm_string cm_assign (cm_string * p, cm_string v)
-{
-   cm_string old = * p;
-   cm_retain (v);
-   * p = v;
-   cm_release (old);
-   return v;
-}
-
-cm_string cm_str (const char * p)
-{
-   if (p == NULL) return NULL;
-   size_t n = strlen (p);
-   cm_string r = cm_alloc_str (n);
-   memcpy (r, p, n);
-   return r;
-}
-
-cm_string cm_str_n (const char * p, long n)
+/* novy retezec delky n (znaky z p, je-li p != NULL), 1 reference patri volajicimu */
+cm_string cm_str_new (const char * p, long n)
 {
    if (n < 0) n = 0;
    cm_string r = cm_alloc_str (n);
-   if (p != NULL) memcpy (r, p, n);
+   if (p != NULL && n > 0) memcpy (r, p, n);
    return r;
 }
 
-cm_string cm_str_rep (long n, int c)
+/* pred zapisem do znaku (s [i]): sdileny nebo cizi retezec => vlastni kopie */
+cm_string cm_str_unique (cm_string * s)
 {
-   if (n < 0) n = 0;
-   cm_string r = cm_alloc_str (n);
-   memset (r, c, n);
-   return r;
-}
-
-cm_string cm_str_char (int c)
-{
-   cm_string r = cm_alloc_str (1);
-   r [0] = (char) c;
-   return r;
-}
-
-/* std::to_string (v) - podle typu argumentu (generatory cmm) */
-cm_string cm_str_long (long long v)
-{
-   char buf [32];
-   snprintf (buf, sizeof (buf), "%lld", v);
-   return cm_str (buf);
-}
-
-cm_string cm_str_ulong (unsigned long long v)
-{
-   char buf [32];
-   snprintf (buf, sizeof (buf), "%llu", v);
-   return cm_str (buf);
-}
-
-cm_string cm_str_double (double v)
-{
-   int n = snprintf (NULL, 0, "%f", v);   /* jako g++: %f (1e300 => 301 cislic) */
-   cm_string r = cm_alloc_str (n);
-   snprintf (r, n + 1, "%f", v);
-   return r;
-}
-
-cm_string cm_cat (const char * a, const char * b)
-{
-   size_t la = (a != NULL) ? strlen (a) : 0;
-   size_t lb = (b != NULL) ? strlen (b) : 0;
-   cm_string r = cm_alloc_str (la + lb);
-   if (la > 0) memcpy (r, a, la);
-   if (lb > 0) memcpy (r + la, b, lb);
-   return r;
-}
-
-/* novy retezec uz ulozeny (cm_store, cm_assign): bez zasobniku (cmini)
-   referenci z vytvoreni nikdo nevlastni - uvolnit */
-static void cm_drop_new (cm_string r)
-{
-   if (! cm_rc_on) cm_release (r);
-}
-
-/* s += b: polozka, prvek (stara hodnota zustane - muze byt sdilena kopii objektu) */
-cm_string cm_append (cm_string * s, const char * b)
-{
-   cm_string r = cm_cat (*s, b);
-   cm_store (s, r);
-   cm_drop_new (r);
-   return r;
-}
-
-cm_string cm_append_own (cm_string * s, const char * b)
-{
-   cm_string r = cm_cat (*s, b);
-   cm_assign (s, r);
-   cm_drop_new (r);
-   return r;
-}
-
-int cm_str_set (cm_string * s, long i, int c)
-{
-   long len = cm_len (*s);
-   if (i < 0 || i >= len) cm_fatal ("basic_string (index out of range)");
-   cm_string r = cm_str_n (*s, len);
-   r [i] = (char) c;
-   cm_store (s, r);
-   cm_drop_new (r);
-   return c;
-}
-
-int cm_str_set_own (cm_string * s, long i, int c)
-{
-   long len = cm_len (*s);
-   if (i < 0 || i >= len) cm_fatal ("basic_string (index out of range)");
-   cm_string r = cm_str_n (*s, len);
-   r [i] = (char) c;
-   cm_assign (s, r);
-   cm_drop_new (r);
-   return c;
-}
-
-cm_string cm_substr (const char * s, unsigned long pos, unsigned long n)
-{
-   unsigned long len = cm_len (s);
-   if (pos > len) cm_fatal ("basic_string::substr (out of range)");
-   if (n > len - pos) n = len - pos;
-   return cm_str_n (s + pos, n);
-}
-
-unsigned long cm_find (const char * s, const char * x, unsigned long pos)
-{
-   s = cm_cstr (s);
-   x = cm_cstr (x);
-   unsigned long len = strlen (s);
-   if (pos > len) return CM_NPOS;
-   const char * p = strstr (s + pos, x);
-   return (p == NULL) ? CM_NPOS : (unsigned long) (p - s);
-}
-
-unsigned long cm_rfind (const char * s, const char * x, unsigned long pos)
-{
-   s = cm_cstr (s);
-   x = cm_cstr (x);
-   unsigned long len = strlen (s), n = strlen (x);
-   if (n > len) return CM_NPOS;
-   unsigned long i = len - n;
-   if (pos < i) i = pos;
-   for (;;)
+   cm_strhdr * h = cm_hdr (* s);
+   if (* s != NULL && (h == NULL || h->refs != 1))
    {
-      if (strncmp (s + i, x, n) == 0) return i;
-      if (i == 0) return CM_NPOS;
-      i --;
+      cm_string r = cm_str_new (* s, (long) strlen (* s));
+      cm_release (* s);
+      * s = r;
    }
+   return * s;
 }
 
-int cm_strcmp (const char * a, const char * b)
+/* porovnani (kontejnery: retezcove klice, cm_seq_contains_str); NULL je prazdny retezec */
+static int cm_strcmp (const char * a, const char * b)
 {
    return strcmp (cm_cstr (a), cm_cstr (b));
 }
@@ -674,12 +506,9 @@ void * cm_dict_ref (cm_Dict * d, int kind, intptr_t key, size_t vsize)
          cm_dict_rehash (d, d->cap == 0 ? 16 : 2 * d->cap);
       if (kind == CM_KSTR)
       {
-         /* klic: vlastni kopie (docasny retezec by se uvolnil; konstanta muze byt bez
-            hlavicky) - mimo zasobnik docasnych hodnot */
-         int on = cm_rc_on;
-         cm_rc_on = 0;
-         key = (intptr_t) cm_str ((const char *) key);
-         cm_rc_on = on;
+         /* klic: vlastni kopie (konstanta muze byt bez hlavicky) */
+         const char * k = (const char *) key;
+         if (k != NULL) key = (intptr_t) cm_str_new (k, (long) strlen (k));
       }
       cm_dict_insert (d, key, NULL);
       i = cm_dict_find (d, kind, key);
@@ -820,8 +649,9 @@ static void cm_drop_value (void * p, const cm_Type * t, int fields_only)
       case CM_T_SEQ:
       {
          cm_Seq * s = (cm_Seq *) p;
+         /* prvky od prvniho k poslednimu, jako std::vector v g++ */
          if (t->elem != NULL)
-            for (int i = s->size - 1; i >= 0; i--)
+            for (int i = 0; i < s->size; i++)
                cm_drop (s->data + (size_t) i * s->esize, t->elem);
          free (s->data);
          s->data = NULL;

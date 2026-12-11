@@ -20,5 +20,6 @@ void srand (unsigned int seed);
 int abs (int x);
 long labs (long x);
 char * getenv (const char * name);
+char * realpath (const char * path, char * resolved);   /* cmm --ti: absolutni jmena hlavicek */
 void qsort (void * base, size_t n, size_t size, int (* cmp) (const void *, const void *));
 #endif

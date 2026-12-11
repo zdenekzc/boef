@@ -1,16 +1,10 @@
-/* CMINIRT.H - behova knihovna pro programy prelozene translate.c (cmini => C) */
+/* CMINIRT.H - behova knihovna pro programy prelozene cmm do C, pasm a LLVM (puvodne translate.c, cmini => C) */
 
 /*
-   std::string    cm_string = ukazatel na znaky ukoncene nulou; retezce se
-                  nemeni (+, += vytvori novy retezec), proto staci kopirovat
-                  ukazatel; NULL je prazdny retezec (vynulovana pamet).
-                  Pocitani referenci (programy z cmm): pred znaky je hlavicka
-                  (magic, refs); vytvoreny retezec se vlozi na zasobnik docasnych
-                  hodnot (cm_tmp_mark / cm_tmp_end - konec celeho vyrazu), ulozeni
-                  do promenne, polozky, prvku zvysi pocet (cm_retain, cm_store),
-                  konec promenne ho snizi (cm_release, cm_assign); zasobnik se
-                  zapne prvnim cm_tmp_mark - programy z cmini (translate.c, instr.cc)
-                  ho nevolaji a pamet se jim neuvolnuje jako drive
+   std::string    trida C-- z hlavicky (cmm/lib/cmm-string-rc.h) s jedinou polozkou
+                  cm_string = ukazatel na znaky ukoncene nulou s hlavickou (delka,
+                  magic, pocet referenci); NULL je prazdny retezec (vynulovana pamet).
+                  Kopie cm_retain, destruktor cm_release, zapis cm_str_unique.
    Sequence <T>   cm_Seq  - pole prvku velikosti sizeof (T)
    Dictionary <K, V>  cm_Dict - hasovaci tabulka, klic intptr_t (cele
                   cislo, ukazatel) nebo retezec (kind = CM_KSTR)
@@ -74,44 +68,21 @@ int    cm_catch (const char * type);          /* typ vyjimky (i baze tridy), "..
 int    cm_exc_begin (void);                   /* zacatek obsluhy (vraci 0) */
 void * cm_exc_data (void);                    /* hodnota obsluhovane vyjimky */
 void   cm_exc_end (int escaped);              /* konec obsluhy (1 - opustila ji vyjimka) */
-void   cm_exc_keep (void * p);                /* nic: promenna v pameti (setjmp) */
+void   cm_set_unwind_hook (void (* hook) (void * target));   /* interpret --basic: misto longjmp */
 
 /****************************** STRING ******************************/
 
 typedef char * cm_string;
 
-#define CM_NPOS ((unsigned long) -1)
+#define CM_NPOS ((unsigned long) -1)   /* string::npos (c2c.cc) */
 
-cm_string     cm_str (const char * p);                 /* kopie */
-cm_string     cm_str_n (const char * p, long n);       /* string (p, n) */
-cm_string     cm_str_rep (long n, int c);              /* string (n, c) */
-cm_string     cm_str_char (int c);                     /* string (1, c) */
-cm_string     cm_str_long (long long v);               /* std::to_string (v) */
-cm_string     cm_str_ulong (unsigned long long v);
-cm_string     cm_str_double (double v);
-cm_string     cm_cat (const char * a, const char * b); /* a + b */
-cm_string     cm_append (cm_string * s, const char * b); /* s += b */
-int           cm_str_set (cm_string * s, long i, int c);  /* s [i] = c (kopie retezce) */
-cm_string     cm_substr (const char * s, unsigned long pos, unsigned long n);
-unsigned long cm_find (const char * s, const char * x, unsigned long pos);
-unsigned long cm_rfind (const char * s, const char * x, unsigned long pos);
-int           cm_strcmp (const char * a, const char * b);
-
-/* pocitani referenci (generatory cmm) */
-long          cm_tmp_mark (void);                       /* zacatek celeho vyrazu (zapne zasobnik) */
-int           cm_tmp_active (void);                     /* zasobnik zapnuty (novy retezec mu patri) */
-void          cm_tmp_end (long mark);                   /* konec: docasne retezce uvolnit */
-cm_string     cm_tmp_own (cm_string s);                 /* +1 reference na zasobnik (vysledek return) */
-cm_string     cm_retain (cm_string s);                  /* +1 (ulozeni) */
-void          cm_release (cm_string s);                 /* -1 (konec promenne) */
-cm_string     cm_store (cm_string * p, cm_string v);    /* *p = v, +1 (polozka, prvek - stara hodnota zustane) */
-cm_string     cm_assign (cm_string * p, cm_string v);   /* *p = v, +1, stara -1 (vlastni promenna) */
-cm_string     cm_append_own (cm_string * s, const char * b);   /* s += b (vlastni promenna) */
-int           cm_str_set_own (cm_string * s, long i, int c);   /* s [i] = c (vlastni promenna) */
+/* trida string nad cm_string (cmm/lib/cmm-string-rc.h): pocitani referenci */
+cm_string     cm_retain (cm_string s);                  /* +1 (kopie) */
+void          cm_release (cm_string s);                 /* -1 (destruktor) */
+cm_string     cm_str_new (const char * p, long n);      /* novy, 1 reference volajicimu */
+cm_string     cm_str_unique (cm_string * s);            /* pred zapisem: vlastni kopie */
 
 static inline const char * cm_cstr (const char * s) { return s != NULL ? s : ""; }
-static inline int  cm_len (const char * s)   { return s != NULL ? (int) strlen (s) : 0; }
-static inline bool cm_empty (const char * s) { return s == NULL || s [0] == 0; }
 
 /***************************** SEQUENCE *****************************/
 

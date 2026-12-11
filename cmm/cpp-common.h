@@ -1,5 +1,5 @@
-/* cpp-common.h - tridy C++ (Qt5) v C--: analyza nezavisla na generatoru
-   (instr-asm.cc): atributy z pluginu gcc, typy, vyber pretizene funkce a operatoru,
+/* cpp-common.h - tridy C++ (Qt5) v C--: analyza nezavisla na generatoru (c2c-cpp.cc,
+   instr-asm.cc): atributy z pluginu gcc, typy, vyber pretizene funkce a operatoru,
    konverze, kandidati, vindex, tabulky trid C++ odvozenych v C-- */
 
 #ifndef CPP_COMMON_H
@@ -21,7 +21,10 @@ public:
    int ptr;             // pocet *
    bool ref;            // &
    bool is_const;       // const zakladniho typu
-   CppType () : kind (T_OTHER), cls (nullptr), base (""), ptr (0), ref (false), is_const (false) { }
+   bool is_enum;        // library header: enum (passed as int; an int value does not convert to it)
+   bool is_flags;       // library header: QFlags <E> (passed as int; made of enum values)
+   CppType () : kind (T_OTHER), cls (nullptr), base (""), ptr (0), ref (false), is_const (false),
+                is_enum (false), is_flags (false) { }
 };
 
 enum CppArgKind { A_INT, A_REAL, A_BOOL, A_STR, A_NULL, A_PTR, A_OBJ, A_OTHER };
@@ -34,11 +37,25 @@ public:
    string base;         // A_INT: jmeno typu
    bool zero;           // celociselna konstanta 0
    bool lvalue;
-   CppArg () : kind (A_OTHER), cls (nullptr), base (""), zero (false), lvalue (false) { }
+   bool is_enum;        // value of an enum (item, a | b of items, variable of an enum or QFlags type)
+   CppArg () : kind (A_OTHER), cls (nullptr), base (""), zero (false), lvalue (false), is_enum (false) { }
 };
 
 /* kontext: generator nastavi pred analyzou (implicitni this v metode tridy C--) */
 extern CmmClass * cpp_current_class;
+bool cpp_const_method (CmmSimpleDecl * f);
+/* library class: an object needs a call of its default constructor / of its destructor (declared,
+   or implicit and not trivial: virtual table, bases and members that need it) */
+bool cpp_needs_default_ctor (CmmClass * cls);
+bool cpp_needs_dtor (CmmClass * cls);
+string cpp_special_symbol (CmmClass * cls, string code);   // "C1Ev", "D2Ev": _ZN7QWidgetD2Ev
+/* Qt 4: QFlags <E> declares a copy constructor, so the ABI passes and returns it by address
+   (in Qt 5 it is trivial - an int in a register) */
+bool cpp_flags_by_ref ();
+bool cpp_flags_param (CmmSimpleDecl * p);     // parameter QFlags <E> or const QFlags <E> & of such a library
+bool cpp_flags_result (CmmSimpleDecl * f);    // method of a library class that returns QFlags <E> by value
+extern CmmClass * cmm_lib_qflags;             // the class template QFlags of the library headers (comp.cc)   // T f () const
+extern bool cpp_current_const;   // the compiled method is const (implicit this: const overloads first)
 extern Sequence <CmmClass *> cpp_classes;                 // tridy C++ (collect_cpp)
 extern Dictionary <CmmBasic *, bool> cpp_enums;          // vycty trid C++
 extern Sequence <CmmSimpleDecl *> cpp_operators;          // operatory mimo tridy
@@ -50,14 +67,22 @@ string attr_value (CmmAttrSect * sect, string name);
 bool is_cpp_class (CmmClass * cls);
 long cpp_vindex (CmmSimpleDecl * f);
 string cpp_symbol (CmmDecl * decl);
+bool cpp_is_function (CmmDecl * decl);   // function of C++ (plugin: has a symbol; library header: any)
 bool cpp_nontrivial (CmmClass * cls);
+string cpp_size (CmmClass * cls);
+string cpp_align (CmmClass * cls);
+string cpp_copy_symbol (CmmClass * cls, bool assign);
+void cpp_lib_require_layout (CmmClass * cls);   // error: object of a library class without a computed layout   // copy constructor / copy assignment operator
 long cpp_base_offset (CmmClass * from, CmmClass * to);
 void cpp_base_type (CmmItem * spec, CppType & t);
 void cpp_declarators (CmmDeclarator * d, CppType & t);
 CppType cpp_param_type (CmmSimpleDecl * p);
 CppType cpp_result_type (CmmSimpleDecl * f);
 void cpp_from_type (CmmType * type, CppType & t);
+string cpp_c_type (CppType & t);
 bool cpp_is_object (CppType & t);       // objekt tridy C++ (ne ukazatel)
+bool cpp_sret (CppType & t);
+bool cpp_func_sret (CmmSimpleDecl * f);   // i wrapper cw_ s objektem
 bool cpp_varargs (CmmSimpleDecl * f);
 void cpp_params (CmmSimpleDecl * f, Sequence <CmmSimpleDecl *> & result);
 CmmExpr * strip_parens (CmmExpr * e);
@@ -76,11 +101,14 @@ CmmSimpleDecl * cpp_select (Sequence <CmmSimpleDecl *> & cands, Sequence <CmmExp
 CmmSimpleDecl * cpp_resolve_common (CmmCallExpr * call);
 CmmSimpleDecl * cpp_resolve_op_common (CmmBinaryExpr * b, bool & member);
 CmmClass * cpp_object_class_common (CmmExpr * obj, bool ptr);
+CmmSimpleDecl * cpp_user_result_func (CmmCallExpr * call);
 CmmSimpleDecl * cpp_dtor (CmmClass * cls);
 CmmClass * cpp_base_class_common (CmmClass * cls);
 CmmClass * cpp_lookup_class (CmmClass * cls);
 string cpp_class_attr (CmmClass * cls, string name);
 CmmSimpleDecl * cpp_overridden (CmmClass * base, CmmSimpleDecl * m);
+void cpp_secondary_vptrs (CmmClass * base, Sequence <CmmClass *> & classes, Sequence <int> & offsets,
+                          Sequence <int> & points);   // QPaintDevice v QWidget (atribut vptr)
 CmmSimpleDecl * cpp_select_score (Sequence <CmmSimpleDecl *> & cands, Sequence <CmmExpr *> & args, int & result_score);
 
 /* ======================================================================
@@ -99,7 +127,8 @@ enum CppNodeKind
    CN_CTOR      // docasny objekt tridy cls konstruktorem func (hodnota = adresa)
 };
 
-enum CppResKind { CR_VOID, CR_INT, CR_REAL, CR_TRIVIAL, CR_SRET, CR_REF };
+enum CppResKind { CR_VOID, CR_INT, CR_REAL, CR_TRIVIAL, CR_SRET, CR_REF,
+                  CR_FLAGS };   // QFlags <E> with a copy constructor (Qt 4): hidden address of an int
 
 class CppNode
 {
@@ -117,6 +146,8 @@ public:
    CmmClass * cls;          // objekt: CN_CTOR, CN_ZERO, CR_TRIVIAL, CR_SRET
    long vindex;             // >= 0: virtualni metoda pres vtable
    bool by_value;           // argument: trivialni objekt hodnotou (registry podle ABI)
+   bool spill = false;      // argument QFlags <E> of Qt 4: the int is stored to a temporary, its address is passed
+   bool keep_addr = false;  // result of type T & (scalar): the address is wanted, not the value
    bool varargs;            // za pevnymi parametry argumenty ... (printf)
 
    CppNode () : kind (CN_VALUE), expr (nullptr), offset (0), func (nullptr), symbol (""), self (nullptr),
@@ -125,6 +156,7 @@ public:
 
 void cpp_collect_common (CmmItemSect * list);          // extern "C++" => cpp_classes ... (odebere blok)
 void cpp_collect_items_common (CmmItemSect * list);
+void cpp_collect_lib_item (CmmItem * item);             // declaration of a library header (cmm.bin -isystem)
 void cpp_scan_common (CmmItemSect * list);           // prvni faze: totez bez odebrani bloku
 bool cpp_is_cpp_expr (CmmExpr * e);                     // vyraz resi plan (volani, operator, new ...)
 CppNode * cpp_plan_expr (CmmExpr * e, bool addr);       // nullptr = neni C++

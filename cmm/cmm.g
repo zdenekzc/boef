@@ -1,90 +1,114 @@
-/* cmm.g - gramatika C-- pro prekladac cmm (format grm, prolog jako v gramu) */
 
-/* Generovani - nazvy trid a vystupnich souboru jsou v options { ... } nize,
-   jako u stareho gramu (nastroje se spousti z adresare grm, ktery musi mit
-   moduly lexer.py, code_output.py, input.py a output.py - v /abc/grm je to
-   adresar code/):
-
-     cd grm
-     python3 cparser.py  --cpp --gram-compat ... ../cmm/cmm.g   => cmm_parser.hpp/cpp
-     python3 cproduct.py --cpp --gram-compat ... ../cmm/cmm.g   => cmm_product.hpp/cpp
-
-   (podrobnosti voleb viz cmm/Makefile; --gram-compat cte options a extension,
-   prikazova radka ma prednost, namespace a members se zadavaji na CLI)
-
-   Proti staremu gramu (a proti /abc/grm/cmm/cmm.g) plati:
-     - deklarace trid je struct Jmeno : Baze <kind = hodnota> { pole }
-       (jako v gram); grm navic prijima string/uchar/Sequence <T *> a
-       preklada je na str/utiny/list T; inicializatory poli a deklarace
-       metod v tele tridy preskakuje; trida bez uvedene baze dedi
-       CmmBasic a artificial muze psat CmmEolStat:CmmArtificialStat,
-     - metody trid (CmmScope::add/get, CmmSimpleDecl::send/put/putLn/putEol/
-       indent/unindent/newLine/emptyLine) a pole typu Dictionary <...> jsou
-       deklarovane primo v telech struct/class (jako v gramu); grm je bez
-       --gram-compat preskakuje (drive je dodaval soubor cmm_members/<Class>.inc),
-       s --gram-compat je generuje beze zmeny na stejne misto,
-     - primitiva identifier/number/real_number/character_literal/
-       string_literal jsou v grm vestavena (ctou se pres readIdent/readNumber/
-       readReal/readQuotedCharAsString/readQuotedString), proto zde nejsou
-       pravidla <primitive>,
-     - pocatecni pravidlo se znaci <start> (drive parser ;),
-     - alternativa, ktera neobsahuje name:rule, musi mit <set ...>;
-       produkt (toproduct.py) pak ma podle ceho rozhodnout (napr.
-       reference_declarator: a_rvalue pro '&', a_rrvalue pro "&&").
-
-   Volby, ktere grm resi vestavne nebo vubec (nevadi, ze zde nejsou):
-     common_header = common_name = cmm_data;  lexer_name = cmm_lexer;
-     description_output = cmm_description.tpp;  automatic_namespace = true;
-     store_first_location = storeLocation;  with_stack = true;
-     tag_remove = Cmm;  tag_suffix = _Kind;
-     conv_func_prefix = to;  conv_func_remove = Cmm;
-   Lexer se v grm negeneruje - parser (CmmParser : EnvInput) zahrnuje roli
-   lexeru, rucne psany translate () v comp.cc je jen reference (#ifndef
-   PYTHON_GRM); typedef CmmLexer vznika z volby lexer_class. */
-
-/* --------------------------------------------------------------------- */
+/* cmm.g */
 
 options
 {
-   /* vystupni soubory (prefix; grm generuje jen parser a product) */
+   /* output file names */
 
-   parser_name = cmm_parser;
-   product_name = cmm_product;
+   common_header = cmm_data; // common header (.hpp) (enumerations, class names)
+   common_name = cmm_data; // common code (.cpp)
 
-   /* tridy a baze (lexer_name/common_header grm negeneruje - viz vyse) */
+   lexer_name = cmm_lexer; // output file name prefix (.gpp, .hpp, .cpp)
+   parser_name = cmm_parser; // output file name prefix (.gpp, .hpp, .cpp)
 
-   lexer_class = CmmLexer;         // typedef CmmParser CmmLexer
-   lexer_super_class = EnvInput;   // parser dedi EnvInput (utils/envio.h)
+   product_name = cmm_product; // output file name prefix (.hpp, .cpp)
+
+   /* classes and namespaces */
+
+   automatic_namespace = true;
+   virtual_parse = true; // CmmCompiler wraps parse_declaration / parse_member_item (library headers)
+
+   lexer_class = CmmLexer;
+   lexer_super_class = EnvInput;
 
    parser_class = CmmParser;
 
    product_class = CmmProduct;
    product_super_class = TextOutput;
+
+   /* konvence jmen enumu a konvertoru (jako v cecku a v /abc/compare/cmm-grm);
+      grm --gram-compat: typ enumu <Trida>_<pole> (CmmBasic_kind), konvertor
+      conv_func_prefix + jmeno bez conv_func_remove (toBasic_kind) */
+
+   conv_func_prefix = to;
+   conv_func_remove = Cmm;
 }
+
+/* --------------------------------------------------------------------- */
+
+/* extension of cmm_data.hpp */
 
 extension common_include
 {
+
 #include "cmm_decl.h"
+
 }
+
+extension common_header
+{
+
+// class InputItem;
+// typedef InputItem * CmmMark;
+// typedef InputItem * CmmLocation;
+
+}
+
+/* --------------------------------------------------------------------- */
+
+/* extension of cmm_lexer.h and CmmLexer class */
 
 extension lexer_include
 {
 #include "envio.h"
 }
 
-/* rucne psane cleny parseru (drive cmm_members/CmmParser.inc); --gram-compat
-   je generuje az za deklaracemi generovanych metod - tela se v cmm vyhodnocuji
-   hned, volani generovane metody deklarovane az nasledne by se nenavazalo */
-
-class CmmParser
+extension lexer_header
 {
-   string conv (int sym) { return tokenToString ((CmmSymbol) sym); }
+}
 
-   bool isIdentToken () { return symbol == IDENT; }
+class CmmLexer
+{
+public:
+   virtual void translate ();
 }
 
 /* --------------------------------------------------------------------- */
 
+/* extension of cmm_parser.h and CmmParser class */
+
+extension parser_include
+{
+}
+
+extension parser_header
+{
+}
+
+class CmmParser
+{
+}
+
+/* --------------------------------------------------------------------- */
+
+/* extension of cmm_product.h and CmmProduct class */
+
+extension product_include
+{
+   #include "envio.h"
+}
+
+extension product_header
+{
+}
+
+class CmmProduct
+{
+};
+
+/* --------------------------------------------------------------------- */
+
+// enum CmmKind { };
 
 struct CmmBasic <kind=basicKind>
 {
@@ -129,6 +153,7 @@ struct CmmItem : CmmBasic <kind=itemKind>
     CmmExpr * alt_connect_expr;
     bool alt_connect_owner;
     string alt_connect_from;
+    string alt_connect_overload; // parameter types of an overloaded signal (QOverload <int>::of)
     string alt_connect_signal;
     string alt_connect_cls;
     string alt_connect;
@@ -167,6 +192,13 @@ struct CmmDecl : CmmType <kind=declKind>
 
     int item_ink = 0;
     int item_icon = 0;
+
+    clang::Decl * clang_decl;
+
+    llvm::Value * clang_value;
+    llvm::FunctionType * clang_func_type;
+    bool clang_is_ref;
+    int clang_inx;
 
     CmmScope * last_usage; // remember scope, only to remove duplications
     Sequence < CmmDecl * > usage_list;
@@ -227,6 +259,8 @@ struct CmmClass : CmmScope
     long layout_size;
     long layout_align;
     long layout_vptr;
+
+    llvm::StructType * clang_struct_type;
 };
 
 struct CmmSimpleDecl : CmmScope <kind=simpleDecl>
@@ -274,6 +308,12 @@ struct CmmSimpleDecl : CmmScope <kind=simpleDecl>
     // auxiliary variables for c2py
     bool no_init; // skip initialization in for statement
     bool cont_line; // do not end line
+
+    // lower_cond_temps (lower-lifetime.cc): hidden variable for c ? A : B - only a zeroed
+    // place, CmmTempInitStat initializes it; T a [] = { x, y } of a C-- class: elem_init
+    // (CmmTempInitStat of the elements) runs where the variable is initialized
+    bool temp_storage;
+    CmmItemSect * elem_init;
     
     // Qt
     bool is_signal;
@@ -332,6 +372,9 @@ struct CmmExpr : CmmType <kind=exprKind>
     CmmExpr * prev_param;
     CmmExpr * next_param;
     int       param_inx;
+   
+    llvm::Value * clang_value;
+    bool clang_is_ref;
     
     long imm_value;
     
@@ -469,6 +512,9 @@ artificial { artificial, indent_stat,       CmmIndentStat:CmmArtificialStat, kin
 artificial { artificial, unindent_stat,     CmmUnindentStat:CmmArtificialStat, kind = unindentStat }
 artificial { artificial, new_line_stat,     CmmNewLineStat:CmmArtificialStat, kind = newLineStat }
 artificial { artificial, empty_line_stat,   CmmEmplyLineStat:CmmArtificialStat, kind = emptyLineStat }
+artificial { artificial, destroy_stat,      CmmDestroyStat:CmmArtificialStat, kind = destroyStat }   // lifetime lowering (cmm-classes.cc)
+artificial { artificial, return_clean_stat, CmmReturnCleanStat:CmmArtificialStat, kind = returnCleanStat }   // lifetime lowering: return value, then cleanup
+artificial { artificial, temp_init_stat,    CmmTempInitStat:CmmArtificialStat, kind = tempInitStat }   // lower_cond_temps: c ? A : B of a C-- class
 struct CmmWordStat
 { 
    string text;
@@ -479,11 +525,58 @@ struct CmmTextStat
    string text;
 }
 
+/* explicit destruction of a local object at a block exit or before a jump
+   (inserted by lower_lifetime, not produced by the parser) */
+struct CmmDestroyStat
+{
+   CmmSimpleDecl * var;
+}
+
+/* return e; in a function that has managed local variables and a non-scalar result
+   (lower-lifetime.cc): the value is computed first, then the cleanup list (CmmDestroyStat
+   items) runs, then the function returns. Not produced by the parser. */
+struct CmmReturnCleanStat
+{
+   CmmExpr * return_expr;
+   CmmItemSect * cleanup;
+}
+
+/* c ? A : B of a C-- class (lower_cond_temps, lower-lifetime.cc): the hidden variable var
+   (temp_storage - zeroed place, no constructor) is initialized here as T var = A; would be;
+   from is a declaration outside the tree with the initializer (init or construction_list)
+   and the type of var. Not produced by the parser. */
+struct CmmTempInitStat
+{
+   CmmSimpleDecl * var;
+   CmmSimpleDecl * from;
+   int elem;   // 0: cela promenna, k > 0: prvek k - 1 pole (T a [] = { x, y })
+}
+
 /* --------------------------------------------------------------------- */
 
 < execute_on_choose
      on_binary_expr :
         // postfix_expr,
+        pm_expr,
+        multiplicative_expr,
+        additive_expr,
+        shift_expr,
+        relational_expr,
+        equality_expr,
+        and_expr,
+        exclusive_or_expr,
+        inclusive_or_expr,
+        logical_and_expr,
+        logical_or_expr,
+        assignment_expr,
+        comma_expr >
+
+// cecko: novy uzel vyrazu jednou (typ, pozdeji nahrada uzlu - bod 7 planu); reference na promennou
+< execute_on_new
+     on_new_expr :
+        unary_expr,   // inc_expr, minus_expr ... (ne postfix_expr - ten ma vlastni)
+        postfix_expr,
+        cast_expr,
         pm_expr,
         multiplicative_expr,
         additive_expr,
@@ -541,7 +634,6 @@ struct CmmTextStat
 
 < execute_on_end on_index_expr : index_expr >
 < execute_on_end on_call_expr : call_expr >
-< execute_on_end on_call_expr : brace_call_expr >
 < execute_on_end on_field_expr : field_expr >
 < execute_on_end on_ptr_field_expr : ptr_field_expr >
 < execute_on_end on_post_inc_expr : post_inc_expr >
@@ -559,6 +651,10 @@ struct CmmTextStat
 < execute_on_end on_allocation_expr : allocation_expr >
 < execute_on_end on_deallocation_expr : deallocation_expr >
 < execute_on_end on_throw_expr : throw_expr >
+< execute_on_end on_return_stat : return_stat >
+< execute_on_end on_do_stat : do_stat >
+< execute_on_end on_close_extern : extern_declaration >   // cecko: podminka (konverzni operator, bod 7.7)
+< execute_on_end on_member_initializer_end : member_initializer >   // cecko: : x (a) po argumentech (bod 7.5)   // cecko: prevod hodnoty na typ vysledku (bod 7.5)
 
 /* --------------------------------------------------------------------- */
 
@@ -628,17 +724,25 @@ literals // identifiers for literals
    COLON      : ':' ;
    SEMICOLON  : ';' ;
    DOTS       : "..." ;
+   ATTR_OPEN  : "[[" ;
 }
 
 /* --------------------------------------------------------------------- */
 
-/*
-identifier
-number
-real_number
-character_literal
-string_literal
-*/
+identifier <primitive> <identifier> :
+  <symbol IDENT> <function readIdent> ;
+
+number <primitive>:
+  <symbol NUMBER> <function readNumber> ;
+
+real_number <primitive>:
+  <symbol REAL_NUMBER> <function readReal> ;
+
+character_literal <primitive>:
+  <symbol CHAR_LITERAL> <function readQuotedCharAsString> ;
+
+string_literal <primitive>:
+  <symbol STRING_LITERAL> <function readQuotedString> ;
 
 /* --------------------------------------------------------------------- */
 
@@ -814,7 +918,7 @@ postfix_expr <choose CmmExpr>:
    (
       index_expr |
       call_expr |
-      brace_call_expr |
+      // NO brace_call_expr: expr { ... } je with_stat na urovni prikazu (bloky s vlastnikem, obsluhy signalu)
       // group_expr |
       field_expr |
       ptr_field_expr |
@@ -829,12 +933,6 @@ index_expr <CmmIndexExpr:CmmPostfixExpr, kind=indexExpr>:
 call_expr <CmmCallExpr:CmmPostfixExpr, kind=callExpr>:
    <store left:CmmExpr>
    '(' param_list:expr_list ')' ;
-
-/* cecko: T {a, b} - docasny objekt / pretypovani jako T (a, b) (jen za jmenem typu - is_postfix_expression) */
-brace_call_expr <CmmCallExpr:CmmPostfixExpr, kind=callExpr>:
-   <store left:CmmExpr>
-   '{' param_list:expr_list '}' <set a_brace = true> ;
-   // '(' param_list:parameter_declaration_list ')' ;
 
 group_expr <CmmGroupExpr:CmmPostfixExpr, kind=groupExpr>:
    <store left:CmmExpr>
@@ -909,6 +1007,7 @@ log_not_expr <CmmLogNotExpr:CmmUnaryExpr, kind=logNotExpr>:
 
 sizeof_expr <CmmSizeofExpr:CmmUnaryExpr, kind=sizeofExpr>:
    "sizeof"
+   ( "..." <set a_pack = true> )? // sizeof ... (Args)
     value:unary_expr ;
 
 /* cecko: noexcept (vyraz) - jen v hlavickach (import), generatory ho neznaji */
@@ -1137,6 +1236,7 @@ stat <select CmmItem>:
    return_stat |
    goto_stat |
    try_stat |
+   class_declaration | // local class or union: union U { double d; quint64 u; };
    enum_declaration | // cecko: lokalni vycet a typedef
    typedef_declaration |
    using_declaration ; // cecko: using std::swap; using namespace N; ve funkci
@@ -1315,17 +1415,29 @@ versatile_expr <select CmmItem>:
 /* declaration specifiers */
 
 decl_specifier <CmmDeclSpec:CmmExpr, kind=declSpec>:
-   ( 
-     "inline"   <set a_inline = true> |
-     "virtual"  <set a_virtual = true> |
-     "explicit" <set a_explicit = true> |
-     "constexpr" <set a_constexpr = true> |   // cecko: promenna => const (on_decl_specifier), funkce beze zmeny
-     "mutable"  <set a_mutable = true> |
-     // "extern"   <set a_extern = true> |
-     "static"   <set a_static = true> |
-     // "auto"     <set a_auto = true> |
-     "register" <set a_register = true> 
-   )*
+   (
+      (
+        "inline"   <set a_inline = true> |
+        "virtual"  <set a_virtual = true> |
+        "explicit" <set a_explicit = true> |
+        "constexpr" <set a_constexpr = true> |   // cecko: promenna => const (on_decl_specifier), funkce beze zmeny
+        "mutable"  <set a_mutable = true> |
+        // "extern"   <set a_extern = true> |
+        "static"   <set a_static = true> |
+        // "auto"     <set a_auto = true> |
+        "register" <set a_register = true>
+      )
+      (
+        "inline"   <set a_inline = true> |
+        "virtual"  <set a_virtual = true> |
+        "explicit" <set a_explicit = true> |
+        "constexpr" <set a_constexpr = true> |
+        "friend"   <set a_friend = true> |       // constexpr friend ... (friend first: friend_declaration)
+        "mutable"  <set a_mutable = true> |
+        "static"   <set a_static = true> |
+        "register" <set a_register = true>
+      )*
+   )?
    ( "~" <set a_destructor = true> <execute on_middle_decl_specifier> )?
    type_spec:type_specifiers ;
 
@@ -1346,16 +1458,16 @@ simple_type <CmmSimpleType:CmmExpr, kind=simpleType>:
       // cecko: samotne signed / unsigned = signed int / unsigned int (a_int v on_simple_type)
       "signed" <set a_signed = true>
       (
-         "short" <set a_short=true> |
-         "long"  <set a_long=true> ( "long" <set a_long_long=true> )? |
+         "short" <set a_short=true> ( "int" <set a_int = true> )? |   // unsigned short int
+         "long"  <set a_long=true> ( "long" <set a_long_long=true> ( "int" <set a_int = true> )? | "int" <set a_int = true> )? |
          "char"  <set a_char = true> |
          "int"   <set a_int = true>
       )? |
 
       "unsigned" <set a_unsigned = true>
       (
-         "short" <set a_short=true> |
-         "long"  <set a_long=true> ( "long" <set a_long_long=true> )? |
+         "short" <set a_short=true> ( "int" <set a_int = true> )? |   // unsigned short int
+         "long"  <set a_long=true> ( "long" <set a_long_long=true> ( "int" <set a_int = true> )? | "int" <set a_int = true> )? |
          "char"  <set a_char = true> |
          "int"   <set a_int = true>
       )? |
@@ -1372,8 +1484,8 @@ simple_type <CmmSimpleType:CmmExpr, kind=simpleType>:
             "long"   <set a_long_long=true> ( "int" <set a_int = true> )? |
             "double" <set a_long_double=true> |
             "int"      <set a_int = true> |
-            "unsigned" <set a_unsigned = true> |
-            "signed"   <set a_signed = true>
+            "unsigned" <set a_unsigned = true> ( "int" <set a_int = true> )? |   // long unsigned int
+            "signed"   <set a_signed = true> ( "int" <set a_int = true> )?
          )? |
 
       "bool"     <set a_bool = true>   |
@@ -1407,13 +1519,15 @@ type_specifiers <select CmmType>:
 pointer_declarator <CmmPointerDeclarator:CmmDeclarator, kind=pointerDeclarator>:
    '*'
    cv_spec:cv_specifier_list
+   ( "..." <set a_pack = true> )? // Args * ... args
    inner_declarator:declarator ;
 
 /* reference declarator */
 
 reference_declarator <CmmReferenceDeclarator:CmmDeclarator, kind=referenceDeclarator>:
-   ( '&' <set a_rvalue = true> | "&&" <set a_rrvalue = true> ) // cecko: T && x - jako reference
+   ( '&' <set a_rvalue = true> | "&&" <set a_rrvalue = true> ) // T && x - jako reference (boef)
    cv_spec:cv_specifier_list
+   ( "..." <set a_pack = true> )? // Args && ... args
    inner_declarator:declarator ;
 
 cv_specifier_list <CmmCvSpecifier, kind=cvSpecifier>:
@@ -1459,6 +1573,7 @@ function_declarator <CmmFunctionDeclarator:CmmDeclarator, kind=functionDeclarato
    <execute on_close_function_params>
    ')'
    ( "const" <set a_const = true> )?
+   ( "volatile" <set a_volatile = true> )?
    ( '&' <set a_lvalue_this = true> | "&&" <set a_rvalue_this = true> )? // cecko: f () const &
    ( "override" <set a_override = true> )?
    (
@@ -1473,7 +1588,7 @@ function_declarator <CmmFunctionDeclarator:CmmDeclarator, kind=functionDeclarato
 entry_declarator <select CmmDeclarator>: /* auxiliary */
    basic_declarator |
    nested_declarator |
-   empty_declarator ;   // cecko: prazdna alternativa musi byt posledni (podminka "else")
+   empty_declarator ;
 
 /* continue declarator - array or function continuation of declarator */
 
@@ -1509,13 +1624,16 @@ constructor_declarator <return CmmDeclarator>:
    
 constructor_declarator_detail <CmmConstructorDeclarator:CmmDeclarator, kind=constructorDeclarator>: 
    '('
+   <execute on_open_ctor_params>   // implicitni hodnoty parametru se neodkladaji (comp.cc)
    parameters:parameter_declaration_list
+   <execute on_close_ctor_params>
    ')'
    ( "const" <set a_const = true> )? // cecko: operator T () const
    (
       "noexcept" <set a_noexcept = true>
       ( '(' noexcept_expr:expr ')' )?
    )?
+   ( "override" <set a_override = true> )? // ~T () override;
    ( exception_spec:exception_specification )? ;
 
 /* pointer specifiers */
@@ -1624,20 +1742,30 @@ simple_declaration <CmmSimpleDecl, kind=simpleDecl>:
    <execute on_open_simple_declaration>
    declarator:simple_declarator
    ( ':' width:logical_or_expr )? // cecko: bitove pole (sirka se nepouziva)
-   <execute on_initializer>
-   ( init:initializer )?
+   <execute on_initializer>   // ve tride = hodnota nestaticke polozky odlozi (comp.cc)
+   (
+      { is_deferred_init (CmmSimpleDecl) }?
+      <set a_deferred_init = true>   // hodnota preskocena (parse_deferred ji doplni)
+   |
+      ( init:initializer )?
+   )
    attr:attr_list 
    <execute on_simple_item>
    
    continue_block:continue_list
 
    (
-      <execute on_open_function>
-      <new_line>
-      body:compound_stat
-      <execute on_close_function>
-   |
       ';'
+   |
+      <execute on_open_function>   // ve tride telo odlozi (preskoci, parsuje se po } tridy - comp.cc)
+      <new_line>
+      (
+         { is_deferred_body (CmmSimpleDecl) }?
+         <set a_deferred = true>   // telo preskocene (parse_deferred ho doplni)
+      |
+         body:compound_stat
+      )
+      <execute on_close_function>
    )
    
    <execute on_simple_declaration> ;
@@ -1666,21 +1794,26 @@ constructor_declaration <CmmConstructorDecl : CmmSimpleDecl, kind=constructorDec
    
    <execute on_simple_item>
    (
-      <execute on_open_function>
-      (
-        ':'
-        <new_line>
-        ctor_init:ctor_initializer
-      )?
-      <new_line>
-      body:compound_stat
-      <execute on_close_function>
-   |
       ( // cecko: T () = default; T (const T &) = delete; (clen se vynecha - on_stop_class); ~T () = 0;
          '=' <set a_assign = true>
          ( pure_value:number <set a_pure = true> | "delete" <set a_delete = true> | "default" <set a_default = true> )
       )?
       ';'
+   |
+      <execute on_open_function>   // ve tride seznam : x (a) i telo odlozi (comp.cc)
+      (
+         { is_deferred_body (CmmSimpleDecl) }?
+         <set a_deferred = true>   // seznam i telo preskocene (parse_deferred)
+      |
+         (
+           ':'
+           <new_line>
+           ctor_init:ctor_initializer
+         )?
+         <new_line>
+         body:compound_stat
+      )
+      <execute on_close_function>
    )
    <execute on_simple_declaration> ;
    
@@ -1770,6 +1903,8 @@ using_declaration <CmmUsing:CmmDecl, kind=usingDecl>:
    "using"
    (
       "namespace" <set a_namespace = true>
+   |
+      "typename" <set a_typename = true> // using typename Base <T>::Node;
    )?
    qual_name:qualified_name
    ( '=' alias_type:type_id )? // cecko: using X = T; (jako typedef)
@@ -1781,6 +1916,7 @@ using_declaration <CmmUsing:CmmDecl, kind=usingDecl>:
 extern_declaration <CmmExtern:CmmDecl, kind=externDecl>:
    "extern"
    ( language:string_literal )?
+   <execute on_open_extern>   // cecko: extern "C" / "C++" - pocitadla pro semantiku v parseru (bod 7)
    (
       '{' members:declaration_list '}'
    |
@@ -1863,13 +1999,24 @@ class_declaration <CmmClass:CmmScope, kind=classDecl>:
       "struct" <set style = structStyle> |
       "union"  <set style = unionStyle>
    )
-   ( name:identifier )? // cecko: typedef struct { ... } X;
    (
-      '<'
-         template_params:template_param_list
-      '>'
+      name:identifier // cecko: typedef struct { ... } X;
+      (
+         "::" <execute on_class_qualifier>   // class Outer::Inner { ... } - nested class outside
+         name:identifier
+      )*
    )?
-   
+   <execute on_class_name>   // library header: < ... > of a specialization is skipped (comp.cc)
+   (
+      { is_skipped_spec (CmmClass) }?
+      <set a_skipped_spec = true>
+   |
+      (
+         '<'
+            template_params:template_param_list
+         '>'
+      )?
+   )
    attr:attr_list
    <execute on_class>
    (
@@ -2006,8 +2153,8 @@ special_function <CmmSpecialFuction:CmmName, kind=specialName>:
    | "|="  <set spec_or_assign=true>
    | "<<"  <set spec_shl=true>
    | ">>"  <set spec_shr=true>
-   | ">>=" <set spec_shl_assign=true>
-   | "<<=" <set spec_shr_assign=true>
+   | ">>=" <set spec_shr_assign=true>
+   | "<<=" <set spec_shl_assign=true>
    | "=="  <set spec_eq=true>
    | "!="  <set spec_ne=true>
 
@@ -2033,7 +2180,9 @@ template_declaration <CmmTemplate:CmmDecl, kind=templateDecl>:
    "template"
    (
       '<'
+         <execute on_open_template_list>    // > ends a default value, >> are two brackets
          params:template_param_list
+         <execute on_close_template_list>
       '>'
    )?
    <execute on_template_params> // cecko: Box <T> uz uvnitr deklarace tridy Box
@@ -2067,6 +2216,7 @@ template_type_param <CmmTemplateTypeParam:CmmTemplateParam, kind=templateTypePar
 
 template_normal_param <CmmTemplateNormalParam:CmmTemplateParam, kind=templateNormalParam>:
    type_spec:type_specifiers
+   ( "..." <set a_pack = true> )? // template <int ... I>
    declarator:common_declarator
    ( '=' init:shift_expr )? ; // !?
 
@@ -2074,15 +2224,21 @@ template_normal_param <CmmTemplateNormalParam:CmmTemplateParam, kind=templateNor
 
 template_arg_list <CmmTemplateArgSect, kind=templateArgSect>:
    '<'
+   <execute on_open_template_args>    // > and , end an argument (comp.cc is_binary_expression)
    (
       <add> template_arg
       ( ',' <add> template_arg )*
    )?
+   <execute on_close_template_args>
    '>' ;
 
 template_arg <CmmTemplateArg, kind=templateArg>:
    // value:shift_expr; // !?
-   value:parameter_declaration; // !?
+   (
+      const_value:int_value   // netypovy argument Arr <int, 4> (sablony v AST)
+   |
+      value:parameter_declaration // !?
+   ) ;
 
 /* ---------------------------------------------------------------------- */
 

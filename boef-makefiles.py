@@ -404,11 +404,6 @@ def source_modules (base_dir) :
    d.rule ("test-cmm", "", "sh tests/01-cmm-pasm.sh", "$(MAKE) -C cmm test-self", phony = True)
    d.rule ("test", "all", "$(MAKE) test-cmm", phony = True)
 
-   # qtcmm - prekladac cmm z /abc/qt-headers (cteni Qt 5 hlavicek pres -isystem,
-   # kompilace casti Qt 4); samostatny strom s vlastnim compiler-makefiles.py,
-   # stavi se zvlast (make qtcmm), testy: make -C qtcmm/cmm quick
-   d.rule ("qtcmm", "", "$(MAKE) -C qtcmm", phony = True)
-
    d.clean_dir ("$(top_srcdir)/_build")  # objekty a vystupy testu
 
    # -- asm: assembler pasm a knihovna libpasm.a --
@@ -434,12 +429,18 @@ def source_modules (base_dir) :
    d.prog_source ("conv.cc", "str.cc", "inf.cc", "textio.cc", "envio.cc")
 
    # -- cmm: prekladac C-- (x86-64: seznam instrukci pasm) --
+   # zdroje z /abc/qt-headers (vetev s ctenim Qt 5 hlavicek pres -isystem,
+   # kompilaci casti Qt 4); parser a product generuje grm v Pythonu z cmm/cmm.g
+   # (--gram-compat: rozdeleny vystup jako gram - cmm_data, cmm_lexer,
+   # cmm_parser, cmm_product; jmena jsou v options { ... } v cmm.g)
 
    d = Module ("CMM", "cmm")
-   d.cflags ("-g", "-w", "-I .", "-I $(top_srcdir)/utils", "-I $(top_srcdir)/cminirt", "-DPYTHON_GRM")
+   # optimalizace cmm.bin (make OPT=-O0 pro ladeni v gdb; zmena prelozi objekty znovu)
+   d.config ("OPT", "-O2")
+   d.cflags ("-g", "$(OPT)", "-w", "-I .", "-I $(top_srcdir)/utils", "-I $(top_srcdir)/cminirt",
+             "-DPYTHON_GRM", "-DGRAM_COMPAT")
+   d.c_flags ("-std=gnu11", "-g", "-w")
 
-   # parser a product z cmm.g generuje Python nastroj v grm/ (vystup C++);
-   # jmena trid a vystupnich souboru jsou v options { ... } v cmm.g (--gram-compat)
    d.assign ("GRM_DIR", "$(top_srcdir)/grm")
    d.assign ("GRAMMAR_DEPS", "cmm.g $(wildcard $(GRM_DIR)/*.py) $(wildcard $(top_srcdir)/code/*.py)")
    d.rule ("$(BUILD)/cmm-grammar.stamp", "$(GRAMMAR_DEPS)",
@@ -451,25 +452,41 @@ def source_modules (base_dir) :
            "   ../cmm/cmm.g",
            "touch $@")
    d.rule ("parser", "$(BUILD)/cmm-grammar.stamp", phony = True)
-   d.clean ("cmm_parser.hpp", "cmm_parser.cpp", "cmm_product.hpp", "cmm_product.cpp")
+   d.clean ("cmm_parser.hpp", "cmm_parser.cpp", "cmm_product.hpp", "cmm_product.cpp",
+            "cmm_lexer.hpp", "cmm_lexer.cpp", "cmm_data.hpp", "cmm_data.cpp")
 
    d.program ("cmm.bin")
-   d.prog_source ("cmm_parser.cpp", "cmm_product.cpp")   # vygenerovane z cmm.g
+   d.prog_source ("cmm_parser.cpp", "cmm_product.cpp", "cmm_lexer.cpp", "cmm_data.cpp")   # vygenerovane z cmm.g
    d.prog_order ("$(BUILD)/cmm-grammar.stamp")
    # zdroje vznikaji v pravidle stamp; bez teto zavislosti make hlasi "No rule to make target"
-   d.rule ("cmm_parser.cpp cmm_product.cpp", "$(BUILD)/cmm-grammar.stamp")
-   d.prog_source ("cmm_decl.cc", "comp.cc", "cmm-classes.cc", "c2cpp.cc", "cpp-common.cc")
-   d.prog_source ("c2py.cc")             # preklad do Pythonu (--c2py, experiment)
-   d.prog_source ("instr-asm.cc", "instr-pasm.cc")   # generator x86-64: seznam instrukci (pasm)
-   d.prog_source ("dump.cc")            # vypisy vnitrniho stavu (--dump-decl, --dump-ast)
-   d.prog_source ("cmm_main.cc")
+   d.rule ("cmm_parser.cpp cmm_product.cpp cmm_lexer.cpp cmm_data.cpp", "$(BUILD)/cmm-grammar.stamp")
+   # c2cpp.cc (ToCpp) neni backend: parser vypisuje sablonovym instancim (dump.cc)
+   d.prog_source ("cmm_decl.cc", "comp.cc", "comp-passes.cc", "comp-lower.cc", "cmm-classes.cc",
+                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "c2cpp.cc",
+                  "cpp-common.cc", "cpp-lib.cc", "cmm-front.cc", "cmm_main.cc")
+   d.prog_source ("instr-asm.cc", "instr-asm-data.cc", "instr-asm-stat.cc", "instr-asm-class.cc",
+                  "instr-pasm.cc", "dump.cc")   # generator x86-64: seznam instrukci (pasm)
+   d.prog_source ("cminirt-host.cc")                  # behova knihovna cminirt (cm_host_symbol)
+   d.prog_source ("$(top_srcdir)/cminirt/cminirt.c")  # cminirt.c (C, gcc)
    d.ext_library ("$(top_srcdir)/asm/libpasm.a", "$(top_srcdir)/asm", "libpasm.a")
    d.ext_library ("$(top_srcdir)/utils/libutils.a", "$(top_srcdir)/utils", "libutils.a")
    d.prog_lib ("$(top_srcdir)/asm/libpasm.a", "$(top_srcdir)/utils/libutils.a")
-   d.prog_ldflags ("-lm")
+   d.prog_ldflags ("-ldl", "-lm", "-rdynamic")
 
    # samopreklad: cmm.bin --pasm => objekty (i knihovna pasm) => cmm-self.bin, pevny bod
    d.rule ("test-self", "cmm.bin", "sh test-self.sh", phony = True)
+
+   # testy prekladace (skripty a vzory v cmm/, ../utils/tests; Qt 5 hlavicky)
+   d.rule ("test-pasm", "cmm.bin", "sh test-pasm.sh", phony = True)
+   d.rule ("test-errors", "cmm.bin", "sh test-errors.sh", phony = True)
+   d.rule ("test-lowered", "cmm.bin", "sh test-lowered.sh", phony = True)
+   d.rule ("test-rewind", "", "sh ../utils/tests/test-rewind.sh", phony = True)
+   d.rule ("test-mangle", "cmm.bin", "sh test-mangle.sh", phony = True)
+   d.rule ("test-weak", "cmm.bin", "sh test-weak.sh", phony = True)
+   d.rule ("test-ti", "cmm.bin", "sh test-ti.sh", phony = True)
+   d.rule ("test-lib-headers", "cmm.bin", "sh test-lib-headers.sh", phony = True)
+   d.rule ("test-qt-headers", "cmm.bin", "sh test-qt-headers.sh", phony = True)
+   d.rule ("quick", "test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
 
    # -- grm, code, llvm-tools: Python nastroje (neprekladaji se) --
    # temer prazdne moduly, Makefile jen kvuli make clean (mazani __pycache__)

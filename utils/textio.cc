@@ -61,6 +61,11 @@ string recallFileName (int index)
    // important for __FILE__ macro expansion
 }
 
+int fileNameCount ()
+{
+   return last_index;
+}
+
 int recallFileIndex (string file_name)
 {
    return FileNameDict.get (file_name);
@@ -1285,12 +1290,10 @@ void RewindInput::pick ()
    inpStarted = present->inp_started;
    inpEof = present->inp_eof;
 
-   tokenVal = ""; // !? clean
-   tokenSym = ' '; // !? clean
-
    setTokenFileInx (present->file_num);
    setTokenLine (present->line_num);
    setTokenCol (present->col_num);
+   on_pick ();
 
    // info ("pick " + conv (symbol) + " " + tokenTxt);
 }
@@ -1499,21 +1502,58 @@ void RewindInput::retrieve ()
 
 /* ---------------------------------------------------------------------- */
 
+/* next token for the TextInput helpers (readIdent, checkSeparator ...): through the queue
+   while a mark is active or the queue is being replayed (RewindInput::rewind), otherwise
+   directly (gram reads tokens this way) - the current token is then not in the queue */
+void RewindInput::advance ()
+{
+   if (mark_level > 0 || (present != NULL && present->next_token != NULL))
+      retrieve ();
+   else
+   {
+      getToken ();
+      present = NULL;
+   }
+}
+
 InputItem * RewindInput::mark ()
-// remember current position
+// remember current position (item of the current token)
 {
    // info ("mark");
    mark_level ++;
+   if (present == NULL)
+   {
+      // current token was read directly (first token: nextToken ()) - store it into the queue
+      InputItem * last = queue.last;
+      if (queue.first_free != NULL)
+      {
+         present = queue.removeFirstFree ();
+         present->clear ();
+      }
+      else
+      {
+         present = new InputItem;
+      }
+      queue.insertLast (present);
+      remember ();
+      present->prev_comment = present;
+      if (last != NULL)
+         last->next_token = present;
+   }
    return present;
 }
 
 void RewindInput::rewind (InputItem * pos)
-// return to previous position
+// return to previous position: pos becomes the current token again
+// (not retrieve - that would move to the token after pos)
 {
    // info ("rewind");
    mark_level --;
    present = pos;
-   retrieve ();
+   if (present != NULL)
+      pick ();
+   else
+      retrieve ();
 }
 
 void RewindInput::skipRewind ()
@@ -2335,7 +2375,7 @@ void TextInput::checkName (string s)
    if (tokenKind != nameToken || tokenTxt != s)
       // error (s + " expected");
       error (s + " expected and found " + quoteStr (tokenTxt));
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
 }
 
 void TextInput::checkSeparator (char c)
@@ -2345,7 +2385,7 @@ void TextInput::checkSeparator (char c)
       // error (charToStr (c) + " expected");
       error (charToStr (c) + " expected and found " + quoteStr (tokenTxt));
    }
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
 }
 
 void TextInput::checkEof ()
@@ -2362,7 +2402,7 @@ string TextInput::readName ()
    if (tokenKind != nameToken)
       error ("Identifier expected");
    result = tokenTxt;
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2372,7 +2412,7 @@ string TextInput::readNumber ()
    if (tokenKind != numberToken)
       error ("Number expected");
    result = tokenTxt;
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2382,7 +2422,7 @@ string TextInput::readReal ()
    if (tokenKind != realToken)
       error ("Real number expected");
    result = tokenTxt;
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2392,7 +2432,7 @@ char TextInput::readChar ()
    if (tokenKind != charToken)
       error ("Character constant expected");
    result = tokenVal [0];
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2402,7 +2442,7 @@ string TextInput::readCharAsString ()
    if (tokenKind != charToken)
       error ("Character constant expected");
    result = tokenVal; // without quotes
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2412,7 +2452,7 @@ string TextInput::readQuotedCharAsString ()
    if (tokenKind != charToken)
       error ("Character constant expected");
    result = tokenTxt; // with quotes
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2422,7 +2462,7 @@ string TextInput::readString ()
    if (tokenKind != stringToken)
       error ("String expected");
    result = tokenVal; // without quotes
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2432,7 +2472,7 @@ string TextInput::readQuotedString ()
    if (tokenKind != stringToken)
       error ("String expected");
    result = tokenTxt; // with quotes
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2443,7 +2483,7 @@ void TextInput::checkIdent (string s)
    if (symbol != IDENT || tokenTxt != s)
       // error (s + " expected");
       error (s + " expected and found " + quoteStr (tokenTxt));
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
 }
 
 string TextInput::readIdent ()
@@ -2453,7 +2493,7 @@ string TextInput::readIdent ()
       error ("Identifier expected");
    result = tokenTxt;
    // cout << "READ IDENT " << result << endl;
-   getToken ();
+   advance ();   // fronta tokenu jen pri znacce / prehravani
    return result;
 }
 
@@ -2465,12 +2505,12 @@ bool TextInput::readBool ()
 
    if (isIdent ("true"))
    {
-      getToken ();
+      advance ();   // fronta tokenu jen pri znacce / prehravani
       result = true;
    }
    else if (isIdent ("false"))
    {
-      getToken ();
+      advance ();   // fronta tokenu jen pri znacce / prehravani
       result = false;
    }
    else
@@ -2490,7 +2530,7 @@ string TextInput::readSignedNumber ()
    if (tokenKind == separatorToken && tokenSym == '-')
    {
       minus = true;
-      getToken ();
+      advance ();   // fronta tokenu jen pri znacce / prehravani
    }
 
    result = readNumber ();
@@ -2513,7 +2553,7 @@ string TextInput::readValue ()
       result = readIdent ();
       while (isSeparator ('.'))
       {
-          getToken ();
+          advance ();   // fronta tokenu jen pri znacce / prehravani
           string id = readIdent ();
           result = result + "." + id;
       }
@@ -2521,7 +2561,7 @@ string TextInput::readValue ()
    else if  (tokenKind == stringToken || tokenKind == charToken )
    {
       result = tokenVal;
-      getToken ();
+      advance ();   // fronta tokenu jen pri znacce / prehravani
    }
    else
    {

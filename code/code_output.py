@@ -108,8 +108,9 @@ class CodeOutput (Output) :
              self.send (")")
 
        elif self.rust :
-          if public :
-             self.send ("pub")
+          # the generated structs live in their own modules, so they and
+          # their fields/methods must be visible from the main module
+          self.send ("pub")
           self.send ("struct")
           self.send (name)
           self.new_line ()
@@ -213,6 +214,7 @@ class CodeOutput (Output) :
        elif self.rust :
           if name == "type" :
              name = "type_" # !?
+          self.send ("pub")
           self.send (name)
           self.send (":")
           self.send (type)
@@ -253,7 +255,9 @@ class CodeOutput (Output) :
           self.new_line ()
        else :
           if self.rust :
-             self.putLn ("#[derive(Eq, PartialEq)]")
+             # Debug: the view's generated properties () prints enum fields
+             self.putLn ("#[derive(Eq, PartialEq, Clone, Copy, Debug)]")
+             self.send ("pub")
           if self.csharp or self.vala :
              self.send ("public")
           self.send ("enum")
@@ -474,11 +478,13 @@ class CodeOutput (Output) :
           self.send (":")
           self.send (type)
        elif self.rust :
-          if ref :
-             self.send ("&")
+          # parameters are not C pointers: "ref" names a &mut binding
           self.send ("mut")
           self.send (name)
           self.send (":")
+          if ref :
+             self.send ("&")
+             self.send ("mut")
           self.send (type)
        elif self.js :
           self.send (name)
@@ -553,6 +559,7 @@ class CodeOutput (Output) :
                 self.send ("function")
              self.send (name)
        elif self.rust :
+          self.send ("pub")
           if func_obj.is_constructor :
              self.send ("fn")
              self.send ("new")
@@ -705,6 +712,16 @@ class CodeOutput (Output) :
 
        "initialization"
        if self.pascal or self.csharp or self.java or self.vala or self.js :
+          if self.pascal and func_obj.is_constructor :
+             # Parser.Create must run Lexer.Create (lexer state, defines)
+             self.putLn ("inherited Create;")
+          if self.js and func_obj.is_constructor :
+             # a derived JavaScript class must call super () before it
+             # assigns its own fields (this.x = ...)
+             if func_obj.cls != "" and func_obj.cls in self.code.item_dict :
+                super_class = self.code.item_dict [func_obj.cls].super_class
+                if super_class != "" :
+                   self.putLn ("super ();")
           for init in func_obj.init_list :
               self.put_assign (self.access + init [0], init [1])
               self.new_line ()
@@ -769,9 +786,9 @@ class CodeOutput (Output) :
        self.unindent ()
        if not only_one or self.rust:
           if self.pascal :
+             # always "end;" - a semicolon before "else" is removed by pascal_fixup
              self.send ("end")
-             if semicolon :
-                self.send (";")
+             self.send (";")
           else :
              self.send ("}")
        self.new_line ()
@@ -808,9 +825,11 @@ class CodeOutput (Output) :
    def put_return (self, value) :
        if self.pascal :
           if value != "result" :
-             self.send ("result")
-             self.send (":=")
+             # return: leave the function (FPC exit (value))
+             self.send ("exit")
+             self.send ("(")
              self.send (value)
+             self.send (")")
              self.send (";")
        else :
           self.send ("return")
@@ -837,6 +856,12 @@ class CodeOutput (Output) :
           self.send ("(")
           self.put (var)
           self.send (")")
+          self.send (";")
+       elif self.rust :
+          # no postfix increment in Rust
+          self.put (var)
+          self.send ("+=")
+          self.send ("1")
           self.send (";")
        else :
           self.put (var)
@@ -979,16 +1004,28 @@ class CodeOutput (Output) :
    def vector_item (self, index) :
        if self.java :
           return ".get (" + index + ")"
+       elif self.rust :
+          # the generated indices are int (i32), Vec indexes with usize
+          return "[(" + index + ") as usize]"
        else :
           return "[" + index + "]"
 
    def vector_size (self) :
-       if self.csharp :
+       if self.rust :
+          # keep the generated int (i32) indices/comparisons
+          return ".len () as i32"
+       elif self.csharp :
           return ".Count"
-       elif self.vala :
+       elif self.vala or self.js :
           return ".length"
        else :
           return ".size ()"
+
+   def vector_length (self, expr) :
+       "number of items of a list (Pascal: length () of a dynamic array)"
+       if self.pascal :
+          return "length (" + expr + ")"
+       return expr + self.vector_size ()
 
    def put_vector_add (self, param) :
        if self.pascal :
@@ -1027,7 +1064,8 @@ class CodeOutput (Output) :
    def string_length (self, expr) :
        if self.csharp :
           return expr + ".Length"
-       elif self.vala :
+       elif self.vala or self.js :
+          # Vala/JavaScript: length is a property, not a method
           return expr + ".length"
        elif self.java :
           return expr + ".length ()"
@@ -1035,6 +1073,8 @@ class CodeOutput (Output) :
           return expr + ".len ()"
        elif self.c :
           return "strlen (" + expr + ")"
+       elif self.pascal :
+          return "length (" + expr + ")"
        else :
           return expr + ".length ()"
 
@@ -1051,6 +1091,11 @@ class CodeOutput (Output) :
           return "new " + type
 
    def is_class (self, expr, type) :
+       if self.rust :
+          # structures are flattened into one enum-tagged record: concrete
+          # alternatives are selected by their tag (condOrType), so an
+          # untagged type test cannot distinguish anything
+          return "true"
        return expr + self.arrow + "conv_" + type + self.call + self.unequal + self.null
        """
        if self.pascal :
@@ -1064,6 +1109,10 @@ class CodeOutput (Output) :
        """
 
    def type_cast (self, type, expr) :
+       if self.rust :
+          # no inheritance and no conv_ methods: the composed record already
+          # carries every field of every subtype
+          return expr
        return expr + self.arrow + "conv_" + type + self.call
        """
        if self.pascal :
@@ -1088,7 +1137,7 @@ class CodeOutput (Output) :
           self.log_and = " and "
           self.log_or = " or "
           self.log_not = "not " # one space
-          self.bit_and = " & "
+          self.bit_and = " and "
           self.shl = " shl "
           self.div = " div "
           self.mod = " mod "
@@ -1139,7 +1188,7 @@ class CodeOutput (Output) :
              self.push_back = "Add"
           elif self.java :
              self.push_back = "add"
-          elif self.rust :
+          elif self.rust or self.js :
              self.push_back = "push"
           elif self.c :
              self.push_back = "g_array_append_vals"
@@ -1170,3 +1219,16 @@ class CodeOutput (Output) :
 # --------------------------------------------------------------------------
 
 # kate: indent-width 1; show-tabs true; replace-tabs true; remove-trailing-spaces all
+
+# --------------------------------------------------------------------------
+
+def pascal_fixup (fileName) :
+    "generated Pascal: no semicolon before else (statements end with ';', blocks with 'end;')"
+    import re
+    f = open (fileName)
+    text = f.read ()
+    f.close ()
+    text = re.sub (r";(\s*\n\s*else\b)", r"\1", text)
+    f = open (fileName, "w")
+    f.write (text)
+    f.close ()

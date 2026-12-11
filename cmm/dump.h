@@ -3,7 +3,7 @@
    Text ve stylu C++:  Typ jmeno @soubor:radek:sloupec { vlastnost=hodnota; ... }
    odsazeni 1 mezera na uroven (nejvys 40, hlubsi uzly s predponou [hloubka]),
    odkazy na jine uzly jmenem a polohou (nikdy adresa), poradi podle zdrojaku.
-   Viz ../docs/2026-11-06-cmm-dump-design.md a README.txt. */
+   Prepinace: cmm.bin --dump-ast, --dump-decl, --dump-system, --dump-out. */
 
 #ifndef CMM_DUMP_H
 #define CMM_DUMP_H
@@ -63,6 +63,8 @@ bool dump_noise (string prop_name);
 void dump_node (DumpOutput * out, string role, CmmBasic * node, DumpOptions * opt);
 void dump_ast (DumpOutput * out, CmmItemSect * decl_list, DumpOptions * opt, string sys_dir);
 void dump_run (CmmCompiler * parser, CmmItemSect * decl_list, DumpOptions * opt, string sys_dir);
+void dump_lowered (CmmDeclSect * decl_list, string file_name, string sys_dir);   // --dump-lowered
+string tpl_instance_text (CmmDecl * inner, string tpl_name, string alias, Sequence <string> & params, Sequence <string> & args);
 
 /* ---------------------------------------------------------------------- */
 

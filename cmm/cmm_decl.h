@@ -22,6 +22,30 @@ class QTreeWidgetItem;
 
 /* ---------------------------------------------------------------------- */
 
+namespace llvm
+{
+    class Value;
+    class Instruction;
+    class FunctionType;
+    class StructType;
+}
+
+namespace clang
+{
+    class Decl;
+}
+
+/* ---------------------------------------------------------------------- */
+
+/*
+namespace asmjit
+{
+    class Operand;
+}
+*/
+
+/* ---------------------------------------------------------------------- */
+
 OPEN_NAMESPACE
 
 /* ---------------------------------------------------------------------- */
@@ -35,26 +59,8 @@ class QtInfo;
 
 /* ---------------------------------------------------------------------- */
 
-class TreeIfc
-{
-   public:
-      virtual void add (string name, CmmBasic * value) = 0;
-      virtual ~TreeIfc () { }
-};
-
-class PropertyIfc
-{
-   public:
-      virtual void add_int (string name, int value) = 0;
-      virtual void add_long_long (string name, long long value) = 0;
-      virtual void add_unsigned_short (string name, unsigned short value) = 0;
-      virtual void add_unsigned_char (string name, unsigned char value) = 0;
-      virtual void add_bool (string name, bool value) = 0;
-      virtual void add_string (string name, string value) = 0;
-      virtual void add_pointer (string name, CmmBasic * value) = 0;
-      virtual void add_unknown (string name) = 0;
-      virtual ~PropertyIfc () { }
-};
+/* TreeIfc a PropertyIfc generuje gram (cmm_data.hpp, browser_code = true); rucni verze
+   zde kolidovala (redefinition). DumpProps (dump.cc) implementuje vsechny jejich metody. */
 
 /* ---------------------------------------------------------------------- */
 

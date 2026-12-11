@@ -21,6 +21,7 @@ string recallFileName (int index);
 int    recallFileIndex (string file_name);
 
 void clearFileNames ();
+int fileNameCount ();   // nejvyssi index storeFileName (1 .. pocet)
 
 /* ---------------------------------------------------------------------- */
 
@@ -384,7 +385,11 @@ class RewindInput : public MixedInput
       void pick (); // recall from queue
       void remember (); // store data to queue
       void read (); // read new token
+
+   protected:
       void retrieve (); // read new token or recall from queue
+      void advance (); // TextInput read..., check...: retrieve during mark / replay, otherwise getToken
+      virtual void on_pick () { } // token from the queue became current (getToken was not called)
 
    public:
       InputItem * mark ();
