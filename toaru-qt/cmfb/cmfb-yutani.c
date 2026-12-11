@@ -27,6 +27,7 @@ unsigned int * cmfb_open (int width, int height)
    window = yutani_window_create (server, width, height);
    if (window == 0) return 0;
    yutani_window_advertise (server, window, "qview");
+   yutani_focus_window (server, window->wid);   /* keyboard without a click */
    return (unsigned int *) window->buffer;
 }
 
@@ -43,13 +44,19 @@ void cmfb_flush (int x, int y, int width, int height)
       yutani_flip_region (server, window, x, y, width, height);
 }
 
-/* ToaruOS keycodes to Qt::Key values (cmfb.h CMFB_KEY_*) */
-static int qt_key (kbd_key_t keycode, int ch)
+/* ToaruOS keycodes to Qt::Key values (cmfb.h CMFB_KEY_*); ToaruOS reports Enter
+   as the control code of KEY_CTRL_M (13) or KEY_CTRL_J (10), often without the
+   character, and Ctrl+I has the same code as Tab (9) - the modifiers decide. */
+static int qt_key (kbd_key_t keycode, int ch, int modifiers)
 {
+   if ((modifiers & CMFB_CTRL) && ch >= 1 && ch <= 26) return 'A' + ch - 1;
    switch (keycode)
    {
       case KEY_ESCAPE: return CMFB_KEY_ESCAPE;
       case KEY_BACKSPACE: return CMFB_KEY_BACKSPACE;
+      case KEY_CTRL_I: return (modifiers & CMFB_CTRL) ? 'I' : CMFB_KEY_TAB;
+      case KEY_CTRL_J: return (modifiers & CMFB_CTRL) ? 'J' : CMFB_KEY_RETURN;
+      case KEY_CTRL_M: return (modifiers & CMFB_CTRL) ? 'M' : CMFB_KEY_RETURN;
       case KEY_ARROW_LEFT: return CMFB_KEY_LEFT;
       case KEY_ARROW_UP: return CMFB_KEY_UP;
       case KEY_ARROW_RIGHT: return CMFB_KEY_RIGHT;
@@ -95,7 +102,7 @@ int cmfb_poll (CmFbEvent * event)
          if (ev->modifiers & (KEY_MOD_LEFT_CTRL | KEY_MOD_RIGHT_CTRL)) event->modifiers |= CMFB_CTRL;
          if (ev->modifiers & (KEY_MOD_LEFT_ALT | KEY_MOD_RIGHT_ALT)) event->modifiers |= CMFB_ALT;
          event->unicode = (ev->key >= 32 && ev->key < 127) ? ev->key : 0;
-         event->key = qt_key (ev->keycode, ev->key);
+         event->key = qt_key (ev->keycode, ev->key, event->modifiers);
          result = 1;
          break;
       }
