@@ -17,8 +17,10 @@ CXXVER=${TOARU_CXXVER:-10.3.0}
 HOSTINC=${TOARU_HOSTINC:-$(gcc -print-file-name=include)}
 CXXINC=$TC/x86_64-pc-toaru/include/c++/$CXXVER
 CXXTGT=$CXXINC/x86_64-pc-toaru
-FLAGS="-nostdinc -isystem $SF/include -isystem $HOSTINC -isystem $CXXINC -isystem $CXXTGT -fno-pie -fno-pic -fno-stack-protector -mno-red-zone -D__toaru__=1 -D__linux__=1"
-for a in "$@"; do case "$a" in -c|-E|-S) exec g++ $FLAGS -std=gnu++98 -fpermissive -w "$@" ;; esac; done
+FLAGS="-nostdinc -isystem $CXXINC -isystem $CXXTGT -isystem $SF/include -isystem $HOSTINC -fno-pie -fno-pic -fno-stack-protector -mno-red-zone -D__toaru__=1 -D__linux__=1"
+STD=-std=gnu++98
+for a in "$@"; do case "$a" in -std=*) STD= ;; esac; done
+for a in "$@"; do case "$a" in -c|-E|-S) exec g++ $FLAGS $STD -fpermissive -w "$@" ;; esac; done
 # link: target crt + args + target libs
 out=""
 prev=""

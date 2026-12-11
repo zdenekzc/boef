@@ -84,6 +84,7 @@ extern int pthread_attr_setdetachstate (pthread_attr_t *, int);
 extern int pthread_attr_getdetachstate (const pthread_attr_t *, int *);
 extern int pthread_detach (pthread_t);
 extern int pthread_attr_setscope (pthread_attr_t *, int);
+extern int pthread_attr_setstacksize (pthread_attr_t *, size_t);
 #define PTHREAD_INHERIT_SCHED 0
 #define PTHREAD_EXPLICIT_SCHED 1
 extern int pthread_attr_setinheritsched (pthread_attr_t *, int);

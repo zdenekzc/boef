@@ -13,6 +13,16 @@ Cíl: Qt 4.4.3 (Embedded/QWS) přeložené pro ToaruOS a běžící v něm; nejd
   Druhý hash (`e0946e9c` místo `8c097827`) se liší – na obrazovce je v tom okamžiku
   jiný stav blikajícího kurzoru/fokusu než v referenci; obsah oken je správný
   (`tests/hello4-toaru.png`).
+* **qview běží v ToaruOS** (`tests/qview-toaru.png`): menu File/Edit/View/Run/Demo/
+  Tabs/Jump, postranní panely Project/Classes/Navigator/Tree/Input/Variables/Files,
+  editor s taby. Postaveno s `USE_CMM` (integrace překladače: `cmm/comp.cc`,
+  `cmm/qt-comp.cc`, `c2cpp.cc`, `cmm_parser/product/lexer` z qt-headers), ale bez
+  `USE_QT5`, `USE_DBUS`, `USE_XLIB`, `USE_QT_IMPORT` (QUiLoader je v QtUiTools, které
+  Qt4 build nemá) a bez odstraněných backendů `c2c*`, `c2py*`, `basic*`.
+  qview úpravy pro Qt4/ToaruOS jsou v `patches/qview-qt4-toaru.patch`
+  (`QMenu::setToolTipsVisible` jen pro Qt5, QUiLoader pod `USE_CMM`, `USE_CMFB`:
+  `cmfb_qt_init()` + `QApplication::GuiServer`).
+  build: `TOARU_QTBUILD=... sh scripts/build-qview.sh`.
 * Qt je statické, QWS v jednom procesu (`QT_NO_QWS_MULTIPROCESS`), displej přes
   `cmfb` (backend `cmfb-mem.c` pro testy; pro skutečné okno v Yutani je potřeba
   doplnit `cmfb` nad `yutani_*` – viz `cmfb/cmfb.h`).

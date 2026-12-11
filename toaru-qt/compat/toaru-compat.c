@@ -210,6 +210,7 @@ int pthread_attr_setdetachstate (pthread_attr_t * a, int s) { (void) a; (void) s
 int pthread_attr_getdetachstate (const pthread_attr_t * a, int * s) { (void) a; if (s) *s = 0; return 0; }
 int pthread_detach (pthread_t t) { (void) t; return 0; }
 int pthread_attr_setscope (pthread_attr_t * a, int s) { (void) a; (void) s; return 0; }
+int pthread_attr_setstacksize (pthread_attr_t * a, size_t s) { (void) a; (void) s; return 0; }
 
 /* inotify stubs (ToaruOS: the file system watcher is not used) */
 int inotify_init (void) { errno = ENOSYS; return -1; }

@@ -1,0 +1,57 @@
+diff --git a/qview/qt-import.cc b/qview/qt-import.cc
+index c337eec..31c8c81 100644
+--- a/qview/qt-import.cc
++++ b/qview/qt-import.cc
+@@ -27,8 +27,8 @@
+ #include <QTreeWidgetItem>
+ #include <QPushButton>
+ 
+-#ifdef USE_QT_IMPORT
+-   #include <QUiLoader>
++#if defined (USE_CMM) && defined (USE_QT_IMPORT)
++   #include <QUiLoader>   /* QUiLoader lives in QtUiTools, which the Qt4/QWS build does not have */
+ #endif
+ 
+ OPEN_NAMESPACE
+diff --git a/qview/view-main.cc b/qview/view-main.cc
+index 4429a1d..605f2d1 100644
+--- a/qview/view-main.cc
++++ b/qview/view-main.cc
+@@ -6,6 +6,10 @@
+ #include <QApplication>
+ #include <QDir>
+ 
++#ifdef USE_CMFB
++   #include "cmfb-qws.h"   /* ToaruOS: QWS in one process over the cmfb backend */
++#endif
++
+ #include <sys/stat.h> // mkdir
+ 
+ #include "inf.h" // set_error_handlers
+@@ -44,7 +48,12 @@ int main (int argc, char * argv [])
+ 
+     /* application */
+ 
++#ifdef USE_CMFB
++    cmfb_qt_init ();
++    QApplication app (argc, argv, QApplication::GuiServer);
++#else
+     QApplication app (argc, argv);
++#endif
+ 
+     QDir dir;
+     // dir.cd ("src"); // !?
+diff --git a/qview/view.cc b/qview/view.cc
+index fca3189..78f9e95 100644
+--- a/qview/view.cc
++++ b/qview/view.cc
+@@ -603,7 +603,9 @@ Window::Window (WindowIfc * parent) :
+    /* Demo Menu */
+ 
+    demoMenu = menuBar()->addMenu ("&Demo");
++#if QT_VERSION >= 0x050000
+    demoMenu->setToolTipsVisible (true);
++#endif
+ 
+ 
+    /* Tabs Menu */
