@@ -19,15 +19,26 @@
 
 static yutani_t * server;
 static yutani_window_t * window;
+static int dragging = 0;              /* a compositor-side window drag is in progress */
+static int previous_buttons = 0;
+static int drag_bar_height = 34;      /* the height of Qt's title bar (CMFB_DRAGBAR, 0 = off) */
 
 unsigned int * cmfb_open (int width, int height)
 {
+   const char * drag_bar = getenv ("CMFB_DRAGBAR");
+   drag_bar_height = drag_bar ? atoi (drag_bar) : 34;
    server = yutani_init ();
    if (server == 0) return 0;
    window = yutani_window_create (server, width, height);
    if (window == 0) return 0;
    yutani_window_advertise (server, window, "qview");
    yutani_focus_window (server, window->wid);   /* keyboard without a click */
+   const char * warp = getenv ("CMFB_WARP");    /* CMFB_WARP=x,y - for tests */
+   if (warp != 0)
+   {
+      int x = 0, y = 0;
+      if (sscanf (warp, "%d,%d", & x, & y) == 2) yutani_window_warp_mouse (server, window, x, y);
+   }
    return (unsigned int *) window->buffer;
 }
 
@@ -117,6 +128,23 @@ int cmfb_poll (CmFbEvent * event)
          if (me->buttons & LEFT_CLICK) event->buttons |= CMFB_LEFT;
          if (me->buttons & RIGHT_CLICK) event->buttons |= CMFB_RIGHT;
          if (me->buttons & MIDDLE_CLICK) event->buttons |= CMFB_MIDDLE;
+         /* The title bar is drawn by Qt/QWS inside the Yutani window; a press on it
+            starts a compositor-side window drag (the same thing the ToaruOS decoration
+            library does).  The window buttons on the right stay Qt's. */
+         if (! dragging && ! (previous_buttons & CMFB_LEFT) && (event->buttons & CMFB_LEFT) &&
+             event->y >= 0 && event->y < drag_bar_height &&
+             event->x > 20 && event->x < (int) window->width - 80)
+         {
+            yutani_window_drag_start (server, window);
+            dragging = 1;
+         }
+         previous_buttons = event->buttons;
+         if (dragging)
+         {
+            if (! (event->buttons & CMFB_LEFT)) dragging = 0;
+            result = 0;
+            break;
+         }
          result = 1;
          break;
       }
