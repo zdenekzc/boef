@@ -42,10 +42,29 @@ index 4429a1d..605f2d1 100644
      QDir dir;
      // dir.cd ("src"); // !?
 diff --git a/qview/view.cc b/qview/view.cc
-index fca3189..78f9e95 100644
+index fca3189..48278c1 100644
 --- a/qview/view.cc
 +++ b/qview/view.cc
-@@ -603,7 +603,9 @@ Window::Window (WindowIfc * parent) :
+@@ -3,6 +3,18 @@
+ 
+ #include "view.h"
+ 
++#include <QDialog>
++#include <QVBoxLayout>
++#include <QHBoxLayout>
++#include <QListWidget>
++#include <QLineEdit>
++#include <QPushButton>
++#include <QMouseEvent>
++#include <QFileInfo>
++#include <QDir>
++
++#include <functional>
++
+ // #define USE_AREA
+ // #define USE_BUILDER
+ // #define USE_FILES
+@@ -603,7 +615,9 @@ Window::Window (WindowIfc * parent) :
     /* Demo Menu */
  
     demoMenu = menuBar()->addMenu ("&Demo");
@@ -55,3 +74,109 @@ index fca3189..78f9e95 100644
  
  
     /* Tabs Menu */
+@@ -1111,9 +1125,104 @@ void Window::showEditor (TreeItem * node)
+        openEditor (fileName, node->src_line, node->src_col);
+ }
+ 
++/* A simple file dialog over QDir - no QFileSystemModel, whose QFileInfoGatherer
++   thread crashes on ToaruOS (and is not needed for opening a file in qview). */
++class QvFileList : public QListWidget
++{
++public:
++   QvFileList (QWidget * parent) : QListWidget (parent) { }
++   std::function <void ()> onActivate;
++protected:
++   void mouseDoubleClickEvent (QMouseEvent * e)
++   {
++      QListWidget::mouseDoubleClickEvent (e);
++      if (onActivate) onActivate ();
++   }
++};
++
++class QvButton : public QPushButton
++{
++public:
++   QvButton (const QString & text, QWidget * parent) : QPushButton (text, parent) { }
++   std::function <void ()> onPress;
++protected:
++   void mouseReleaseEvent (QMouseEvent * e)
++   {
++      QPushButton::mouseReleaseEvent (e);
++      if (onPress) onPress ();
++   }
++};
++
++static QString qvGetOpenFileName (QWidget * parent, const QString & title, const QString & start)
++{
++   QDialog dialog (parent);
++   dialog.setWindowTitle (title);
++   dialog.resize (560, 380);
++   QVBoxLayout * vbox = new QVBoxLayout (& dialog);
++   QLineEdit * path = new QLineEdit (& dialog);
++   path->setReadOnly (true);
++   vbox->addWidget (path);
++   QvFileList * list = new QvFileList (& dialog);
++   vbox->addWidget (list, 1);
++   QHBoxLayout * hbox = new QHBoxLayout;
++   vbox->addLayout (hbox);
++   QvButton * up = new QvButton ("Up", & dialog);
++   QvButton * open = new QvButton ("Open", & dialog);
++   QvButton * cancel = new QvButton ("Cancel", & dialog);
++   hbox->addWidget (up);
++   hbox->addStretch (1);
++   hbox->addWidget (open);
++   hbox->addWidget (cancel);
++
++   QString dir = start.isEmpty () ? QDir::currentPath () : start;
++   QString chosen;
++
++   std::function <void ()> fill = [&] ()
++   {
++      QDir d (dir);
++      if (! d.exists ()) { dir = "/"; d = QDir (dir); }
++      path->setText (dir);
++      list->clear ();
++      QFileInfoList entries = d.entryInfoList (QDir::AllEntries | QDir::NoDotAndDotDot,
++                                               QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
++      for (int i = 0; i < entries.size (); i ++)
++      {
++         QFileInfo info = entries.at (i);
++         QListWidgetItem * item = new QListWidgetItem (info.fileName () + (info.isDir () ? "/" : ""), list);
++         item->setData (Qt::UserRole, info.absoluteFilePath ());
++      }
++   };
++
++   std::function <void ()> activate = [&] ()
++   {
++      QListWidgetItem * item = list->currentItem ();
++      if (item == nullptr) return;
++      QString name = item->data (Qt::UserRole).toString ();
++      if (QFileInfo (name).isDir ())
++      {
++         dir = name;
++         fill ();
++      }
++      else
++      {
++         chosen = name;
++         dialog.accept ();
++      }
++   };
++
++   up->onPress = [&] () { dir = QDir (dir).absoluteFilePath (".."); fill (); };
++   open->onPress = activate;
++   list->onActivate = activate;
++   QObject::connect (cancel, SIGNAL (clicked ()), & dialog, SLOT (reject ()));
++
++   fill ();
++   dialog.exec ();
++   return chosen;
++}
++
+ void Window::openFile ()
+ {
+-   QString fileName = QFileDialog::getOpenFileName (this, "Open file");
++   QString fileName = qvGetOpenFileName (this, "Open file", QDir::currentPath ());
+    if (fileName != "")
+       openEditor (fileName);
+ }

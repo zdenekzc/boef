@@ -138,5 +138,6 @@ Starší skripty pro testy paměťového backendu (`cmfb-mem.c`) zůstávají:
 * qview: doladit Qt4 chování nad reálným Yutani oknem (klávesy/myš, menu, dialogy).
 * hello4: druhý hash po kliknutí (`e0946e9c` vs `8c097827`) – stav blikajícího
   kurzoru/fokusu v okamžiku snímku.
-* qview: **File Open shodí qview** (dialog souborů; zjištěno při ručním zkoušení
-  v desktopu). Menu a okno jinak fungují.
+* qview File Open: vlastní dialog nad `QDir` (seznam, Up/Open/Cancel) místo
+  `QFileDialog`; ten v Qt 4.4 používá vláknový `QFileSystemModel`/`QFileInfoGatherer`,
+  na kterém qview padal. Dialog je součástí `patches/qview-qt4-toaru.patch`.
