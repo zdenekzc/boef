@@ -1,7 +1,9 @@
 #pragma once
 
 #include <_cheader.h>
+#include <stddef.h>
 #include <sys/types.h>
+#include <sys/ipc.h>
 
 _Begin_C_Header
 extern void * shm_obtain(const char * path, size_t * size);

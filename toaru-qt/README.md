@@ -13,19 +13,27 @@ Cíl: Qt 4.4.3 (Embedded/QWS) přeložené pro ToaruOS a běžící v něm; nejd
   Druhý hash (`e0946e9c` místo `8c097827`) se liší – na obrazovce je v tom okamžiku
   jiný stav blikajícího kurzoru/fokusu než v referenci; obsah oken je správný
   (`tests/hello4-toaru.png`).
-* **qview běží v ToaruOS** (`tests/qview-toaru.png`): menu File/Edit/View/Run/Demo/
-  Tabs/Jump, postranní panely Project/Classes/Navigator/Tree/Input/Variables/Files,
-  editor s taby. Postaveno s `USE_CMM` (integrace překladače: `cmm/comp.cc`,
+* **qview běží v grafickém desktopu ToaruOS** (Yutani, tapeta, panel;
+  `tests/qview-toaru.png`): menu File/Edit/View/Run/Demo/Tabs/Jump, postranní panely
+  Project/Classes/Navigator/Tree/Input/Variables/Files, editor s taby. Okno qview je
+  skutečné okno Yutani – `cmfb/cmfb-yutani.c` (frame buffer = backing buffer okna,
+  `yutani_flip_region`, `yutani_poll_async`; klient Yutani ze zdrojů ToaruOS
+  `src/lib/`). Postaveno s `USE_CMM` (integrace překladače: `cmm/comp.cc`,
   `cmm/qt-comp.cc`, `c2cpp.cc`, `cmm_parser/product/lexer` z qt-headers), ale bez
   `USE_QT5`, `USE_DBUS`, `USE_XLIB`, `USE_QT_IMPORT` (QUiLoader je v QtUiTools, které
   Qt4 build nemá) a bez odstraněných backendů `c2c*`, `c2py*`, `basic*`.
   qview úpravy pro Qt4/ToaruOS jsou v `patches/qview-qt4-toaru.patch`
   (`QMenu::setToolTipsVisible` jen pro Qt5, QUiLoader pod `USE_CMM`, `USE_CMFB`:
   `cmfb_qt_init()` + `QApplication::GuiServer`).
-  build: `TOARU_QTBUILD=... sh scripts/build-qview.sh`.
+  build: `TOARU_QTBUILD=... TOARU_SRC=... sh scripts/build-qview.sh`
+  (výsledek `qview-toaru.bin`, `BACKEND=yutani|mem`).
 * Qt je statické, QWS v jednom procesu (`QT_NO_QWS_MULTIPROCESS`), displej přes
-  `cmfb` (backend `cmfb-mem.c` pro testy; pro skutečné okno v Yutani je potřeba
-  doplnit `cmfb` nad `yutani_*` – viz `cmfb/cmfb.h`).
+  `cmfb` (`cmfb-yutani.c` = okno desktopu, `cmfb-mem.c` = paměť a skript pro testy).
+* Z Qt se staví jen `libQtCore.a` a `libQtGui.a` (bez WebKitu, Phononu, SVG,
+  OpenGL, D-Bus, FreeType, accessibility, Qt3 support; QPF bitmapové fonty).
+  Linuxové QWS ovladače vyřazuje configure (`-no-gfx-linuxfb`, `-no-gfx-multiscreen`,
+  `-no-kbd-tty`, `-no-mouse-pc`, `-no-mouse-linuxtp`), takže se Makefily nemusí
+  filtrovat.
 * Z Qt se staví jen `libQtCore.a` a `libQtGui.a` (bez WebKitu, Phononu, SVG,
   OpenGL, D-Bus, FreeType, accessibility, Qt3 support; QPF bitmapové fonty).
 
@@ -97,32 +105,38 @@ make -j4 sub-moc sub-rcc sub-uic
 make -j4 sub-corelib sub-gui
 ```
 
-Navíc je potřeba z vygenerovaných Makefile odstranit linuxové QWS ovladače, které
-ToaruOS nemá (`qscreenlinuxfb`, `qkbdlinuxinput`, `qmousepc`, dnotify, …); v pokusu
-se to dělalo filtrováním řádků v `src/gui/Makefile` a `src/corelib/Makefile`.
-Chybějící symboly (`QLinuxFbScreen`, `QWSTtyKeyboardHandler`, …) doplňují
-`compat/qtdriver-stub.cpp` a `compat/qtdnotify-stub.cpp` prázdnými konstruktory –
-ovladače se nikdy nevytvoří, protože `QWS_DISPLAY=cmfb`, `QWS_KEYBOARD=none`,
-`QWS_MOUSE_PROTO=none` (nastavuje `cmfb_qt_init`).
+Linuxové QWS ovladače, které ToaruOS nemá, vyřadí už configure:
+`-no-gfx-linuxfb -no-gfx-multiscreen -no-kbd-tty -no-mouse-pc -no-mouse-linuxtp`
+(ověřeno: `qscreenlinuxfb_qws.cpp`, `qmousepc_qws.cpp`, `qmouselinuxtp_qws.cpp`
+v Makefile nejsou). Dnotify (`qfilesystemwatcher_dnotify.cpp`) se naopak zkompiluje
+díky doplněným konstantám v `sysroot/include` (`F_NOTIFY`, `DN_*`, `SIGIO`, `si_fd`,
+`dirfd`); za běhu `fcntl` vrátí -1, takže QFileSystemWatcher jen nemá dnotify engine.
+`cmfb_qt_init` nastavuje `QWS_DISPLAY=cmfb`, `QWS_KEYBOARD=none`,
+`QWS_MOUSE_PROTO=none`, takže se žádný linuxový ovladač nevytváří.
 
-## Sestavení a běh hello4
+## Jeden příkaz: tests/run-toaru.sh
 
 ```sh
-TOARU_SYSROOT=/path/sysroot-flat sh scripts/make-sysroot.sh   # jednou, z ISO
-TOARU_QTBUILD=/path/qtbuild2 sh scripts/build-hello4.sh
-TOARU_VM=... TOARU_MKISO=... sh scripts/run-toaru.sh
-# snímek: SCRIPT=b64 sh scripts/run-toaru.sh
+./tests/run-toaru.sh          # vše: sysroot, Qt, qview, ramdisk+kernel(+ISO), QEMU
+VISIBLE=0 ./tests/run-toaru.sh  # jen artefakty, QEMU se nespustí
 ```
 
-`run-toaru.sh` zabalí binárku, QPF fonty a skript do ramdisku, nabootuje ToaruOS
-headless, přes sériovou linku nastaví `QT_QWS_FONTDIR`/`CMFB_SCRIPT` a program spustí.
-Konzole ToaruOS ztrácí poslední bajt zápisu, proto se příkazy posílají s dvojitým
-newlinem (viz komentář ve skriptu).
+Skript ohlásí chybějící balíčky s hintem na instalaci, stáhne ISO 2.3.2 (md5),
+z ISO vytáhne `libc.a`, `crt*.o` a zdroje Yutani klienta, postaví sysroot
+(`build-compat.sh`), Qt (`build-qt.sh`), qview (`build-qview.sh`, BACKEND=yutani),
+zabalí `qview-toaru.bin` + fonty + `qview-desktop.sh` do `/extras` ramdisku
+(`_build/ramdisk.tgz`), připraví `_build/kernel.mb` a případně `_build/toaru-qt.iso`,
+a spustí viditelný QEMU s desktopem a oknem qview. Zastavení:
+`kill $(cat _build/qemu.pid)`.
+
+Starší skripty pro testy paměťového backendu (`cmfb-mem.c`) zůstávají:
+`scripts/build-hello4.sh`, `scripts/build-qview.sh` s `BACKEND=mem` a
+`scripts/run-headless.sh` (headless, skriptované události, snímek přes `b64`).
 
 ## Co dál
 
-* qview: vypnout `USE_CMM` (chybějící backendy), `USE_DBUS`, `USE_XLIB`; zbytek
-  postavit stejným hybridem proti těmto `libQtCore.a`/`libQtGui.a`.
-* skutečné okno: doplnit `cmfb` backend nad Yutani (`yutani_init`,
-  `yutani_window_create`, `yutani_flip_region`, `yutani_poll`) – rozhraní
-  `cmfb.h` na to sedí.
+* qview: doladit Qt4 chování nad reálným Yutani oknem (klávesy/myš, menu, dialogy).
+* hello4: druhý hash po kliknutí (`e0946e9c` vs `8c097827`) – stav blikajícího
+  kurzoru/fokusu v okamžiku snímku.
+* qview: **File Open shodí qview** (dialog souborů; zjištěno při ručním zkoušení
+  v desktopu). Menu a okno jinak fungují.

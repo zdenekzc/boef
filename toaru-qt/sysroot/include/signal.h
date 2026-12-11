@@ -8,6 +8,8 @@ _Begin_C_Header
 
 typedef _sig_func_ptr sighandler_t;
 
+/* ToaruOS compat: dnotify source of Qt uses SIGIO; never delivered */
+#define SIGIO 29
 #define SIG_DFL ((_sig_func_ptr)0)/* Default action */
 #define SIG_IGN ((_sig_func_ptr)1)/* Ignore action */
 #define SIG_ERR ((_sig_func_ptr)-1)/* Error return */

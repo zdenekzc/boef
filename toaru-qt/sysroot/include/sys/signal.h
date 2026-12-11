@@ -89,6 +89,7 @@ typedef struct {
 	uid_t        si_uid;
 	int          si_errno;
 	int          si_status;
+	int          si_fd; /* ToaruOS compat: dnotify reads it */
 } siginfo_t;
 
 typedef unsigned long sigset_t;

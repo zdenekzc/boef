@@ -1,34 +1,59 @@
-#!/bin/sh
+#!/bin/bash
 # build-qview.sh - qview (Qt4 branch) for ToaruOS with the hybrid toolchain.
 #
-#   TOARU_QTBUILD=/tmp/toaru-exp/qtbuild2   static Qt 4.4.3 (bin/moc, include/, lib/)
-#   QVIEW=/abc/qt-headers/qview             the sources (patches/qview-qt4-toaru.patch applied)
-#   OUT=...                                 default toaru-qt/tests/build
+#   TOARU_QTBUILD=_build/qt-toaru     static Qt 4.4.3 (bin/moc, include/, lib/)
+#   TOARU_SRC=_build/toaru-src        ToaruOS sources (src/lib/{yutani,pex,hashmap,list}.c)
+#   QVIEW=/abc/qt-headers/qview       qview sources (patches/qview-qt4-toaru.patch applied)
+#   OUT=...                           default toaru-qt/tests/build
+#   BACKEND=yutani|mem                default yutani (a window of the ToaruOS desktop)
 #
-# The Qt5-only parts are switched off (no USE_QT5, DBUS, XLIB, QT_IMPORT - QUiLoader is
-# in QtUiTools, which this Qt4 build does not have); the compiler integration
-# (USE_CMM) stays, with the C++ backend and qt-comp from ../cmm; the C/Python
-# backends (c2c*, c2py*, basic*) are not part of the reduced Qt4 tree.
+# The Qt5-only parts are off (no USE_QT5, DBUS, XLIB, QT_IMPORT - QUiLoader is in
+# QtUiTools, which this Qt4 build has no); the compiler integration (USE_CMM) uses the
+# sources that exist in the reduced Qt4 tree (comp, qt-comp, c2cpp, parser/product/
+# lexer); the removed backends c2c*/c2py*/basic* are not referenced.
+#
+# Result: $OUT/qview-toaru.bin
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 QTB=${TOARU_QTBUILD:?set TOARU_QTBUILD to the built Qt 4.4.3 for ToaruOS}
 QVIEW=${QVIEW:-/abc/qt-headers/qview}
-CMM=$(cd "$QVIEW/../cmm" && pwd)
-UTILS=$(cd "$QVIEW/../utils" && pwd)
-GRAM=$(cd "$QVIEW/../gram" && pwd)
-CMFB=$HERE/cmfb
+SRC=${TOARU_SRC:?set TOARU_SRC to the extracted ToaruOS sources (src/lib)}
+CMM=$QVIEW/../cmm
+UTILS=$QVIEW/../utils
+ASM=$QVIEW/../asm
 OUT=${OUT:-$HERE/tests/build}
-SRC=$(cd "$QVIEW/.." && pwd)
+BACKEND=${BACKEND:-yutani}
 GCC="$HERE/hybrid/toaru-gcc"
 GXX="$HERE/hybrid/toaru-gxx"
 mkdir -p "$OUT"
-INC="-I $QTB/include -I $QTB/include/QtCore -I $QTB/include/QtGui -I $QVIEW -I $UTILS -I $GRAM -I $CMM -I $CMFB -I $OUT"
+INC="-I $QTB/include -I $QTB/include/QtCore -I $QTB/include/QtGui -I $QVIEW -I $UTILS -I $QVIEW/../gram -I $CMM -I $HERE/cmfb -I $OUT"
 DEF="-DUSE_CMM -DUSE_AREA -DUSE_FILES -DUSE_GREP -DUSE_CMFB -DQT_NO_QWS_MULTIPROCESS -DQT_STL"
 
-# cmfb backend (the QWS screen, keyboard and mouse over cmfb.h)
-"$QTB/bin/moc" $INC "$CMFB/cmfb-qws.cpp" -o "$OUT/cmfb-qws.moc"
-"$GXX" -std=gnu++11 $DEF $INC -c "$CMFB/cmfb-qws.cpp" -o "$OUT/cmfb-qws.o"
-"$GCC" $DEF $INC -c "$CMFB/cmfb-mem.c" -o "$OUT/cmfb-mem.o"
+# qview needs the Qt4/ToaruOS edits (setToolTipsVisible, QUiLoader, USE_CMFB)
+if ! grep -q USE_CMFB "$QVIEW/view-main.cc"; then
+   patch -p1 -N -s -d "$QVIEW/.." < "$HERE/patches/qview-qt4-toaru.patch" \
+      || { echo "cannot apply patches/qview-qt4-toaru.patch to $QVIEW"; exit 1; }
+fi
+
+# the display backend
+case "$BACKEND" in
+   yutani)
+      "$GCC" $DEF $INC -c "$HERE/cmfb/cmfb-yutani.c" -o "$OUT/cmfb-yutani.o"
+      for f in yutani pex hashmap list; do
+         "$GCC" -O2 -w -c "$SRC/$f.c" -o "$OUT/yutani-$f.o"
+      done
+      BACKEND_OBJS="$OUT/cmfb-yutani.o $OUT/yutani-yutani.o $OUT/yutani-pex.o $OUT/yutani-hashmap.o $OUT/yutani-list.o"
+      ;;
+   mem)
+      "$GCC" $DEF $INC -c "$HERE/cmfb/cmfb-mem.c" -o "$OUT/cmfb-mem.o"
+      BACKEND_OBJS="$OUT/cmfb-mem.o"
+      ;;
+   *) echo "BACKEND should be yutani or mem"; exit 1 ;;
+esac
+
+# cmfb-qws.cpp (the QWS screen driver over the backend)
+"$QTB/bin/moc" $INC "$HERE/cmfb/cmfb-qws.cpp" -o "$OUT/cmfb-qws.moc"
+"$GXX" -std=gnu++11 $DEF $INC -c "$HERE/cmfb/cmfb-qws.cpp" -o "$OUT/cmfb-qws.o"
 
 # qview sources and their moc files
 QV="view-main view edit tree prop info opt colorbutton toolbutton code-utils code-tree code-comp code-import qt-import area files grep"
@@ -55,17 +80,13 @@ done
 
 # pasm (the compiler core prints PASM; the asm/ library is C)
 for f in pasmlib code def expr inst key oth asmlist; do
-   "$GCC" $DEF -I"$QVIEW/../asm" -c "$QVIEW/../asm/$f.c" -o "$OUT/asm_$f.o"
+   "$GCC" $DEF -I"$ASM" -c "$ASM/$f.c" -o "$OUT/asm_$f.o"
 done
 
-"$GXX" -std=gnu++11 $DEF $INC -c "$HERE/compat/qtdnotify-stub.cpp" -o "$OUT/qtdnotify-stub.o"
-"$GXX" -std=gnu++11 $DEF $INC -c "$HERE/compat/qtdriver-stub.cpp" -o "$OUT/qtdriver-stub.o"
-
-"$GXX" "$OUT"/view-main.o "$OUT"/view.o "$OUT"/edit.o "$OUT"/tree.o "$OUT"/prop.o \
-       "$OUT"/info.o "$OUT"/opt.o "$OUT"/colorbutton.o "$OUT"/toolbutton.o \
+"$GXX" -std=gnu++11 "$OUT"/view-main.o "$OUT"/view.o "$OUT"/edit.o "$OUT"/tree.o \
+       "$OUT"/prop.o "$OUT"/info.o "$OUT"/opt.o "$OUT"/colorbutton.o "$OUT"/toolbutton.o \
        "$OUT"/code-utils.o "$OUT"/code-tree.o "$OUT"/code-comp.o "$OUT"/code-import.o \
-       "$OUT"/qt-import.o "$OUT"/area.o "$OUT"/files.o "$OUT"/grep.o \
-       "$OUT"/moc_*.o "$OUT"/u_*.o "$OUT"/cmm_*.o "$OUT"/asm_*.o "$OUT"/cminirt-host.o \
-       "$OUT"/cmfb-qws.o "$OUT"/cmfb-mem.o "$OUT"/qtdnotify-stub.o "$OUT"/qtdriver-stub.o \
-       -L"$QTB/lib" -lQtGui -lQtCore -lm -o "$OUT/qview-toaru"
-echo "built: $OUT/qview-toaru"
+       "$OUT"/qt-import.o "$OUT"/area.o "$OUT"/files.o "$OUT"/grep.o "$OUT"/moc_*.o \
+       "$OUT"/u_*.o "$OUT"/cmm_*.o "$OUT"/asm_*.o "$OUT"/cminirt-host.o "$OUT"/cmfb-qws.o \
+       $BACKEND_OBJS -L"$QTB/lib" -lQtGui -lQtCore -lm -o "$OUT/qview-toaru.bin"
+echo "built: $OUT/qview-toaru.bin ($BACKEND backend)"

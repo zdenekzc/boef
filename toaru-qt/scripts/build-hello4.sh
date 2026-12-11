@@ -18,10 +18,7 @@ INC="-I $QTB/include -I $QTB/include/QtCore -I $QTB/include/QtGui -I $HERE/cmfb 
 "$GXX" -O1 -DQT_NO_QWS_MULTIPROCESS $INC -c "$HERE/cmfb/cmfb-qws.cpp" -o "$OUT/cmfb-qws.o"
 "$GCC" -O1 $INC -c "$HERE/cmfb/cmfb-mem.c" -o "$OUT/cmfb-mem.o"
 "$GXX" -O1 -DQT_NO_QWS_MULTIPROCESS $INC -c "$HERE/tests/hello4.cpp" -o "$OUT/hello4.o"
-"$GXX" -O1 $INC -c "$HERE/compat/qtdnotify-stub.cpp" -o "$OUT/qtdnotify-stub.o"
-"$GXX" -O1 $INC -c "$HERE/compat/qtdriver-stub.cpp" -o "$OUT/qtdriver-stub.o"
 
 "$GXX" "$OUT/hello4.o" "$OUT/cmfb-qws.o" "$OUT/cmfb-mem.o" \
-       "$OUT/qtdnotify-stub.o" "$OUT/qtdriver-stub.o" \
        -L"$QTB/lib" -lQtGui -lQtCore -lm -o "$OUT/hello4-toaru"
 echo "built: $OUT/hello4-toaru"

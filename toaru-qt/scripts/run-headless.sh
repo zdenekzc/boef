@@ -1,5 +1,5 @@
 #!/bin/sh
-# run-toaru.sh - pack tests/build/hello4-toaru + the cmfb script + QPF fonts into the
+# run-headless.sh - pack tests/build/hello4-toaru + the cmfb script + QPF fonts into the
 # ramdisk, boot ToaruOS headless in QEMU, run the program and save its stdout.
 #
 #   TOARU_VM=/abc/tiny/scripts/toaru-vm.sh TOARU_MKISO=/abc/tiny/mc-toaru/mkiso.sh \

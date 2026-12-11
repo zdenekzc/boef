@@ -1,0 +1,19 @@
+--- a/src/3rdparty/zlib/zlib.h
++++ b/src/3rdparty/zlib/zlib.h
+@@ -41,15 +41,8 @@
+ #define ZLIB_VERSION "1.2.3"
+ #define ZLIB_VERNUM 0x1230
+ 
+-#if defined(QT_VISIBILITY_AVAILABLE)
+-# define Q_ZEXPORT __attribute__((visibility("default")))
+-#else
+-# ifdef QT_MAKEDLL
+-# define Q_ZEXPORT __declspec(dllexport)
+-# else
++/* Qt/ToaruOS port: visibility attributes off (static build) */
+ # define Q_ZEXPORT ZEXPORT
+-# endif
+-#endif
+ 
+ /*
+      The 'zlib' compression library provides in-memory compression and

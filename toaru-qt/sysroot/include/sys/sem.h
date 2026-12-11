@@ -1,3 +1,4 @@
+#include <stddef.h>
 #ifndef _SYS_SEM_H
 #define _SYS_SEM_H
 #include <sys/ipc.h>

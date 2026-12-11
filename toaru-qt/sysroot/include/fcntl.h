@@ -27,6 +27,17 @@ _Begin_C_Header
 #define F_GETFL 3
 #define F_SETFL 4
 
+/* ToaruOS compat: dnotify constants (Qt sources compile; fcntl returns -1) */
+#define F_SETSIG 100
+#define F_NOTIFY 101
+#define DN_ACCESS    0x00000001
+#define DN_MODIFY    0x00000002
+#define DN_CREATE    0x00000004
+#define DN_DELETE    0x00000008
+#define DN_RENAME    0x00000010
+#define DN_ATTRIB    0x00000020
+#define DN_MULTISHOT 0x80000000
+
 #define F_DUPFD 10
 #define F_DUPFD_CLOEXEC 11
 #define F_DUPFD_CLOFORK 12

@@ -18,6 +18,7 @@ DIR * fdopendir (int fd);
 int closedir (DIR * dir);
 struct dirent * readdir (DIR * dirp);
 long telldir (DIR * dirp);
+int dirfd (DIR * dirp); /* ToaruOS compat: -1 (no descriptor behind DIR) */
 void rewinddir (DIR * dirp);
 void seekdir (DIR * dirp, long loc);
 
