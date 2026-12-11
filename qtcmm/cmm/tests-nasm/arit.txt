@@ -1,0 +1,10 @@
+div 3 2 -4 -3
+shift 136 -6 32 5
+cmp 0 1 1 0 1 0
+bit 0 29 29 -18
+log 1 0 1 0
+cond 12 2
+assign 15
+incdec 5 7 7 5 5
+global 15
+expr -236

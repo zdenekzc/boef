@@ -1,0 +1,16 @@
+none 0
+if 1 12 shape
+if 2 75 shape
+else if 30
+while 4
+while 2
+while 1
+switch 2
+long long 2147483648 18446744073709551615 4294967296
+init 0 shape 1 | 7 4 3 shape
+namespace 2 60 11
+seq 5 2246 136 32 v 99 1000
+dict 55 99 0 0 2
+char array xabcabc 1
+misc 12 10 5 4 75
+typedef 8 10

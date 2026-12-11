@@ -1,0 +1,158 @@
+#!/bin/sh
+# test-libstdcxx.sh (make test-libstdcxx) - cmm.bin reads the real C++ standard library of the
+# host compiler (libstdc++ and the C headers of glibc) as library headers (-isystem, comp.cc
+# lib_parse), instead of ignoring the standard headers:
+#   - the include directories are the search list of g++ (g++ -E -v),
+#   - the predefined macros come from g++ (g++ -std=c++11 -dM -E => -imacros),
+#   1. standard headers one by one: read to the end, at most MAX_PERCENT % of the declarations
+#      skipped, the listed classes and members are in the declaration dump
+#   2. <QtWidgets> on top of the real libstdc++ (needs the Qt 5 development files)
+#   3. the application ../qview with --uses (names of std are found now)
+# Results in ../_build/test/libstdcxx; CMM_LIB_VERBOSE=1 prints every skipped declaration there.
+# Without g++ the test is skipped.
+
+cd "$(dirname "$0")" || exit 2
+CMM=${CMM:-./cmm.bin}
+case $CMM in /*) ;; *) CMM=$(pwd)/$CMM ;; esac
+MAX_PERCENT=${MAX_PERCENT:-8}       # skipped declarations of one standard header
+MAX_QT_SKIPPED=${MAX_QT_SKIPPED:-300}
+mkdir -p ../_build/test/libstdcxx
+OUT=$(cd ../_build/test/libstdcxx && pwd)
+
+if ! command -v g++ > /dev/null
+then
+   echo "  !!! g++ not found - test skipped (the standard library of g++ is read)"
+   exit 0
+fi
+
+# search list and predefined macros of the host compiler
+STD=""
+for d in $(echo | g++ -std=c++11 -E -x c++ -v - 2>&1 |
+           sed -n '/#include <...> search starts here:/,/End of search list./p' | grep '^ ')
+do [ -d "$d" ] && STD="$STD -isystem $(cd $d && pwd)"
+done
+[ -n "$STD" ] || { echo "  !!! no include directories from g++ -E -v"; exit 2; }
+# __cplusplus is set by cmm; __has_include is a feature test of the preprocessor
+g++ -std=c++11 -dM -E -x c++ /dev/null | grep -v ' __cplusplus \| __STDC__ \|__has_include' > $OUT/predef.h
+
+ok=0; fail=0
+result ()   # name, text (OK or FAIL ...)
+{
+   case $2 in OK*) ok=$((ok+1)) ;; *) fail=$((fail+1)) ;; esac
+   printf "  %-14s %s\n" "$1" "$2"
+}
+numbers ()  # log => nread nskipped
+{
+   grep '^library headers:' $1 | sed 's/[^0-9 ]//g' | awk '{ print $1, $2 }'
+}
+member ()   # dump, class, member
+{
+   awk -v cls="$2" -v member="$3" '
+      {
+         ind = match ($0, /[^ ]/) - 1
+         if ($1 == "CmmClass" && $2 == cls && index ($0, "{ }") == 0) { open = 1; level = ind }
+         else if (open && ind == level && $1 == "}") open = 0
+         else if (open && ind == level + 1 && $2 == member) found = 1
+      }
+      END { exit found ? 0 : 1 }' $1
+}
+
+# 1. standard headers
+while read header checks
+do
+   [ -n "$header" ] || continue
+   echo "#include <$header>" > $OUT/$header.cc
+   if $CMM -imacros $OUT/predef.h $STD --dump-decl --dump-out $OUT/$header.txt $OUT/$header.cc > $OUT/$header.log 2>&1
+   then
+      set -- $(numbers $OUT/$header.log)
+      nread=$1; nskipped=$2
+      r="OK    $nread read, $nskipped skipped"
+      [ $((nskipped * 100)) -le $((nread * MAX_PERCENT)) ] || r="FAIL  $nread read, $nskipped skipped (limit $MAX_PERCENT %)"
+      for c in $checks
+      do
+         member $OUT/$header.txt ${c%%.*} ${c#*.} || r="FAIL  missing ${c%%.*}::${c#*.} ($OUT/$header.txt)"
+      done
+   else
+      r="FAIL  cmm: $(grep -m1 ' error: \|Signal' $OUT/$header.log | cut -c1-110)"
+   fi
+   result "<$header>" "$r"
+done <<LIST
+cstddef
+cstdlib
+cstring
+cstdio
+type_traits integral_constant.value
+utility pair.first
+initializer_list initializer_list.size
+limits
+new
+iterator reverse_iterator.base
+memory __shared_ptr.use_count unique_ptr.get
+functional reference_wrapper.get
+algorithm
+string basic_string.size basic_string.c_str
+vector vector.push_back vector.size
+list list.push_back
+map map.find
+set
+atomic
+chrono
+iostream basic_ostream.flush
+sstream
+fstream
+LIST
+
+# 2. Qt Widgets on top of the real libstdc++
+if pkg-config --exists Qt5Widgets 2> /dev/null
+then
+   QT=""
+   for d in $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I//g')
+   do QT="$QT -isystem $d"
+   done
+   echo '#include <QtWidgets>' > $OUT/widgets.cc
+   if $CMM -imacros $OUT/predef.h $QT $STD --dump-decl --dump-out $OUT/widgets.txt $OUT/widgets.cc > $OUT/widgets.log 2>&1
+   then
+      set -- $(numbers $OUT/widgets.log)
+      r="OK    $1 read, $2 skipped"
+      [ $2 -le $MAX_QT_SKIPPED ] || r="FAIL  $1 read, $2 skipped (limit $MAX_QT_SKIPPED)"
+      for c in QWidget.show QPushButton.setFlat QString.length QApplication.exec vector.push_back
+      do member $OUT/widgets.txt ${c%%.*} ${c#*.} || r="FAIL  missing ${c%%.*}::${c#*.}"
+      done
+   else
+      r="FAIL  cmm: $(grep -m1 ' error: \|Signal' $OUT/widgets.log | cut -c1-110)"
+   fi
+   result "<QtWidgets>" "$r"
+else
+   echo "  !!! Qt 5 development files not found (pkg-config Qt5Widgets) - <QtWidgets> skipped"
+fi
+
+# 3. the application qview (as test-qview.sh, but with the real standard library)
+MODULES="Qt5Core Qt5Gui Qt5Widgets Qt5DBus Qt5UiTools x11"
+if [ -d ../qview ] && pkg-config --exists $MODULES 2> /dev/null
+then
+   FLAGS="-I . -I ../utils -I ../gram -I ../cmm"
+   for d in $(pkg-config --cflags-only-I $MODULES | sed 's/-I//g')
+   do FLAGS="-isystem $d $FLAGS"
+   done
+   for d in USE_QT5 USE_CMM USE_DBUS USE_XLIB USE_AREA USE_FILES USE_GREP USE_QT_IMPORT
+   do FLAGS="$FLAGS -D $d"
+   done
+   bad=""; total=0; unknown=0
+   for f in view-main view edit tree prop info opt colorbutton toolbutton code-utils code-tree code-comp code-import qt-import area files grep ui-dbus
+   do
+      if (cd ../qview && $CMM -imacros $OUT/predef.h $FLAGS $STD --uses $OUT/qview-$f.uses.txt $f.cc > $OUT/qview-$f.log 2>&1) &&
+         grep -q '^sources:' $OUT/qview-$f.log
+      then
+         set -- $(grep '^sources:' $OUT/qview-$f.log | sed 's/[^0-9 ]//g')
+         total=$((total + $2)); unknown=$((unknown + $4))
+      else bad="$bad $f"
+      fi
+   done
+   if [ -n "$bad" ]
+   then result qview "FAIL  not read:$bad"
+   else result qview "OK    18 sources, $total declarations and statements skipped, $unknown names without a declaration"
+   fi
+fi
+
+echo "  $ok OK, $fail FAIL"
+[ $fail = 0 ]

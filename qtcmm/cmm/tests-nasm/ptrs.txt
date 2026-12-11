@@ -1,0 +1,9 @@
+swap 12 6 6
+sum 285 28
+matrix 12 23 46
+local 5 2 1
+names jedna dva 5
+text HELLO E 6
+do 11 37
+nula malo malo hodne nula malo malo 
+char C 67 A

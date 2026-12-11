@@ -1,0 +1,20 @@
+/* gram_all.cc - vsechny zdrojove soubory jako jeden celek pro cparser
+   (cparser preklada jeden soubor; g++ tento soubor nepouziva - Makefile) */
+
+#include "conv.cc"
+#include "str.cc"
+#include "inf.cc"
+#include "textio.cc"
+#include "envio.cc"
+#include "description.cc"
+#include "gram_code.cc"
+#include "gram_data.cc"
+#include "gram_lexer.cc"
+#include "gram_parser.cc"
+#include "gram_scan.cc"
+#include "gram_decl.cc"
+#include "grammar.cc"
+#include "parsing.cc"
+#include "product.cc"
+#include "properties.cc"
+#include "gram_main.cc"

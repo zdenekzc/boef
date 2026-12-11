@@ -1,0 +1,1611 @@
+/* instr-asm-class.cc - AsmModule: classes, cm_Type descriptors, globals, program (split from instr-asm.cc, docs/refactoring.md R7) */
+
+#include "instr-asm.h"
+#include "conv.h"
+#include "cmm_data.hpp"
+#include "comp.h" // convExpr
+#include "cmm-classes.h" // tridy (spolecne s c2c.cc a llvm-ir.cc)
+#include <iostream>
+#include <cassert>
+#include <cstring> // memcpy
+#include <functional>
+#include <dlfcn.h> // dlsym
+#include <cstdlib> // getenv, strtol, strtoll (pred pouzitim - c-mini)
+#include "inf.h" // error
+#include "textio.h" // recallFileName
+using namespace std;
+
+OPEN_NAMESPACE
+
+#include "instr-asm-impl.h"
+
+/* ======================================================================
+
+   Tridy: rozlozeni objektu, polozky, this, metody, konstruktory,
+   destruktory, new / delete, tabulky virtualnich metod (jako llvm-ir.cc)
+
+   ====================================================================== */
+
+bool AsmModule::is_object_type (CmmType * type)
+{
+   if (type == nullptr || type->toPointerDeclarator () != nullptr) return false;
+   return class_of_type (type) != nullptr;
+}
+
+bool AsmModule::is_aggregate (CmmType * type)
+{
+   return is_array_type (type) || is_object_type (type);
+}
+
+/* hodnota je adresa a kopie se dela po polozkach: objekt */
+bool AsmModule::is_value_type (CmmType * type)
+{
+   return is_object_type (type);
+}
+
+long AsmModule::value_size (CmmType * type)
+{
+   return class_size (class_of_type (type));
+}
+
+/* kopie potrebuje volani (objekt s popisem cm_Type, i v polozce) - adresy v callee-saved registrech */
+bool AsmModule::needs_rt_copy (CmmType * type)
+{
+   CmmExpr * lim = nullptr;
+   CmmClass * cls = class_of_type (type);
+   if (cls == nullptr && is_array_type (type)) return needs_rt_copy (elem_type (type));
+   if (cls == nullptr) return false;
+   if (desc_class (cls) != 0) return true;   // cm_copy
+   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+      if (c->members != nullptr)
+         for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * f = item->toSimpleDecl ())
+               if (is_field (f) && ! is_ref_decl (f) && needs_rt_copy (f->item_type))
+                  return true;
+   (void) lim;
+   return false;
+}
+
+/* a (x) v inicializacnim seznamu: kopie objektu (copy_init), jinak nullptr */
+CmmExpr * AsmModule::copy_init_field (CmmSimpleDecl * field, CmmCtorInitializer * init)
+{
+   if (init == nullptr) return nullptr;
+   CmmClass * c = class_of_type (field->item_type);
+   if (c == nullptr || is_ref_decl (field)) return nullptr;
+   for (CmmMemberInitializer * m = init->first; m != nullptr; m = m->next)
+      if (m->simp_name != nullptr && m->simp_name->id == field->item_name)
+         return copy_init (c, m->params);
+   return nullptr;
+}
+
+/* kopie objektu z [src] do [dst]; dst, src v callee-saved registrech, pokud
+   needs_rt_copy (type); tmp - pomocny registr */
+void AsmModule::copy_value (int dst, int src, CmmType * type, int tmp)
+{
+   CmmClass * dcls = class_of_type (type);
+   if (int d = desc_class (dcls))
+   {
+      // objekt s popisem: cm_copy (vlastni kopie objektu), vptr cile
+      { int r = rax; a_mov_rr (r, dst); } rt_arg ();
+      { int r = rax; a_mov_rr (r, src); } rt_arg ();
+      desc_arg (d);
+      rt_finish ("cm_copy", 3);
+      set_vptr (dst, dcls, tmp);
+      return;
+   }
+   CmmClass * cls = class_of_type (type);
+   copy_object (dst, src, class_size (cls), tmp);
+   set_vptr (dst, cls, tmp);
+   copy_fields (dst, src, 0, cls);
+}
+
+/* ======================================================================
+
+   Popisy typu cm_Type (cminirt): uvolneni a kopie objektu (kopirovaci konstruktor, destruktor)
+   (cm_drop, cm_copy, cm_set, ...) - data za kodem
+   (emit_descs): { kind, size, elem, dtor, nfields, fields }, polozky { offset, typ }
+
+   ====================================================================== */
+
+int AsmModule::desc_new (string key, long kind, long size)
+{
+   int label = new_label ();
+   desc_keys.store (key, label);
+   desc_label.add (label);
+   desc_kind.add (kind);
+   desc_size.add (size);
+   desc_elem.add (0);
+   desc_dtor.add (0);
+   desc_first.add (desc_foff.size ());
+   desc_nf.add (0);
+   return label;
+}
+
+static int desc_index (Sequence <int> & labels, int label)
+{
+   for (int i = 0; i < labels.size (); i++)
+      if (labels.get (i) == label) return i;
+   return -1;
+}
+
+/* trida s kopirovanim (i v bazi, vnorenych objektech) nebo s destruktorem */
+int AsmModule::desc_class (CmmClass * cls)
+{
+   if (cls == nullptr || cls->members == nullptr || is_cpp_class (cls) ||
+       (! class_needs_copy (cls) && ! needs_dtor (cls)))   // dtor: prvky kontejneru a kopie se rusi (jako C)
+      return 0;
+   string key = "obj:" + cls->item_name;
+   if (desc_keys.contains (key)) return desc_keys.get (key);
+   if (CmmSimpleDecl * uc = user_copy_ctor (cls))
+   {
+      // vlastni kopirovaci konstruktor: CM_T_UOBJ, elem = T_ctorN (cminirt cm_copy), dtor
+      Sequence <CmmSimpleDecl *> ctors;
+      constructors (cls, ctors);
+      int ci = 0;
+      for (int i = 0; i < ctors.size (); i++)
+         if (ctors.get (i) == uc) ci = i;
+      int ulabel = desc_new (key, 5, class_size (cls));
+      int uinx = desc_label.size () - 1;
+      desc_elem [uinx] = ctor_label (cls, ci);
+      if (has_dtor_function (cls)) desc_dtor [uinx] = dtor_label (cls);
+      return ulabel;
+   }
+   int label = desc_new (key, 4, class_size (cls));   // CM_T_OBJ
+   int inx = desc_label.size () - 1;
+   if (has_dtor_function (cls)) desc_dtor [inx] = dtor_label (cls);
+   // polozky (rekurze muze pridat dalsi popisy - polozky se sbiraji zvlast)
+   Sequence <long> offs;
+   Sequence <int> labs;
+   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+      if (c->members != nullptr)
+         for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * f = item->toSimpleDecl ())
+               if (is_field (f))
+               {
+                  int d = desc_decl (f);
+                  if (d != 0)
+                  {
+                     offs.add (field_offset (f));
+                     labs.add (d);
+                     continue;
+                  }
+                  CmmExpr * lim = nullptr;
+                  CmmClass * ec = class_of_array (f->item_type, lim);
+                  long long n = 0;
+                  int ed = desc_class (ec);
+                  if (ed != 0 && lim != nullptr && const_value (lim, n))
+                     for (long long i = 0; i < n; i++)
+                     {
+                        offs.add (field_offset (f) + i * class_size (ec));
+                        labs.add (ed);
+                     }
+               }
+   inx = desc_index (desc_label, label);
+   desc_first [inx] = desc_foff.size ();
+   desc_nf [inx] = offs.size ();
+   for (int i = 0; i < offs.size (); i++)
+   {
+      desc_foff.add (offs.get (i));
+      desc_flab.add (labs.get (i));
+   }
+   return label;
+}
+
+/* promenna, parametr, polozka hodnotou: objekt s popisem */
+int AsmModule::desc_decl (CmmSimpleDecl * decl)
+{
+   if (decl == nullptr || is_ref_decl (decl) || decl_has_pointer (decl)) return 0;
+   return desc_class (class_of_type (decl->item_type));
+}
+
+/* hodnota typu type (objekt s popisem) */
+int AsmModule::desc_value (CmmType * type)
+{
+   if (type != nullptr && type->toReferenceDeclarator () != nullptr) return 0;
+   return desc_class (class_of_type (type));
+}
+
+void AsmModule::desc_arg (int desc)
+{
+   int r = rax;
+   Memory m; m.base = NO_REG; m.label = desc;
+   a_lea (r, m);
+   rt_arg ();
+}
+
+void AsmModule::emit_descs ()
+{
+   for (int i = 0; i < desc_label.size (); i++)
+   {
+      int fields = desc_nf [i] > 0 ? new_label () : 0;
+      a_data_begin (desc_label [i], false);
+      a_data_q (desc_kind [i]);
+      a_data_q (desc_size [i]);
+      if (desc_elem [i] != 0) a_data_q_label (desc_elem [i]); else a_data_q (0);
+      if (desc_dtor [i] != 0) a_data_q_label (desc_dtor [i]); else a_data_q (0);
+      a_data_q (desc_nf [i]);
+      if (fields != 0) a_data_q_label (fields); else a_data_q (0);
+      if (fields != 0)
+      {
+         a_data_begin (fields, false);
+         for (int k = desc_first [i]; k < desc_first [i] + desc_nf [i]; k++)
+         {
+            a_data_q (desc_foff [k]);
+            a_data_q_label (desc_flab [k]);
+         }
+      }
+   }
+}
+
+/* hodnota vyrazu je docasna (vysledek volani v miste ret_slots) - presune se */
+bool AsmModule::moves_from (CmmExpr * e)
+{
+   while (e != nullptr && e->kind == subexprExpr) e = e->toSubexprExpr ()->param;
+   CmmCallExpr * call = e != nullptr ? e->toCallExpr () : nullptr;
+   return call != nullptr && ret_slots.contains (call) && ! aliases_storage (call);
+}
+
+/* vysledek volani se presunul (do promenne, prvku, vysledku funkce): bez cm_drop na konci vyrazu */
+void AsmModule::unlive_slot (CmmExpr * e)
+{
+   while (e != nullptr && e->kind == subexprExpr) e = e->toSubexprExpr ()->param;
+   CmmCallExpr * call = e != nullptr ? e->toCallExpr () : nullptr;
+   if (call == nullptr || ! ret_slots.contains (call)) return;
+   long off = ret_slots [call];
+   for (int i = cpp_live_off.size () - 1; i >= 0; i--)
+      if (cpp_live_off [i] == off && cpp_live_desc [i] != 0)
+      {
+         // odstranit polozku i (zbytek posunout)
+         for (int k = i; k + 1 < cpp_live_off.size (); k++)
+         {
+            cpp_live_off [k] = cpp_live_off [k + 1];
+            cpp_live_cls [k] = cpp_live_cls [k + 1];
+            cpp_live_desc [k] = cpp_live_desc [k + 1];
+            cpp_live_flag [k] = cpp_live_flag [k + 1];
+         }
+         cpp_live_off.pop ();
+         cpp_live_cls.pop ();
+         cpp_live_desc.pop ();
+         cpp_live_flag.pop ();
+         return;
+      }
+}
+
+/* presun docasne hodnoty: bitova kopie, vptr tridy cile */
+void AsmModule::move_value (int dst, int src, CmmType * type, int tmp)
+{
+   copy_object (dst, src, value_size (type), tmp);
+   set_vptr (dst, class_of_type (type), tmp);
+}
+
+/* polozky objektu bez popisu (i v bazi a vnorenych objektech): pole objektu s popisem
+   kopirovat neumi */
+void AsmModule::copy_fields (int dst, int src, long base, CmmClass * cls)
+{
+   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+      if (c->members != nullptr)
+         for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * f = item->toSimpleDecl ())
+            {
+               if (! is_field (f) || is_ref_decl (f)) continue;
+               long off = base + field_offset (f);
+               if (CmmClass * fc = class_of_type (f->item_type))
+                  copy_fields (dst, src, off, fc);
+               else if (is_array_type (f->item_type) && needs_rt_copy (f->item_type))
+                  fail ("Copy of array of objects with strings is not supported (asm): " + f->item_name);
+            }
+}
+
+/* [baze] [vptr] [polozky po 8 bajtech] */
+void AsmModule::class_layout (CmmClass * cls)
+{
+   c_class_layout (cls);   // jako v C: polozky s prirozenym zarovnanim (cmm-classes.cc)
+}
+
+long AsmModule::class_size (CmmClass * cls)
+{
+   return c_class_size (cls);
+}
+
+long AsmModule::field_offset (CmmSimpleDecl * field)
+{
+   if (member_class (field) == nullptr) fail ("Unknown field " + field->item_name);
+   return c_field_offset (field);
+}
+
+long AsmModule::vptr_offset (CmmClass * cls)
+{
+   return c_vptr_offset (cls);
+}
+
+CmmSimpleDecl * AsmModule::access_field (CmmAccessExpr * access, bool must)
+{
+   // i u objektu neznameho typu (dynamic_cast <T &> (x).f) navazal comp.cc - resolve_types
+   CmmDecl * decl = access->field_name->item_decl;
+   if (decl == nullptr) decl = access->item_decl;
+   CmmSimpleDecl * field = convSimpleDecl (decl);
+   if (field == nullptr && must) fail ("Unknown field " + get_simple_name (access->field_name));
+   return field;
+}
+
+void AsmModule::load_this (int r)
+{
+   if (this_var == nullptr) fail ("this outside of method");
+   Memory m = var_mem (this_var);
+   a_load (r, m);
+}
+
+void AsmModule::lea_loc (int r, ObjLoc & loc)
+{
+   if (loc.in_this)
+   {
+      load_this (r);
+      if (loc.off != 0) a_op_ri (OP_ADD, r, loc.off);
+   }
+   else a_lea (r, loc.mem);
+}
+
+bool AsmModule::object_needs (CmmType * type, bool ctor)
+{
+   CmmExpr * lim = nullptr;
+   CmmClass * cls = class_of_type (type);
+   if (cls == nullptr) cls = class_of_array (type, lim);
+   if (cls == nullptr) return false;
+   return ctor ? needs_ctor (cls) : needs_dtor (cls);
+}
+
+/* CmmDestroyStat items of a cleanup list (CmmReturnCleanStat), in order */
+void AsmModule::run_cleanup (CmmItemSect * cleanup)
+{
+   if (cleanup == nullptr) return;
+   for (CmmItem * item = cleanup->first; item != nullptr; item = item->next)
+      if (CmmDestroyStat * d = item->toDestroyStat ())
+         if (d->var != nullptr) destroy_local (d->var);
+}
+
+/* one entry: object (destructor) */
+void AsmModule::emit_dtor (DtorVar & d)
+{
+   destruct_object (d.loc, d.type);
+}
+
+/* CmmDestroyStat (lower-lifetime.cc): end of one local variable or parameter by value (since
+   2026-12-02 the generator keeps no stack of its own: dtor_vars, break / continue marks removed) */
+void AsmModule::destroy_local (CmmSimpleDecl * decl)
+{
+   AsmVar * v = var_of (decl);
+   if (v == nullptr) return;
+   DtorVar dv;
+   dv.loc.mem = var_mem (v);
+   dv.type = decl->item_type;
+   // a copy of a class with copying (for-loop copy) is destroyed field by field too
+   if (! object_needs (decl->item_type, false) && desc_class (class_of_type (decl->item_type)) == 0)
+      return;
+   emit_dtor (dv);
+}
+
+/* ---- navesti ---- */
+
+string AsmModule::unique_name (string name)
+{
+   if (! label_names.contains (name)) { label_names [name] = 1; return name; }
+   int k = ++ label_names [name];
+   return name + "_" + IntToStr (k);
+}
+
+int AsmModule::named_label (string name, bool function)
+{
+   int l = new_label ();
+   string text = unique_name (name);
+   label_text [l] = text;
+   a_symbol (l, text, function);
+   return l;
+}
+
+/* deklarace metody ve tride (volani muze odkazovat na definici mimo tridu T::f) */
+static CmmSimpleDecl * class_method (CmmClass * cls, CmmSimpleDecl * decl)
+{
+   if (cls == nullptr || cls->members == nullptr) return decl;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (item == decl) return decl;
+   int req1;
+   int cnt = param_count (decl, req1);
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * d = item->toSimpleDecl ())
+      {
+         int req2;
+         if (d->is_function && d->item_name == decl->item_name && param_count (d, req2) == cnt)
+            return d;
+      }
+   return decl;
+}
+
+int AsmModule::method_label (CmmClass * cls, CmmSimpleDecl * decl)
+{
+   decl = class_method (cls, decl);
+   if (! method_labels.contains (decl))
+      method_labels [decl] = named_label (cm_method_symbol (cls, decl), true);
+   return method_labels [decl];
+}
+
+/* &T::f: navesti metody; virtualni metoda - pomocna funkce T_f_cm_vthunk (this, ...) volajici pres
+   tabulku virtualnich metod (jako T_f_virtual v C; 2026-12-10, drive primo metoda T bez virtualniho
+   volani). Argumenty na zasobniku (vic nez 6) by posunul ramec pomocne funkce - neresi se. */
+int AsmModule::method_value_label (CmmSimpleDecl * f)
+{
+   if (is_static_decl (f) || ! f->virtual_method) return method_label (member_class (f), f);
+   if (! vthunk_labels.contains (f))
+   {
+      CmmClass * intro = intro_class (member_class (f), f->virtual_index);
+      CmmSimpleDecl * im = intro->virtual_methods.get (f->virtual_index);
+      vthunk_labels [f] = named_label (intro->item_name + "_" + im->item_name + "_cm_vthunk", true);
+      vthunk_order.add (f);
+   }
+   return vthunk_labels [f];
+}
+
+int AsmModule::ctor_label (CmmClass * cls, int inx)
+{
+   int cnt = ctor_count.get (cls);
+   while (cnt <= inx)
+   {
+      ctor_labels.store (cls->item_name + "#" + IntToStr (cnt), named_label (cm_ctor_symbol (cls, cnt, cls->item_name + "_ctor" + IntToStr (cnt)), true));
+      cnt ++;
+   }
+   ctor_count.store (cls, cnt);
+   return ctor_labels.get (cls->item_name + "#" + IntToStr (inx));
+}
+
+int AsmModule::dtor_label (CmmClass * cls)
+{
+   if (! dtor_labels.contains (cls))
+      dtor_labels [cls] = named_label (cm_dtor_symbol (cls), true);
+   return dtor_labels [cls];
+}
+
+int AsmModule::vtable_label (CmmClass * cls)
+{
+   if (! vtable_labels.contains (cls))
+      vtable_labels [cls] = named_label (cls->item_name + "_vtable", false);
+   return vtable_labels [cls];
+}
+
+/* staticka polozka tridy => globalni promenna Trida_x */
+static CmmSimpleDecl * member_decl (CmmClass * cls, string name);
+
+int AsmModule::static_field_label (CmmSimpleDecl * field)
+{
+   // int T::x = 1; (definice mimo tridu) - navesti deklarace ve tride
+   if (field->method_implementation)
+      if (CmmSimpleDecl * m = member_decl (member_class (field), field->item_name))
+         field = m;
+   if (! static_field_labels.contains (field))
+   {
+      CmmClass * cls = member_class (field);
+      static_field_order.add (field);
+      static_field_labels [field] = named_label ((cls != nullptr ? cls->item_name + "_" : string ("")) + field->item_name, false);
+   }
+   return static_field_labels [field];
+}
+
+/* ---- volani konstruktoru a destruktoru ---- */
+
+/* volani bez argumentu (rdi, rsi uz nastavene): zarovnani zasobniku */
+void AsmModule::call_aligned (CallTarget & target)
+{
+   SelfArg none;
+   Sequence <CmmExpr *> args;
+   emit_call (none, args, nullptr, target, CALLER);
+}
+
+/* konstruktor podle poctu argumentu; argumenty uz spocitane (count_expr) */
+void AsmModule::call_ctor (CmmClass * cls, SelfArg & self, Sequence <CmmExpr *> & args,
+                           CmmBasic * where, CmmClass * derived, int avail)
+{
+   if (! needs_ctor (cls)) return;
+   Sequence <CmmSimpleDecl *> ctors;
+   constructors (cls, ctors);
+   int inx = ctors.size () == 0 ? 0 : select_ctor (cls, args.size (), where, derived, & args);
+   CallTarget target;
+   target.kind = CALL_LABEL;
+   target.label = ctor_label (cls, inx);
+   /* chybejici argumenty: implicitni hodnoty parametru (prvek pole T a [n], polozka bez
+      inicializace - T (int k = 0)) */
+   Sequence <CmmExpr *> all;
+   for (int i = 0; i < args.size (); i++) all.add (args.get (i));
+   CmmItemSect * params = ctors.size () > 0 ? params_of (ctors.get (inx)) : nullptr;
+   int n = 0;
+   for (CmmItem * p = params != nullptr ? params->first : nullptr; p != nullptr; p = p->next)
+      if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+      {
+         if (is_void_param (pd)) continue;
+         if (n >= args.size () && pd->init != nullptr && pd->init->value != nullptr)
+            if (CmmInitSimple * dv = pd->init->value->toInitSimple ())
+               if (dv->inner_expr != nullptr)
+               {
+                  count_expr (dv->inner_expr);
+                  all.add (dv->inner_expr);
+               }
+         n ++;
+      }
+   emit_call (self, all, ctors.size () > 0 ? ctors.get (inx) : nullptr, target, avail);
+}
+
+/* objekt nebo pole objektu na miste loc (na urovni prikazu - smi pouzit vsechny registry) */
+void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr *> & args)
+{
+   CmmClass * cls = class_of_type (type);
+   if (cls != nullptr && is_cpp_class (cls))
+   {
+      // polozka tridy C-- typu trida C++: konstruktor C++ (lokalni a globalni objekty -
+      // cpp_local, cpp_global)
+      if (! loc.in_this) fail ("Unsupported object of C++ class " + cls->item_name + " (asm)");
+      for (int i = 0; i < args.size (); i++) count_expr (args.get (i));
+      cpp_field_ctor (cls, loc.off, args);
+      return;
+   }
+   if (cls != nullptr)
+   {
+      if (! needs_ctor (cls)) return;
+      for (int i = 0; i < args.size (); i++) count_expr (args.get (i));
+      SelfArg self;
+      self.mode = SELF_LOC;
+      self.loc = loc;
+      call_ctor (cls, self, args, nullptr, nullptr, ALL_REGS);
+      return;
+   }
+   CmmExpr * lim = nullptr;
+   cls = class_of_array (type, lim);
+   if (cls != nullptr && needs_ctor (cls))
+   {
+      // pole objektu: adresa prvku v rbx, pocet v r12 (callee-saved)
+      long long n = 0;
+      if (! const_value (lim, n)) fail ("Array size must be constant");
+      if (n <= 0) return;
+      lea_loc (rbx, loc);
+      a_mov_ri (r12, n);
+      int l = new_label ();
+      a_bind (l);
+      SelfArg self;
+      self.mode = SELF_REG;
+      self.reg = rbx;
+      Sequence <CmmExpr *> none;
+      call_ctor (cls, self, none, nullptr, nullptr, ALL_REGS & ~ (bit (rbx) | bit (r12)));
+      a_op_ri (OP_ADD, rbx, class_size (cls));
+      a_op_ri (OP_SUB, r12, 1);
+      a_jcc (C_NE, l);
+   }
+}
+
+void AsmModule::destruct_object (ObjLoc loc, CmmType * type)
+{
+   CmmClass * cls = class_of_type (type);
+   if (cls != nullptr && is_cpp_class (cls))
+   {
+      lea_loc (rdi, loc);
+      cpp_dtor_at (complete_class (cls), rdi);   // objekt tridy C++
+      return;
+   }
+   SelfArg self;
+   Sequence <CmmExpr *> none;
+   CallTarget target;
+   target.kind = CALL_LABEL;
+   if (cls != nullptr)
+   {
+      if (! needs_dtor (cls)) return;
+      self.mode = SELF_LOC;
+      self.loc = loc;
+      target.label = dtor_label (cls);
+      emit_call (self, none, nullptr, target, ALL_REGS);
+      return;
+   }
+   CmmExpr * lim = nullptr;
+   cls = class_of_array (type, lim);
+   if (cls != nullptr && needs_dtor (cls))
+   {
+      // pole objektu od posledniho prvku
+      long long n = 0;
+      if (! const_value (lim, n)) fail ("Array size must be constant");
+      if (n <= 0) return;
+      lea_loc (rbx, loc);
+      a_op_ri (OP_ADD, rbx, (n - 1) * class_size (cls));
+      a_mov_ri (r12, n);
+      int l = new_label ();
+      a_bind (l);
+      self.mode = SELF_REG;
+      self.reg = rbx;
+      target.label = dtor_label (cls);
+      emit_call (self, none, nullptr, target, ALL_REGS & ~ (bit (rbx) | bit (r12)));
+      a_op_ri (OP_SUB, rbx, class_size (cls));
+      a_op_ri (OP_SUB, r12, 1);
+      a_jcc (C_NE, l);
+   }
+}
+
+/* funkce fini do tabulky (vola se na konci main, od posledni) */
+void AsmModule::register_fini (int label)
+{
+   fini_sites ++;
+   Memory cnt; cnt.base = NO_REG; cnt.label = fini_count; cnt.size = 8;
+   a_load (rcx, cnt);
+   Memory tab; tab.base = NO_REG; tab.label = fini_tab;
+   a_lea (rdx, tab);
+   Memory f; f.base = NO_REG; f.label = label;
+   a_lea (rax, f);
+   Memory slot = mem_reg (rdx); slot.index = rcx; slot.scale = 8;
+   a_store (slot, rax);
+   a_op_ri (OP_ADD, rcx, 1);
+   a_store (cnt, rcx);
+}
+
+/* staticka lokalni promenna (lazy_static): inicializace pri prvnim pruchodu, destruktor na konci main */
+void AsmModule::static_object (CmmSimpleDecl * decl)
+{
+   AsmVar * v = var_of (decl);
+   int guard = new_label ();
+   guard_labels.add (guard);
+   Memory g; g.base = NO_REG; g.label = guard; g.size = 8;
+   int skip = new_label ();
+   a_load (rax, g);
+   a_test_rr (rax, rax);
+   a_jcc (C_NE, skip);
+   a_store_imm (g, 1);
+   local_value (decl, v);   // jako lokalni promenna: konstruktor, kopie, hodnota
+   ObjLoc loc;
+   loc.mem = var_mem (v);
+   if (global_needs_dtor (decl->item_type))
+   {
+      int fl = named_label ("cm_fini_" + decl->item_name, true);
+      DtorVar dv;
+      dv.loc = loc;
+      dv.type = decl->item_type;
+      Sequence <DtorVar> list;
+      list.add (dv);
+      add_pending_fini (fl, list);
+      register_fini (fl);
+   }
+   a_bind (skip);
+}
+
+/* funkce fini k vygenerovani na konci programu: navesti a objekty (od posledniho) */
+void AsmModule::add_pending_fini (int label, Sequence <DtorVar> & objects)
+{
+   pending_fini.add (label);
+   for (int i = 0; i < objects.size (); i++)
+      pending_objects.add (objects [i]);
+   pending_fini_end.add (pending_objects.size ());
+}
+
+/* funkce, ktera zavola destruktory objektu (od posledniho) */
+void AsmModule::code_fini (int label, string name, Sequence <DtorVar> & objects)
+{
+   frame_size = 0;
+   this_var = nullptr;
+   cur_result = nullptr;
+   cur_ref = false;
+   func_local = true;
+   func_weak = false;
+   func_prologue (label, name);
+   for (size_t i = objects.size (); i > 0; i--)
+      destruct_object (objects [i - 1].loc, objects [i - 1].type);
+   func_epilogue ();
+}
+
+/* ---- dynamic_cast, static_cast, ... ---- */
+
+/* popis tridy pro dynamic_cast: { jmeno, popis baze } (data na konci programu) */
+int AsmModule::class_info_label (CmmClass * cls)
+{
+   if (! info_labels.contains (cls))
+   {
+      info_labels [cls] = named_label (cls->item_name + "_cm_info", false);
+      info_order.add (cls);
+      CmmClass * base = base_class (cls);
+      if (base != nullptr) class_info_label (base);
+   }
+   return info_labels [cls];
+}
+
+/* dynamic_cast <T *> (p): cm_dyncast (p, posun vptr, popis T) - NULL, neni-li objekt T;
+   dynamic_cast <T &> (x): cm_dyncast_ref (adresa, ...) - chyba bad_cast;
+   static_cast, reinterpret_cast, const_cast: hodnota (cisla prevod), reference adresa */
+void AsmModule::gen_modern_cast (CmmModernCastExpr * m, int t, int avail, bool want_addr)
+{
+   CmmType * target = spec_type (m->type->type_spec);
+   CmmClass * cls = class_of_type (target);
+   bool ref = m->type->declarator != nullptr && m->type->declarator->toReferenceDeclarator () != nullptr;
+   CmmExpr * param = m->param;
+
+   if (m->cast_kind == dynamicCast && cls != nullptr)
+   {
+      CmmClass * from = class_of_ptr (param->item_type);
+      if (from == nullptr) from = class_of_type (param->item_type);
+      CmmClass * root = vptr_root (from != nullptr ? from : cls);
+      long offset = has_vptr (root) ? vptr_offset (root) : 0;
+      int all = avail | CALLER;
+      int info = class_info_label (cls);
+      {
+         { int r = rax; if (ref) gen_addr (param, r, all); else gen (param, r, all); } rt_arg ();
+         { int r = rax; a_mov_ri (r, offset); } rt_arg ();
+         { int r = rax; Memory mi; mi.base = NO_REG; mi.label = info; a_lea (r, mi); } rt_arg ();
+         rt_finish (ref ? "cm_dyncast_ref" : "cm_dyncast", 3);
+      }
+      if (t != rax) a_mov_rr (t, rax);
+      return;
+   }
+   if (ref || want_addr) { gen_addr (param, t, avail); return; }
+   gen (param, t, avail);
+   if (m->type->declarator == nullptr || m->type->declarator->kind == emptyDeclarator)
+      convert (t, param->item_type, target);   // static_cast <double> (i) - deklarator je prazdny
+}
+
+/* ---- new, delete ---- */
+
+void AsmModule::gen_new (CmmNewExpr * n, int t, int avail)
+{
+   if (cpp_new (n, t, avail)) return;   // trida C++
+   CmmNewTypeId * ti = n->type1;
+   if (ti == nullptr) fail ("Unsupported new (asm)");
+   bool ptr = ti->ptr != nullptr && ti->ptr->first != nullptr;
+   CmmType * type = spec_type (ti->type_spec);
+   long size = ptr ? 8 : type_size (type);
+   CmmClass * cls = ptr ? nullptr : class_of_type (type);
+   Sequence <CmmExpr *> args;
+   if (n->init_list != nullptr)
+      for (CmmItem * a = n->init_list->first; a != nullptr; a = a->next)
+         if (CmmExpr * x = a->toExpr ())
+            args.add (x);
+
+   CallTarget calloc_fn;
+   calloc_fn.kind = CALL_EXTERN;
+   calloc_fn.name = "calloc";
+
+   if (ti->first != nullptr)
+   {
+      // new T [n]: vynulovana pamet
+      if (cls != nullptr && needs_ctor (cls)) fail ("new T [n] with constructor is not supported (asm)");
+      gen (ti->first->value, rdi, avail | CALLER);
+      a_mov_ri (rsi, size);
+      call_aligned (calloc_fn);
+      if (t != rax) a_mov_rr (t, rax);
+      return;
+   }
+
+   a_mov_ri (rdi, 1);
+   a_mov_ri (rsi, size);
+   call_aligned (calloc_fn);
+   if ((cls != nullptr && needs_ctor (cls)) || (cls == nullptr && args.size () == 1))
+   {
+      // ukazatel musi prezit volani konstruktoru (vypocet argumentu): callee-saved registr
+      int r = pick (avail & CALLEE, (bit (t) & CALLEE) ? t : -1);
+      if (r < 0) fail ("No register available (new)");
+      a_mov_rr (r, rax);
+      if (cls != nullptr)
+      {
+         SelfArg self;
+         self.mode = SELF_REG;
+         self.reg = r;
+         call_ctor (cls, self, args, n, nullptr, avail & ~ bit (r));
+      }
+      else
+      {
+         // new int (5)
+         int rv = pick (avail & ~ bit (r), -1);
+         gen (args.get (0), rv, avail & ~ bit (r));
+         store (mem_reg (r), rv, type);
+      }
+      if (t != r) a_mov_rr (t, r);
+      return;
+   }
+   if (cls != nullptr && args.size () > 0) fail ("Constructor arguments for class without constructor (asm)");
+   if (t != rax) a_mov_rr (t, rax);
+}
+
+void AsmModule::gen_delete (CmmDeleteExpr * d, int t, int avail)
+{
+   if (cpp_delete (d, t, avail)) return;   // trida C++
+   CmmExpr * p = d->param;
+   int r = pick (avail & CALLEE, (bit (t) & CALLEE) ? t : -1);
+   if (r < 0) fail ("No register available (delete)");
+   gen (p, r, avail);
+   CmmClass * cls = class_of_ptr (p->item_type);
+   SelfArg none;
+   Sequence <CmmExpr *> no_args;
+   if (cls != nullptr && ! d->a_array && (virtual_dtor_index (cls) >= 0 || needs_dtor (cls)))
+   {
+      int skip = new_label ();
+      a_test_rr (r, r);
+      a_jcc (C_E, skip);
+      SelfArg self;
+      self.mode = SELF_REG;
+      self.reg = r;
+      CallTarget target;
+      int inx = virtual_dtor_index (cls);
+      if (inx >= 0)
+      {
+         target.kind = CALL_VIRTUAL;
+         target.vptr_off = vptr_offset (cls);
+         target.slot = inx + 1;
+      }
+      else
+      {
+         target.kind = CALL_LABEL;
+         target.label = dtor_label (cls);
+      }
+      emit_call (self, no_args, nullptr, target, avail & ~ bit (r));
+      a_bind (skip);
+   }
+   a_mov_rr (rdi, r);
+   CallTarget free_fn;
+   free_fn.kind = CALL_EXTERN;
+   free_fn.name = "free";
+   emit_call (none, no_args, nullptr, free_fn, avail & ~ bit (r));
+   a_mov_ri (t, 0);
+}
+
+/* ---- metody, konstruktory, destruktory ---- */
+
+void AsmModule::code_method (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl * defn)
+{
+   bool st = is_static_decl (decl);
+   Sequence <CmmSimpleDecl *> params;
+   cpp_current_class = cls;   // implicitni this ve tride odvozene od tridy C++
+   cpp_current_const = cpp_const_method (defn);
+   cpp_abi_params = cmm_lib_main != "" && is_cpp_class (cls);
+   frame_size = frame_of (defn, defn->body, ! st, params);
+   cur_result = result_type (decl);
+   cur_ref = returns_ref (decl);
+   int l = method_label (cls, decl);
+   func_local = ! defn->method_implementation;   // telo ve tride - v kazdem souboru (T::f - globalni)
+   func_weak = cm_weak_decl (decl);
+   if (cm_ti_global (decl)) func_local = false;   // --instances: globalni symbol
+   if (cm_local_member (cls, decl, defn)) func_local = true;   // instance metody vzoru mimo tridu
+   func_prologue (l, label_text [l]);
+   store_params (params, ! st);
+   ret_label = new_label ();
+   code_stat (defn->body);   // parametry hodnotou: CmmDestroyStat na konci tela
+   a_mov_ri (rax, 0);
+   a_bind (ret_label);
+   func_epilogue ();
+   this_var = nullptr;
+}
+
+/* konstruktor: baze, vptr, polozky (inicializacni seznam, inicializace ve tride), telo */
+void AsmModule::code_constructor (CmmClass * cls, CmmSimpleDecl * ctor, int inx)
+{
+   CmmSimpleDecl * defn = ctor == nullptr ? nullptr : definition (cls, ctor);
+   CmmCtorInitializer * init = nullptr;
+   if (defn != nullptr)
+      if (CmmConstructorDecl * c = defn->toConstructorDecl ())
+         init = c->ctor_init;
+   if (init == nullptr && ctor != nullptr)
+      if (CmmConstructorDecl * c = ctor->toConstructorDecl ())
+         init = c->ctor_init;
+   CmmSimpleDecl * pdecl = defn != nullptr ? defn : ctor;
+
+   Sequence <CmmSimpleDecl *> params;
+   cpp_current_class = cls;
+   cpp_current_const = false;
+   cpp_abi_params = false;
+   frame_size = frame_of (pdecl, defn != nullptr ? defn->body : nullptr, true, params, cls, init);
+   long init_extra = cpp_ctor_init_bytes (pdecl, cls);   // argumenty konstruktoru baze C++
+   if (init_extra > 0)
+   {
+      cpp_temp_base -= init_extra;   // oblast docasnych objektu nize (nad ni jsou promenne)
+      cpp_temp_size += init_extra;
+      frame_size = (frame_size + init_extra + 15) / 16 * 16;
+   }
+   cur_result = nullptr;
+   cur_ref = false;
+   int l = ctor_label (cls, inx);
+   func_local = defn == nullptr || ! defn->method_implementation;   // implicitni nebo telo ve tride
+   func_weak = false;
+   func_prologue (l, label_text [l]);
+   store_params (params, true);
+   ret_label = new_label ();
+
+   /* baze */
+   CmmClass * base = base_class (cls);
+   if (base != nullptr && cpp_base_class_common (cls) != nullptr)
+   {
+      // baze trida C++ (Qt): konstruktor C++, vlastni kopie vtable (instr-asm-cpp.inc)
+      Sequence <CmmExpr *> args;
+      if (init != nullptr)
+         for (CmmMemberInitializer * m = init->first; m != nullptr; m = m->next)
+            if (m->simp_name != nullptr && m->simp_name->id == base->item_name && m->params != nullptr)
+               for (CmmItem * a = m->params->first; a != nullptr; a = a->next)
+                  if (CmmExpr * x = a->toExpr ())
+                     args.add (x);
+      cpp_derived_ctor (cls, args);
+   }
+   else if (base != nullptr && needs_ctor (base))
+   {
+      Sequence <CmmExpr *> args;
+      if (init != nullptr)
+         for (CmmMemberInitializer * m = init->first; m != nullptr; m = m->next)
+            if (m->simp_name != nullptr && m->simp_name->id == base->item_name && m->params != nullptr)
+               for (CmmItem * a = m->params->first; a != nullptr; a = a->next)
+                  if (CmmExpr * x = a->toExpr ())
+                     args.add (x);
+      for (int i = 0; i < args.size (); i++) count_expr (args.get (i));
+      SelfArg self;
+      self.mode = SELF_THIS;
+      call_ctor (base, self, args, pdecl != nullptr ? (CmmBasic *) pdecl : cls, cls, ALL_REGS);
+   }
+
+   /* ukazatel na tabulku virtualnich metod */
+   if (has_vptr (cls))
+   {
+      load_this (rax);
+      Memory vt; vt.base = NO_REG; vt.label = vtable_label (cls);
+      a_lea (rcx, vt);
+      Memory m = mem_reg (rax); m.offset = vptr_offset (cls);
+      a_store (m, rcx);
+   }
+
+   /* polozky */
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * field = item->toSimpleDecl ())
+         if (is_field (field))
+         {
+            Sequence <CmmExpr *> args;
+            if (init != nullptr)
+               for (CmmMemberInitializer * m = init->first; m != nullptr; m = m->next)
+                  if (m->simp_name != nullptr && m->simp_name->id == field->item_name && m->params != nullptr)
+                     for (CmmItem * a = m->params->first; a != nullptr; a = a->next)
+                        if (CmmExpr * x = a->toExpr ())
+                           args.add (x);
+            ObjLoc loc;
+            loc.in_this = true;
+            loc.off = field_offset (field);
+            if (is_ref_decl (field))
+            {
+               // reference: adresa z inicializatoru konstruktoru (: r (x)) nebo z tridy
+               // (T & r = x; - inicializace v tele tridy)
+               CmmExpr * e = args.size () > 0 ? args.get (0) : simple_init (field);
+               if (e != nullptr)
+               {
+                  count_expr (e);
+                  gen_addr (e, rax, ALL_REGS);
+                  load_this (rcx);
+                  Memory m = mem_reg (rcx); m.offset = loc.off;
+                  a_store (m, rax);
+               }
+            }
+            else if (copy_init_field (field, init) != nullptr)
+            {
+               // cecko: B (A x) : a (x), value (v) - kopie objektu / struktury (jako T y = x;)
+               CmmExpr * src = copy_init_field (field, init);
+               count_expr (src);
+               gen (src, rax, ALL_REGS);   // adresa zdroje
+               a_mov_rr (r12, rax);
+               load_this (rbx);
+               Memory m = mem_reg (rbx); m.offset = loc.off;
+               a_lea (rbx, m);
+               copy_value (rbx, r12, field->item_type, rax);
+            }
+            else if (object_needs (field->item_type, true))
+            {
+               if (args.size () == 0)
+                  field_default_args (field, args);   // string name = "shape"; - hodnota ze tridy
+               construct_object (loc, field->item_type, args);
+            }
+            else if (args.size () > 0 || simple_init (field) != nullptr)
+            {
+               CmmExpr * e = args.size () > 0 ? args.get (0) : simple_init (field);
+               if (is_aggregate (field->item_type)) fail ("Unsupported field initialization: " + field->item_name);
+               count_expr (e);
+               gen (e, rax, ALL_REGS);
+               convert (rax, e->item_type, field->item_type);
+               load_this (rcx);
+               Memory m = mem_reg (rcx); m.offset = loc.off;
+               store (m, rax, field->item_type);
+            }
+         }
+
+   /* telo */
+   if (defn != nullptr && defn->body != nullptr)
+      code_stat (defn->body);
+   a_bind (ret_label);
+   func_epilogue ();
+   this_var = nullptr;
+}
+
+/* destruktor: vptr, telo, polozky (obracene), baze */
+void AsmModule::code_destructor (CmmClass * cls)
+{
+   CmmSimpleDecl * dtor = user_destructor (cls);
+   CmmSimpleDecl * defn = dtor == nullptr ? nullptr : definition (cls, dtor);
+   Sequence <CmmSimpleDecl *> params;
+   cpp_abi_params = false;
+   frame_size = frame_of (nullptr, defn != nullptr ? defn->body : nullptr, true, params);
+   cur_result = nullptr;
+   cur_ref = false;
+   int l = dtor_label (cls);
+   func_local = defn == nullptr || ! defn->method_implementation;
+   func_weak = false;
+   func_prologue (l, label_text [l]);
+   store_params (params, true);
+   ret_label = new_label ();
+
+   if (has_vptr (cls))
+   {
+      // virtualni metody v tele destruktoru: tato trida (ne odvozena)
+      load_this (rax);
+      Memory vt; vt.base = NO_REG; vt.label = vtable_label (cls);
+      a_lea (rcx, vt);
+      Memory m = mem_reg (rax); m.offset = vptr_offset (cls);
+      a_store (m, rcx);
+   }
+
+   if (defn != nullptr && defn->body != nullptr)
+      code_stat (defn->body);
+   a_bind (ret_label);   // return v tele destruktoru: polozky a baze se zrusi
+
+   Sequence <CmmSimpleDecl *> fields;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * field = item->toSimpleDecl ())
+         if (is_field (field) && ! is_ref_decl (field))
+            fields.add (field);
+   for (size_t i = fields.size (); i > 0; i--)
+   {
+      CmmSimpleDecl * field = fields [i - 1];
+      desc_decl (field);   // popis polozky (emit_descs) vznika zde - poradi navesti
+      if (object_needs (field->item_type, false))
+      {
+         ObjLoc loc;
+         loc.in_this = true;
+         loc.off = field_offset (field);
+         destruct_object (loc, field->item_type);
+      }
+   }
+   CmmClass * base = base_class (cls);
+   if (base != nullptr && cpp_base_class_common (cls) != nullptr)
+      cpp_derived_dtor (cls);   // destruktor baze C++ (D1)
+   else if (base != nullptr && has_dtor_function (base))
+   {
+      SelfArg self;
+      self.mode = SELF_THIS;
+      Sequence <CmmExpr *> none;
+      CallTarget target;
+      target.kind = CALL_LABEL;
+      target.label = dtor_label (base);
+      emit_call (self, none, nullptr, target, ALL_REGS);
+   }
+   func_epilogue ();
+   this_var = nullptr;
+}
+
+void AsmModule::code_class (CmmClass * cls)
+{
+   class_layout (cls);
+   Sequence <CmmSimpleDecl *> ctors;
+   constructors (cls, ctors);
+   // oddeleny preklad: konstruktor / destruktor deklarovany ve tride bez definice v tomto
+   // souboru (T::T () v jinem souboru) se negeneruje - navesti je extern
+   if (needs_ctor (cls))
+   {
+      if (ctors.size () == 0) code_constructor (cls, nullptr, 0);
+      for (int i = 0; i < ctors.size (); i++)
+         if (definition (cls, ctors.get (i)) != nullptr)
+            code_constructor (cls, ctors.get (i), i);
+         else
+            ctor_label (cls, i);   // jen navesti (volani)
+   }
+   CmmSimpleDecl * user_dtor = user_destructor (cls);
+   if (has_dtor_function (cls) && (user_dtor == nullptr || definition (cls, user_dtor) != nullptr))
+      code_destructor (cls);
+
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+         if (decl->is_function && ! is_ctor_decl (decl) && ! is_dtor_decl (decl) && ! is_pure (decl))
+         {
+            CmmSimpleDecl * defn = definition (cls, decl);
+            if (defn != nullptr && defn->body != nullptr)
+               code_method (cls, decl, defn);
+         }
+   if (cpp_base_class_common (cls) != nullptr)
+      cpp_derived_thunks (cls);   // D1, D0 pro vtable (instr-asm-cpp.inc)
+}
+
+/* ======================================================================
+
+   Globalni promenne
+
+   ====================================================================== */
+
+void AsmModule::global_variable (CmmSimpleDecl * decl, bool local_static)
+{
+   AsmVar * v = new AsmVar;
+   v->global = true;
+   v->is_array = is_array_type (decl->item_type);
+   v->label = new_label ();
+   a_symbol (v->label, local_static ? "S_" + decl->item_name + "_" + IntToStr (v->label) : decl->item_name, false);
+   decl->addr = v;
+   data_vars.add (decl);
+   data_static.add (local_static);
+}
+
+void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
+{
+   if (is_real_type (type))
+   {
+      // double, float: 64bitovy obraz (float zaokrouhleny)
+      double d;
+      if (! const_double (e, d)) fail ("Global initializer must be constant");
+      if (is_float_type (type))
+      {
+         // float: 4 bajty (little endian)
+         float f = (float) d;
+         int bits = 0;
+         memcpy (&bits, &f, 4);
+         for (int i = 0; i < 4; i++) a_data_b ((bits >> (8 * i)) & 0xFF);
+      }
+      else
+         a_data_q (double_bits (d, false));
+      return;
+   }
+   long long v;
+   if (const_value (e, v))
+   {
+      v = c_int_fit (v, type);   // bool b = 256 => 1, char c = 300
+      if (size == 8) a_data_q (v);
+      else
+         for (long i = 0; i < size; i++) a_data_b ((v >> (8 * i)) & 0xFF);   // short, int (little endian)
+      return;
+   }
+   if (e->kind == stringValue)
+   {
+      int n = new_label ();
+      a_string_const (n, string_text (e->toStringValue ()));
+      a_data_q_label (n);
+      return;
+   }
+   if (e->kind == addrExpr)
+      if (AsmVar * var = var_of (e->toAddrExpr ()->param->item_decl))
+         if (var->global)
+         {
+            a_data_q_label (var->label);
+            return;
+         }
+   if (e->kind == simpleName)
+   {
+      string name = get_simple_name (e);
+      if (is_defined_function (name)) { a_data_q_label (func_label (name)); return; }
+      if (CmmSimpleDecl * f = convSimpleDecl (e->item_decl))
+         if (f->is_function) { a_data_q_extern (name); return; }   // funkce z knihovny (puts)
+      if (AsmVar * var = var_of (e->item_decl))
+         if (var->global && var->is_array) { a_data_q_label (var->label); return; }
+   }
+   fail ("Global initializer must be constant");
+}
+
+/* data globalni promenne podle typu a inicializace (i vnorene - pole struktur
+   { { A, "a" }, { B, "b" } }); vypise nejvyse size bajtu, vraci pocet vypsanych */
+long AsmModule::global_data (CmmType * type, CmmInitItem * init, long size)
+{
+   long used = 0;
+   if (CmmInitList * list = init->toInitList ())
+   {
+      if (is_array_type (type))
+      {
+         CmmType * et = elem_type (type);
+         long es = type_size (et);
+         for (CmmInitItem * it = list->first; it != nullptr && used + es <= size; it = it->next)
+         {
+            long n = global_data (et, it, es);
+            if (n < es) a_data_zero (es - n);
+            used += es;
+         }
+      }
+      else if (CmmClass * cls = class_of_type (type))
+      {
+         // polozky v poradi deklarace na svych posunech (jako init_local)
+         CmmInitItem * it = list->first;
+         if (cls->members != nullptr)
+            for (CmmItem * item = cls->members->first; item != nullptr && it != nullptr; item = item->next)
+               if (CmmSimpleDecl * f = item->toSimpleDecl ())
+                  if (is_field (f))
+                  {
+                     long off = field_offset (f);
+                     if (off > used) { a_data_zero (off - used); used = off; }
+                     long fs = decl_size (f);
+                     used += global_data (f->item_type, it, fs);
+                     it = it->next;
+                  }
+      }
+      else if (list->first != nullptr)
+         used = global_data (type, list->first, size);   // int x = { 5 };
+      return used;
+   }
+   CmmInitSimple * s = init->toInitSimple ();
+   if (s == nullptr) return 0;
+   CmmExpr * e = s->inner_expr;
+   if (is_array_type (type) && e->kind == stringValue)
+   {
+      // char t [] = "abc";  (i polozka struktury)
+      string text = string_text (e->toStringValue ());
+      a_data_string (text);
+      return string_literal_bytes (e->toStringValue ()).length () + 1;
+   }
+   long n = scalar_size (type);   // double 8, float 4
+   global_init (e, n, type);
+   return n;
+}
+
+/* ======================================================================
+
+   Program
+
+   ====================================================================== */
+
+/* deklarace staticke polozky ve tride (k definici int T::x = 1;) */
+static CmmSimpleDecl * member_decl (CmmClass * cls, string name)
+{
+   if (cls != nullptr && cls->members != nullptr)
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * d = item->toSimpleDecl ())
+            if (d->item_name == name && is_static_field (d))
+               return d;
+   return nullptr;
+}
+
+void AsmModule::collect (CmmItemSect * list, Sequence <CmmSimpleDecl *> & funcs, Sequence <CmmSimpleDecl *> & vars)
+{
+   for (CmmItem * item = list->first; item != nullptr; item = item->next)
+   {
+      if (from_system (item)) continue;
+      if (CmmNamespace * ns = item->toNamespace ())
+      {
+         if (ns->members != nullptr) collect (ns->members, funcs, vars);
+      }
+      else if (CmmExtern * ext = item->toExtern ())
+      {
+         // extern "C" { ... }; extern int x; (promenna z jineho souboru - bez dat)
+         if (ext->members != nullptr) collect (ext->members, funcs, vars);
+         if (ext->inner_declaration != nullptr)
+         {
+            CmmSimpleDecl * d = ext->inner_declaration->toSimpleDecl ();
+            if (d != nullptr && ! d->is_function && ! is_func_decl (d) && d->init == nullptr)
+            {
+               extern_vars.store (d, true);
+               extern_decls.add (d);
+               if (d->continue_block != nullptr)
+                  for (CmmItem * c = d->continue_block->first; c != nullptr; c = c->next)
+                     if (CmmSimpleDecl * d2 = c->toSimpleDecl ()) { extern_vars.store (d2, true); extern_decls.add (d2); }
+            }
+            else if (d != nullptr && (d->is_function || is_func_decl (d)))
+            {
+               if (d->body != nullptr) funcs.add (d);   // extern "C" int main () { ... }
+            }
+         }
+      }
+      else if (CmmSimpleDecl * d = item->toSimpleDecl ())
+      {
+         if (d->skip_code) continue;
+         if (d->is_function || is_func_decl (d))
+         {
+            // metody definovane mimo tridu - u tridy (code_class)
+            if (d->method_implementation || member_class (d) != nullptr || is_ctor_decl (d) || is_dtor_decl (d))
+               continue;
+            if (d->body != nullptr) funcs.add (d);
+         }
+         else if (d->method_implementation || member_class (d) != nullptr)
+         {
+            // int T::count = 0;
+            CmmSimpleDecl * m = member_decl (member_class (d), d->item_name);
+            if (m != nullptr) static_field_defined.store (m, true);
+            if (m != nullptr && simple_init (d) != nullptr) static_field_inits [m] = simple_init (d);
+         }
+         else if (d->kind != constructorDecl)
+         {
+            long long v;
+            // const int N = 8 - jen hodnota; const char * p = ... je promenna (konstantni je cil ukazatele)
+            if (d->type_spec != nullptr && is_const_spec (d->type_spec) && ! is_array_type (d->item_type) &&
+                ! is_pointer_type (d->item_type) &&
+                const_value (simple_init (d), v))
+               continue; // const int N = 8; - jen hodnota
+            vars.add (d);
+            if (d->continue_block != nullptr)
+               for (CmmItem * c = d->continue_block->first; c != nullptr; c = c->next)
+                  if (CmmSimpleDecl * d2 = c->toSimpleDecl ())
+                     vars.add (d2);
+         }
+      }
+      else if (CmmClass * cls = item->toClass ())
+      {
+         if (cls->template_decl == nullptr && cls->members != nullptr)
+            all_classes.add (cls);
+      }
+   }
+}
+
+/* methods of classes of library headers defined in the main file (QSize::scale in qsize.cpp:
+   the source of the library itself is compiled): code with the symbol of C++; this and the
+   members by the computed layout of the class */
+/* call of a function of C++ by its symbol: the code compiled in this unit (method of a library
+   class defined in the main file, static inline function or template instance of a header),
+   otherwise an external symbol */
+void AsmModule::cpp_call_symbol (string symbol)
+{
+   if (lib_symbol_labels.contains (symbol)) a_call_label (lib_symbol_labels.get (symbol));
+   else if (cmm_lib_dirs.size () > 0 && func_labels.contains (symbol)) a_call_label (func_labels.get (symbol));
+   else a_call_extern (symbol);
+}
+
+void AsmModule::code_lib_methods (bool labels_only)
+{
+   for (int i = 0; i < cpp_classes.size (); i ++)
+   {
+      CmmClass * cls = complete_class (cpp_classes [i]);
+      if (cls == nullptr || cls->members == nullptr || cls->implementation_list.size () == 0) continue;
+      if (! cmm_lib_file (cls->src_file)) continue;
+      // every definition in the main file: the declaration in the class with the same symbol
+      // (names are not enough: overloads, operators - the declaration of a header keeps operator>>)
+      for (int k = 0; k < cls->implementation_list.size (); k ++)
+      {
+         CmmSimpleDecl * defn = cls->implementation_list.get (k);
+         if (defn->body == nullptr || cmm_lib_file (defn->src_file)) continue;   // inline in a header: not our code
+         if (defn->template_decl != nullptr) continue;
+         if (is_ctor_decl (defn) || is_dtor_decl (defn))
+         {
+            // T::T (...) { }, T::~T () { }: C1 and C2 (D2, D1 and D0) are the same code - no virtual bases
+            string csym = cpp_lib_symbol (defn);
+            LibLayout * cl = cpp_lib_layout (cls);
+            if (csym == "" || cl == nullptr || cl->state != LL_OK)
+            {
+               if (labels_only && getenv ("CMM_LIB_VERBOSE") != nullptr)
+                  info ("constructor / destructor of " + cls->item_name + " not compiled: no symbol or layout");
+               continue;
+            }
+            if (labels_only) continue;
+            if (is_dtor_decl (defn)) code_lib_dtor (cls, defn, csym);
+            else code_lib_ctor (cls, defn, csym);
+            continue;
+         }
+         string sym = cpp_lib_symbol (defn);
+         CmmSimpleDecl * decl = nullptr;
+         if (sym != "")
+            for (CmmItem * item = cls->members->first; item != nullptr && decl == nullptr; item = item->next)
+               if (CmmSimpleDecl * d = item->toSimpleDecl ())
+                  if (d != defn && d->is_function && d->template_decl == nullptr && cpp_lib_symbol (d) == sym)
+                     decl = d;
+         if (decl == nullptr)
+         {
+            if (labels_only && getenv ("CMM_LIB_VERBOSE") != nullptr)
+               info ("method " + cls->item_name + "::" + defn->item_name + " not compiled: no declaration with the symbol " + sym);
+            continue;
+         }
+         if (labels_only) lib_symbol_labels.store (sym, method_label (cls, decl));
+         else code_method (cls, decl, defn);
+      }
+   }
+}
+
+void AsmModule::code_program (CmmItemSect * decl_list)
+{
+   cpp_collect_common (decl_list);   // tridy C++ z extern "C++" (cpp-common.cc)
+   Sequence <CmmSimpleDecl *> funcs;
+   Sequence <CmmSimpleDecl *> vars;
+   collect (decl_list, funcs, vars);
+
+   for (int i = 0; i < funcs.size (); i++)
+   {
+      // function of a library header compiled here (static inline, template instance): its
+      // label is its symbol of C++ - overloads have different labels, calls find it
+      if (cmm_lib_dirs.size () > 0 && cmm_lib_file (funcs.get (i)->src_file))
+      {
+         string sym = cpp_lib_symbol (funcs.get (i));
+         if (sym != "") funcs.get (i)->item_name = sym;
+      }
+      string name = funcs.get (i)->item_name;
+      label_names [name] = 1;   // jmena funkci se nemeni (main, ...)
+      int l = new_label ();
+      func_labels.store (name, l);
+      a_symbol (l, name, true);
+   }
+
+   // tabulka funkci fini (destruktory statickych a globalnich objektu na konci main)
+   for (size_t i = 0; i < all_classes.size (); i++)
+      if (needs_dtor (all_classes [i])) use_fini = true;
+   if (use_fini)
+   {
+      fini_tab = named_label ("cm_fini_tab", false);
+      fini_count = named_label ("cm_fini_count", false);
+   }
+
+   for (int i = 0; i < vars.size (); i++)   // globalni objekt tridy C++ s destruktorem
+      if (class_of_type (vars.get (i)->item_type) != nullptr && is_cpp_class (class_of_type (vars.get (i)->item_type)) &&
+          vars.get (i)->item_type->toPointerDeclarator () == nullptr && ! use_fini)
+      {
+         use_fini = true;
+         fini_tab = named_label ("cm_fini_tab", false);
+         fini_count = named_label ("cm_fini_count", false);
+      }
+   Dictionary <string, CmmSimpleDecl *> global_defs;   // globalni promenne definovane v tomto souboru
+   for (int i = 0; i < vars.size (); i++)
+   {
+      CmmSimpleDecl * d = vars.get (i);
+      global_variable (d);
+      global_defs [d->item_name] = d;
+      bool aggregate_init = d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr;
+      if (! is_ref_decl (d) && ! aggregate_init &&
+          (object_needs (d->item_type, true) || object_needs (d->item_type, false)))
+         global_objects.add (d);
+   }
+
+   // extern bool x; (hlavicka) a definice bool x = ...; ve stejnem souboru - jedna
+   // promenna (extern deklarace dostane adresu definice, neni externi symbol)
+   for (int i = 0; i < extern_decls.size (); i++)
+   {
+      CmmSimpleDecl * e = extern_decls.get (i);
+      if (global_defs.contains (e->item_name) && e->addr == nullptr)
+         e->addr = global_defs [e->item_name]->addr;
+   }
+
+   if (cmm_lib_dirs.size () > 0) code_lib_methods (true);   // labels first: calls between the methods
+   for (size_t i = 0; i < all_classes.size (); i++)
+      code_class (all_classes [i]);
+   if (cmm_lib_dirs.size () > 0) code_lib_methods (false);
+
+   for (int i = 0; i < funcs.size (); i++)
+      code_function (funcs.get (i));
+
+   for (int i = 0; i < pending_fini.size (); i++)
+   {
+      Sequence <DtorVar> objects;
+      for (long j = i > 0 ? pending_fini_end [i - 1] : 0; j < pending_fini_end [i]; j++)
+         objects.add (pending_objects [j]);
+      code_fini (pending_fini [i], label_text [pending_fini [i]], objects);
+   }
+
+   /* tabulky virtualnich metod: [info, sloty]; ciste virtualni => cm_pure_virtual (abort) */
+   Sequence <CmmClass *> vt_classes;
+   for (size_t i = 0; i < all_classes.size (); i++)
+      if (has_vptr (all_classes [i])) vt_classes.add (all_classes [i]);
+   Sequence <int> vt_slots;        // sloty vsech tabulek za sebou
+   Sequence <int> vt_start;        //   zacatek tabulky trid vt_classes [k]
+   for (int k = 0; k < vt_classes.size (); k++)
+   {
+      CmmClass * cls = vt_classes [k];
+      vt_start.add (vt_slots.size ());
+      for (int i = 0; i < cls->virtual_count; i++)
+      {
+         CmmSimpleDecl * impl = cls->virtual_methods.get (i);
+         if (is_dtor_decl (impl))
+            vt_slots.add (dtor_label (cls));
+         else if (is_pure (impl))
+         {
+            if (pure_label == 0) pure_label = named_label ("cm_asm_pure_virtual", true);
+            vt_slots.add (pure_label);
+         }
+         else
+            vt_slots.add (method_label (member_class (impl), impl));
+      }
+   }
+   vt_start.add (vt_slots.size ());
+   if (pure_label != 0)
+   {
+      func_local = true;
+      func_weak = false;
+      a_func_begin (pure_label, label_text [pure_label]);
+      a_op_ri (OP_SUB, rsp, 8);
+      a_call_extern ("abort");
+   }
+   for (int i = 0; i < vthunk_order.size (); i++)   // &T::f virtualni metody (method_value_label)
+   {
+      CmmSimpleDecl * f = vthunk_order.get (i);
+      CmmClass * intro = intro_class (member_class (f), f->virtual_index);
+      int l = vthunk_labels [f];
+      func_local = true;
+      func_weak = false;
+      a_func_begin (l, label_text [l]);
+      a_push (rbp);
+      a_mov_rr (rbp, rsp);
+      // this v rdi (rsi, je-li vysledek objekt): vptr, slot tabulky
+      Memory m = mem_reg (PARAM_REGS [returns_object (f) ? 1 : 0]);
+      m.offset = vptr_offset (intro);
+      a_load (r11, m);
+      Memory s = mem_reg (r11);
+      s.offset = 8 * (f->virtual_index + 1);
+      a_load (r11, s);
+      a_call_r (r11);
+      a_leave ();
+      a_ret ();
+   }
+
+   /* data globalnich promennych (po kodu - staticke lokalni promenne) */
+   for (int i = 0; i < data_vars.size (); i++)
+   {
+      CmmSimpleDecl * decl = data_vars.get (i);
+      AsmVar * v = var_of (decl);
+      long size = decl_size (decl);
+      // static a const (C++: vnitrni vazba - const string x = ... v hlavicce) - jen v souboru;
+      // const s predchozi deklaraci extern (asm/reg.h: extern const char RegTable [] ...) - vnejsi vazba
+      CmmSimpleDecl * dv = data_vars.get (i);
+      bool internal = is_static_decl (dv) || (dv->type_spec != nullptr && is_const_spec (dv->type_spec));
+      if (internal && ! is_static_decl (dv))
+         for (int k = 0; k < extern_decls.size (); k++)
+            if (extern_decls.get (k)->item_name == dv->item_name) internal = false;
+      a_data_begin (v->label, ! data_static.get (i) && ! internal);
+      CmmInitItem * init = decl->init != nullptr ? decl->init->value : nullptr;
+      if (data_static.get (i) && lazy_static (decl)) init = nullptr;   // hodnota az pri prvnim pruchodu
+      long used = 0;
+      // seznam { ... } i pro tridy (agregat bez konstruktoru - pole struktur s string)
+      if (init != nullptr && (! is_object_type (decl->item_type) || init->toInitList () != nullptr))
+      {
+         if (init->toInitSimple () != nullptr && ! v->is_array &&
+             init->toInitSimple ()->inner_expr->kind != stringValue)
+         {
+            global_init (init->toInitSimple ()->inner_expr, size, decl->item_type);
+            used = size;
+         }
+         else
+            used = global_data (decl->item_type, init, size);
+      }
+      if (size > used) a_data_zero (size - used);
+   }
+
+   for (size_t k = 0; k < vt_classes.size (); k++)
+   {
+      a_data_begin (vtable_label (vt_classes [k]), false);
+      a_data_q_label (class_info_label (vt_classes [k]));   // popis tridy pro dynamic_cast
+      for (int i = vt_start [k]; i < vt_start [k + 1]; i++)
+         a_data_q_label (vt_slots [i]);
+   }
+
+   emit_descs ();   // popisy typu cm_Type
+
+   // popisy trid { jmeno, baze } (i baze bez virtualnich metod)
+   for (size_t k = 0; k < info_order.size (); k++)
+   {
+      CmmClass * cls = info_order [k];
+      int name = new_label ();
+      a_string_const (name, "\"" + cls->item_name + "\"");
+      a_data_begin (info_labels [cls], false);
+      a_data_q_label (name);
+      CmmClass * base = base_class (cls);
+      if (base != nullptr) a_data_q_label (info_labels [base]); else a_data_q (0);
+   }
+
+   /* staticke polozky: static const int max = 4 * 1024; (hodnota ve tride) - v kazdem
+      souboru; int T::x = 1; - globalni data v souboru s definici; jinak extern */
+   for (int k = 0; k < static_field_order.size (); k++)
+   {
+      CmmSimpleDecl * field = static_field_order [k];
+      CmmExpr * in_class = simple_init (field);
+      bool defined = static_field_defined.contains (field);
+      if (! defined && in_class == nullptr) continue;   // definice v jinem souboru
+      long size = (decl_size (field) + 7) / 8 * 8;
+      a_data_begin (static_field_labels [field], defined);
+      CmmExpr * init = static_field_inits.contains (field) ? static_field_inits [field] : in_class;
+      if (init != nullptr && ! is_aggregate (field->item_type))
+      {
+         global_init (init, 8, field->item_type);
+         size -= 8;
+      }
+      if (size > 0) a_data_zero (size);
+   }
+
+   for (size_t i = 0; i < guard_labels.size (); i++)
+   {
+      a_data_begin (guard_labels [i], false);
+      a_data_q (0);
+   }
+
+   if (use_fini)
+   {
+      a_data_begin (fini_count, false);
+      a_data_q (0);
+      a_data_begin (fini_tab, false);
+      a_data_zero (8 * (fini_sites > 0 ? fini_sites : 1));
+   }
+}
+
+/* ---------------------------------------------------------------------- */
+
+#include "instr-asm-cpp.inc"   // tridy C++ (Qt): vykonani planu z cpp-common.cc
+
+CLOSE_NAMESPACE
+
+// kate: indent-width 1; show-tabs true; replace-tabs true; remove-trailing-spaces all

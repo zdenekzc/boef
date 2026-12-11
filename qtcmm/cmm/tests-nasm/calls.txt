@@ -1,0 +1,7 @@
+held 187
+nested 625
+six 91 441
+fib 610 6765 fact 3628800 gcd 21 ack 9
+deep 199392
+mix 142
+div 70

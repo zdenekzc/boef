@@ -1,0 +1,65 @@
+using namespace std;
+class Num
+{
+public :
+   int v;
+   Num (int a)
+   {
+      v = a;
+   }
+   ~ Num ()
+   {
+      printf ("~Num %d\n", v);
+   }
+
+   Num operator_add (const Num & o) const
+   {
+      {
+         Num cm_t7 (v + o.v);
+         {
+            __return_value = cm_t7;
+            __destroy (cm_t7);
+            return __return_value;
+         }
+      }
+   }
+};
+
+int twice (int x)
+{
+   return 2 * x;
+}
+
+double twice__d (double x)
+{
+   return 2 * x;
+}
+
+Num make (bool c)
+{
+   Num a (1);
+   Num b (2);
+   Num cm_q1;
+   if (c)
+      __init (cm_q1, a.operator_add (b));
+   else
+      __init (cm_q1, Num (7));
+   {
+      __return_value = cm_q1;
+      __destroy (cm_q1);
+      __destroy (b);
+      __destroy (a);
+      return __return_value;
+   }
+}
+
+int main ()
+{
+   Num s = make (true);
+   printf ("%d", s.v), printf (" "), printf ("%d", twice (3)), printf (" "), printf ("%g", twice__d (1.5)), printf ("\n");
+   {
+      int cm_ret1 = 0;
+      __destroy (s);
+      return cm_ret1;
+   }
+}

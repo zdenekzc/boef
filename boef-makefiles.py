@@ -404,6 +404,11 @@ def source_modules (base_dir) :
    d.rule ("test-cmm", "", "sh tests/01-cmm-pasm.sh", "$(MAKE) -C cmm test-self", phony = True)
    d.rule ("test", "all", "$(MAKE) test-cmm", phony = True)
 
+   # qtcmm - prekladac cmm z /abc/qt-headers (cteni Qt 5 hlavicek pres -isystem,
+   # kompilace casti Qt 4); samostatny strom s vlastnim compiler-makefiles.py,
+   # stavi se zvlast (make qtcmm), testy: make -C qtcmm/cmm quick
+   d.rule ("qtcmm", "", "$(MAKE) -C qtcmm", phony = True)
+
    d.clean_dir ("$(top_srcdir)/_build")  # objekty a vystupy testu
 
    # -- asm: assembler pasm a knihovna libpasm.a --

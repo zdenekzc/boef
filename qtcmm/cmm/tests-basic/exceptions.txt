@@ -1,0 +1,23 @@
+ok 0
+ok 1
+ok 2
+int 30
+double 2.5
+ok 5
+s 8
+guard 2
+guard 1
+guard 0
+~guard 0
+~guard 1
+~guard 2
+fault 42
+handled 1 -30
+rethrow
+outer 30
+nested 2.5
+loop 2
+k 2
+string text
+base 7
+calls 22

@@ -1,0 +1,31 @@
+ctor 1
+ctor 2
+in block 1 5
+dtor 2
+ctor 3
+end of blocks
+dtor 3
+dtor 1
+blocks 6
+ctor 10
+loop 1
+dtor 10
+ctor 11
+dtor 11
+ctor 12
+loop 3
+dtor 12
+ctor 13
+dtor 13
+loops 4
+ctor 20
+ctor 21
+dtor 21
+dtor 20
+early 6
+ctor 20
+dtor 20
+early0 -1
+ctor 30
+dtor 30
+goto 0

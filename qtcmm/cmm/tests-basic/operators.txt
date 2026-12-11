@@ -1,0 +1,8 @@
+and 8
+or 13
+xor 14
+shl 56
+shr 7
+ptr 6 5
+assign 8
+arg 10

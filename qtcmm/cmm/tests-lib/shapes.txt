@@ -1,0 +1,13 @@
+Point x
+Point y
+Block at
+Block size
+Block after
+Shape area
+Shape move
+Shape grid
+Shape each
+Shape emit_all
+Private ref
+Circle area
+Circle row

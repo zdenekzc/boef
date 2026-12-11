@@ -1,0 +1,13 @@
+k 0: x 7 s 103 get 7
+  made yes
+k 1: x 2 s 110 get 2
+  made yes
+k 2: x 10 s 110 get 8
+  made yes
+pick 1 5
+both 11
+k 0: 0 1 1 made 2
+k 1: 1 1 0 made 1
+loops 33 1
+table 31 35
+live 4

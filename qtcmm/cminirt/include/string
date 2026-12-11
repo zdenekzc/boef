@@ -1,0 +1,5 @@
+/* string - std::string pro C--: trida C-- z lib/cmm-containers.h (lib/cmm-string-rc.h,
+   --plain-string lib/cmm-string.h), vlozena predehrou; tato hlavicka je jen pro #include <string>. */
+#ifndef CMM_STD_STRING
+#define CMM_STD_STRING
+#endif

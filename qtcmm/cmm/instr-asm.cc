@@ -1,0 +1,2062 @@
+#include "instr-asm.h"
+
+#include "conv.h"
+#include "cmm_data.hpp"
+#include "comp.h" // convExpr
+#include "cmm-classes.h" // tridy (spolecne s c2c.cc a llvm-ir.cc)
+
+#include <iostream>
+// #include <fstream>
+// #include <sstream>
+#include <cassert>
+#include <cstring> // memcpy
+#include <functional>
+
+#include <dlfcn.h> // dlsym
+#include <cstdlib> // getenv, strtol, strtoll (pred pouzitim - c-mini)
+
+/* symbol pro preklad do pameti (asmjit, asm64): knihovny z CMM_LOAD (seznam oddeleny ':',
+   napr. ../_build/qt5/qt5-inline.so s knihovnami Qt) se nahraji pri prvnim hledani */
+static bool asm_libs_loaded = false;
+
+void * asm_extern_symbol (string name)
+{
+   if (! asm_libs_loaded)
+   {
+      asm_libs_loaded = true;
+      char * env = getenv ("CMM_LOAD");
+      if (env != nullptr)
+      {
+         string list = env;
+         string item = "";
+         for (int i = 0; i <= (int) list.length (); i++)
+            if (i == (int) list.length () || list [i] == ':')
+            {
+               if (item != "" && dlopen (item.c_str (), RTLD_NOW | RTLD_GLOBAL) == nullptr)
+                  fprintf (stderr, "cmm: error: Cannot load library %s (CMM_LOAD)\n", item.c_str ());
+               item = "";
+            }
+            else
+               item += list [i];
+      }
+   }
+   void * sym = cm_host_symbol (name.c_str ());   // cminirt v cmm.bin (cm_copy, ...)
+   if (sym == nullptr) sym = dlsym (RTLD_DEFAULT, name.c_str ());
+   return sym;
+}
+#include "inf.h" // error
+#include "textio.h" // recallFileName
+
+using namespace std;
+
+OPEN_NAMESPACE
+
+#include "instr-asm-impl.h"   // helpers shared by instr-asm*.cc (docs/refactoring.md R7)
+
+
+
+CmmExpr * simple_stat_to_expr (CmmItem * item)
+{
+    CmmExpr * result = nullptr;
+    CmmSimpleStat * simple_stat = item->toSimpleStat ();
+    if (item != nullptr)
+    {
+       result = simple_stat->inner_expr->toExpr();
+    }
+    return result;
+}
+
+CmmExpr * get_index (CmmIndexExpr * index_expr)
+{
+    CmmExpr * result = convExpr (index_expr->param_list->first);
+    assert (result != nullptr && "Missing index");
+    return result;
+}
+
+/* ---------------------------------------------------------------------- */
+
+string reg_name (int reg)
+{
+   string result;
+   switch (reg)
+   {
+      case rax: result = "rax"; break;
+      case rcx: result = "rcx"; break;
+      case rdx: result = "rdx"; break;
+      case rbx: result = "rbx"; break;
+      case rsp: result = "rsp"; break;
+      case rbp: result = "rbp"; break;
+      case rsi: result = "rsi"; break;
+      case rdi: result = "rdi"; break;
+      default:  result = "r" + IntToStr (reg); break;
+   }
+   return result;
+}
+
+string reg8_name (int reg)
+{
+   string result;
+   switch (reg)
+   {
+      case rax: result = "al"; break;
+      case rcx: result = "cl"; break;
+      case rdx: result = "dl"; break;
+      case rbx: result = "bl"; break;
+
+      case rsp: result = "spl"; break;
+      case rbp: result = "bpl"; break;
+      case rsi: result = "sil"; break;
+      case rdi: result = "dil"; break;
+
+      default:  result = "r" + IntToStr (reg) + "b"; break;
+   }
+   return result;
+}
+
+string reg16_name (int reg)
+{
+   string result;
+   switch (reg)
+   {
+      case rax: result = "ax"; break;
+      case rcx: result = "cx"; break;
+      case rdx: result = "dx"; break;
+      case rbx: result = "bx"; break;
+      case rsp: result = "sp"; break;
+      case rbp: result = "bp"; break;
+      case rsi: result = "si"; break;
+      case rdi: result = "di"; break;
+      default:  result = "r" + IntToStr (reg) + "w"; break;
+   }
+   return result;
+}
+
+string reg32_name (int reg)
+{
+   string result;
+   switch (reg)
+   {
+      case rax: result = "eax"; break;
+      case rcx: result = "ecx"; break;
+      case rdx: result = "edx"; break;
+      case rbx: result = "ebx"; break;
+      case rsp: result = "esp"; break;
+      case rbp: result = "ebp"; break;
+      case rsi: result = "esi"; break;
+      case rdi: result = "edi"; break;
+      default:  result = "r" + IntToStr (reg) + "d"; break;
+   }
+   return result;
+}
+
+string reg_set (int regs)
+{
+    string result;
+    for (int t = 0; t <= 15; t++)
+        if ((regs & 1<<t) != 0)
+        {
+            if (result != "") result += " ";
+            result += reg_name (t);
+        }
+   return result;
+}
+
+/* ---------------------------------------------------------------------- */
+
+#if 0
+#include <stdio.h>
+
+void print (int a)
+{
+    // cout << "Result is " << a << endl;
+    printf ("Result is %d \n", a);
+}
+
+void example (long a, long b, long c, long d, long e, long f, long g, long h)
+{
+    printf ("%ld %ld %ld %ld %ld %ld %ld %ld \n", a, b, c, d, e, f, g, h);
+}
+#endif
+
+/* ======================================================================
+
+   AsmModule - spolecny generator kodu x86-64 (instr-nasm.cc, instr-asmjit.cc)
+
+   ====================================================================== */
+
+/* ---------------------------------------------------------------------- */
+
+AsmModule::AsmModule () :
+   lab_cnt (0),
+   depth (0),
+   ret_label (0),
+   frame_size (0),
+   this_var (nullptr),
+   pure_label (0),
+   fini_tab (0),
+   fini_count (0),
+   fini_sites (0),
+   use_fini (false),
+   global_fini (0),
+   cur_result (nullptr),
+   cur_ref (false),
+   cpp_temp_base (0),
+   cpp_temp_size (0),
+   cpp_temp_used (0),
+   wide_int (cmm_wide_int)
+{
+}
+
+void AsmModule::fail (string msg)
+{
+   error (msg);
+}
+
+bool AsmModule::from_system (CmmBasic * item)
+{
+   string name = recallFileName (item->src_file);
+   for (int i = 0; i < system_dirs.size (); i++)
+   {
+      string dir = system_dirs.get (i);
+      if (name.length () > dir.length () && name.substr (0, dir.length ()) == dir)
+         return true;
+   }
+   return false;
+}
+
+/* ======================================================================
+
+   Konstanty
+
+   ====================================================================== */
+
+bool AsmModule::enum_value (CmmEnumItem * item, long long & v)
+{
+   return enum_item_value (item, v, this);   // cmm-classes.cc (sizeof - size_of)
+}
+
+/* celociselna konstanta (cmm-classes.cc); sizeof - velikosti tohoto generatoru */
+bool AsmModule::const_value (CmmExpr * expr, long long & v)
+{
+   return const_int_value (expr, v, this);
+}
+
+/* sizeof v konstante: rozlozeni jako v C (cmm-classes.cc) */
+bool AsmModule::size_of (CmmSizeofExpr * e, long long & v)
+{
+   return c_sizeof (e, v);
+}
+
+/* konstanta v plovouci carce (i cela cisla): 2.5, 1e3, 1.25f, -2.5, (double) 3 */
+bool AsmModule::const_double (CmmExpr * e, double & v)
+{
+   if (e == nullptr) return false;
+   CmmKind kind = e->kind;
+   if (kind == realValue)
+   {
+      string text = e->toRealValue ()->value;
+      while (text.length () > 0 && strchr ("fFlL", text [text.length () - 1]) != nullptr)
+         text = text.substr (0, text.length () - 1);
+      v = strtod (text.c_str (), nullptr);
+      return true;
+   }
+   if (kind == subexprExpr) return const_double (e->toSubexprExpr ()->param, v);
+   if (kind == castExpr) return const_double (e->toCastExpr ()->right, v);
+   if (kind == plusExpr || kind == minusExpr)
+   {
+      if (! const_double (e->toUnaryExpr ()->param, v)) return false;
+      if (kind == minusExpr) v = -v;
+      return true;
+   }
+   long long i;
+   if (const_value (e, i)) { v = (double) i; return true; }
+   return false;
+}
+
+/* hodnota v registru r z typu from na typ to (cela cisla <=> double, float) */
+void AsmModule::convert (int r, CmmType * from, CmmType * to)
+{
+   if (from == nullptr || to == nullptr) return;
+   bool rf = is_real_type (from);
+   bool rt = is_real_type (to);
+   if (rt && ! rf)
+   {
+      if (is_pointer_type (from) || is_array_type (from)) return;
+      a_cvt_i2d (r);
+      if (is_float_type (to)) a_round_f (r);
+   }
+   else if (! rt && rf)
+   {
+      if (is_pointer_type (to) || is_array_type (to) || is_object_type (to)) return;
+      a_cvt_d2i (r);
+      if (is_char_type (to)) a_movsx8 (r);
+   }
+   else if (rt && rf && is_float_type (to) && ! is_float_type (from))
+      a_round_f (r);
+   if (is_bool_value (to) && ! is_bool_value (from))
+   {
+      // bool b = 256 => 1 (jako v C); double => bool: hodnota uz prevedena na cele cislo
+      a_test_rr (r, r);
+      a_setcc (C_NE, r);
+   }
+}
+
+/* typ bool (ne ukazatel) */
+bool AsmModule::is_bool_value (CmmType * type)
+{
+   CmmSimpleType * st = simple_type (type);
+   return st != nullptr && st->a_bool && ! is_pointer_type (type);
+}
+
+/* hodnota v registru r (typ from) jako double */
+void AsmModule::to_double (int r, CmmType * from)
+{
+   if (! is_real_type (from)) a_cvt_i2d (r);
+}
+
+/* velikost typu v bajtech (char 1, ostatni 8, pole) */
+long AsmModule::type_size (CmmType * type)
+{
+   return c_type_size (type);   // rozlozeni jako v C (cmm-classes.cc)
+}
+
+/* velikost promenne: pole bez meze podle inicializace (char t [] = "abc") */
+long AsmModule::decl_size (CmmSimpleDecl * decl)
+{
+   return c_decl_size (decl);   // pole bez meze podle inicializace (cmm-classes.cc)
+}
+
+/* ======================================================================
+
+   Pocitani registru: reg_count, used_regs (znicene registry), is_imm
+
+   ====================================================================== */
+
+bool AsmModule::is_lvalue_var (CmmExpr * e)
+{
+   // promenna jako operand v pameti (skalar, ne reference, ne pole, ne char)
+   if (e->kind != simpleName) return false;
+   AsmVar * v = var_of (e->item_decl);
+   return v != nullptr && ! v->is_ref && ! v->is_array && scalar_size (e->item_type) == 8;   // operand qword
+}
+
+bool AsmModule::simple_operand (CmmExpr * e)
+{
+   if (e->is_imm) return e->imm_value >= MIN_32_INT && e->imm_value <= MAX_32_INT;
+   return is_lvalue_var (e);
+}
+
+CmmExpr * AsmModule::index_of (CmmIndexExpr * ix)
+{
+   CmmItem * first = ix->param_list->first;
+   CmmExpr * e = first == nullptr ? nullptr : first->toExpr ();
+   if (e == nullptr) fail ("Missing index");
+   return e;
+}
+
+static bool is_div (CmmKind k) { return k == divExpr || k == modExpr || k == divAssignExpr || k == modAssignExpr; }
+static bool is_shift (CmmKind k) { return k == shlExpr || k == shrExpr || k == shlAssignExpr || k == shrAssignExpr; }
+
+void AsmModule::count_expr (CmmExpr * e)
+{
+   if (e == nullptr) return;
+   e->is_imm = false;
+   double dv;
+   if (e->kind == realValue && const_double (e, dv))
+   {
+      // konstanta v plovouci carce: 64bitovy obraz (float zaokrouhleny)
+      e->is_imm = true;
+      e->imm_value = double_bits (dv, is_float_type (e->item_type));
+      e->reg_count = 1;
+      e->used_regs = 0;
+      return;
+   }
+   long long v;
+   if (const_value (e, v))
+   {
+      e->is_imm = true;
+      e->imm_value = v;
+      e->reg_count = 1;
+      e->used_regs = 0;
+      return;
+   }
+
+   CmmKind kind = e->kind;
+   int need = 1;
+   int fixed = 0;
+
+   if (kind == subexprExpr)
+   {
+      CmmExpr * p = e->toSubexprExpr ()->param;
+      count_expr (p);
+      need = p->reg_count; fixed = p->used_regs;
+   }
+   else if (kind == castExpr)
+   {
+      CmmExpr * p = e->toCastExpr ()->right;
+      count_expr (p);
+      need = p->reg_count; fixed = p->used_regs;
+   }
+   else if (kind == callExpr)
+   {
+      CmmCallExpr * call = e->toCallExpr ();
+      for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)
+         if (CmmExpr * x = a->toExpr ())
+            count_expr (x);
+      count_expr (call->left);
+      need = 1;
+      fixed = CALLER;
+      if (e->item_type == nullptr)
+         e->item_type = result_type (called_decl (call));   // volani pres ukazatel na funkci
+   }
+   else if (kind == indexExpr)
+   {
+      CmmIndexExpr * ix = e->toIndexExpr ();
+      CmmExpr * left = ix->left;
+      CmmExpr * right = index_of (ix);
+      count_expr (left); count_expr (right);
+      need = ershov (left->reg_count, right->reg_count);
+      fixed = left->used_regs | right->used_regs;
+   }
+   else if (kind == plusExpr || kind == minusExpr || kind == bitNotExpr || kind == logNotExpr ||
+            kind == derefExpr || kind == addrExpr || kind == incExpr || kind == decExpr)
+   {
+      CmmExpr * p = e->toUnaryExpr ()->param;
+      count_expr (p);
+      need = p->reg_count + ((kind == incExpr || kind == decExpr) ? 1 : 0);
+      fixed = p->used_regs;
+   }
+   else if (kind == postIncExpr || kind == postDecExpr)
+   {
+      CmmExpr * p = e->toPostfixExpr ()->left;
+      count_expr (p);
+      need = p->reg_count + 1;
+      fixed = p->used_regs;
+   }
+   else if (kind == condExpr)
+   {
+      CmmAssignmentExpr * c = e->toAssignmentExpr ();
+      count_expr (c->left); count_expr (c->middle); count_expr (c->right);
+      need = max3 (c->left->reg_count, c->middle->reg_count, c->right->reg_count);
+      fixed = c->left->used_regs | c->middle->used_regs | c->right->used_regs;
+   }
+   else if (kind == logAndExpr || kind == logOrExpr || kind == commaExpr)
+   {
+      CmmBinaryExpr * b = e->toBinaryExpr ();
+      count_expr (b->left); count_expr (b->right);
+      need = max2 (b->left->reg_count, b->right->reg_count);
+      fixed = b->left->used_regs | b->right->used_regs;
+   }
+   else if (CmmBinaryExpr * b = e->toBinaryExpr ())
+   {
+      count_expr (b->left); count_expr (b->right);
+      bool real = is_real_type (b->left->item_type) || is_real_type (b->right->item_type);
+      if (simple_operand (b->right) && ! is_div (kind) && ! real)
+         need = b->left->reg_count + (kind >= assignExpr && kind <= orAssignExpr ? 1 : 0);
+      else
+         need = ershov (b->left->reg_count, b->right->reg_count);
+      fixed = b->left->used_regs | b->right->used_regs;
+      if (is_div (kind))
+      {
+         fixed |= bit (rax) | bit (rdx);
+         need = max2 (need, 2) + 2;
+      }
+      if (is_shift (kind) && ! b->right->is_imm)
+         fixed |= bit (rcx);
+      if (kind == assignExpr && is_value_type (b->left->item_type))
+      {
+         need = max2 (b->left->reg_count, b->right->reg_count) + 2;   // kopie: adresy a pomocny registr
+         if (needs_rt_copy (b->left->item_type)) fixed = CALLER;      // cm_copy, cm_set, ...
+      }
+   }
+   else if (kind == fieldExpr || kind == ptrFieldExpr)
+   {
+      CmmExpr * p = e->toAccessExpr ()->left;
+      count_expr (p);
+      need = p->reg_count; fixed = p->used_regs;
+   }
+   else if (kind == newExpr)
+   {
+      CmmNewExpr * n = e->toNewExpr ();
+      if (n->init_list != nullptr)
+         for (CmmItem * a = n->init_list->first; a != nullptr; a = a->next)
+            if (CmmExpr * x = a->toExpr ())
+               count_expr (x);
+      if (n->type1 != nullptr && n->type1->first != nullptr) count_expr (n->type1->first->value);
+      need = 1; fixed = CALLER;
+   }
+   else if (kind == deleteExpr)
+   {
+      count_expr (e->toDeleteExpr ()->param);
+      need = 1; fixed = CALLER;
+   }
+   else if (kind == modernCastExpr)
+   {
+      CmmModernCastExpr * m = e->toModernCastExpr ();
+      count_expr (m->param);
+      need = m->param->reg_count; fixed = m->param->used_regs;
+      if (m->cast_kind == dynamicCast) { need = 1; fixed = CALLER; }   // cm_dyncast
+   }
+   else if (kind == simpleName || kind == compoundName || kind == thisExpr ||
+            kind == stringValue || kind == intValue || kind == charValue || kind == realValue)
+   {
+      need = 1;
+   }
+   else
+   {
+      fail ("Unsupported expression: " + kind_to_str (kind));
+   }
+
+   if ((kind == incExpr || kind == decExpr || kind == postIncExpr || kind == postDecExpr) &&
+       is_real_type (e->item_type))
+      need += 3;   // adresa, nova hodnota, 1.0
+
+   e->reg_count = need;
+   e->used_regs = fixed;
+   if (cpp_classes.size () > 0 && (cpp_is_cpp_expr (e) || kind == newExpr || kind == deleteExpr))
+      e->used_regs = CALLER;   // volani funkce C++ (operator, prirazeni objektu)
+}
+
+/* ======================================================================
+
+   Dva podvyrazy: prvni vysledek musi prezit vypocet druheho
+
+   ====================================================================== */
+
+/* vypocte a, b; vysledky v ra, rb (ruzne, z avail);
+   exclude - registry, ktere nesmi byt ra ani rb (rax, rdx pro deleni) */
+void AsmModule::gen_pair (CmmExpr * a, CmmExpr * b, int t, int avail, int & ra, int & rb, int exclude)
+{
+   bool b_first = b->reg_count > a->reg_count;
+   CmmExpr * first = b_first ? b : a;
+   CmmExpr * second = b_first ? a : b;
+
+   int usable = avail & ~ exclude;
+   int hold = usable & ~ second->used_regs;     // prezije vypocet druheho
+   int r1 = pick (hold, (usable & bit (t)) ? t : -1);
+   int r2;
+
+   if (r1 >= 0 && pick (usable & ~ bit (r1)) >= 0)
+   {
+      gen (first, r1, avail);
+      r2 = pick (usable & ~ bit (r1), (usable & bit (t) & ~ bit (r1)) ? t : -1);
+      gen (second, r2, avail & ~ bit (r1));
+   }
+   else
+   {
+      // vysledek prvniho na zasobnik
+      int rt = pick (avail, t);
+      gen (first, rt, avail);
+      a_push (rt); depth ++;
+      r2 = pick (usable, (usable & bit (t)) ? t : -1);
+      if (r2 < 0) fail ("No register available");
+      gen (second, r2, avail);
+      r1 = pick (usable & ~ bit (r2));
+      if (r1 < 0) fail ("No register available");
+      a_pop (r1); depth --;
+   }
+
+   ra = b_first ? r2 : r1;
+   rb = b_first ? r1 : r2;
+}
+
+/* ======================================================================
+
+   Adresy (l-hodnoty)
+
+   ====================================================================== */
+
+Memory AsmModule::var_mem (AsmVar * v, int size)
+{
+   Memory m;
+   m.size = size;
+   if (v->global) { m.base = NO_REG; m.label = v->label; }
+   else { m.base = rbp; m.offset = v->offset; }
+   m.offset += v->disp;
+   return m;
+}
+
+void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
+{
+   if (cpp_gen (e, t, avail, true)) return;   // objekt tridy C++ - vysledek volani (adresa)
+   CmmKind kind = e->kind;
+   if (kind == modernCastExpr)
+   {
+      gen_modern_cast (e->toModernCastExpr (), t, avail, true);   // dynamic_cast <T &> (x)
+      return;
+   }
+   if (kind == callExpr && returns_ref (called_decl (e->toCallExpr ())))
+   {
+      gen_call (e->toCallExpr (), t, avail);   // T & f (): vysledek je adresa
+      return;
+   }
+   if (is_value_type (e->item_type) && (kind == callExpr || kind == condExpr))
+   {
+      gen (e, t, avail);   // objekt (vysledek funkce) - hodnota je adresa
+      return;
+   }
+   if ((kind == simpleName || kind == compoundName) && e->item_decl != nullptr && is_static_field (e->item_decl))
+   {
+      Memory m; m.base = NO_REG; m.label = static_field_label (convSimpleDecl (e->item_decl));
+      a_lea (t, m);
+   }
+   else if (kind == simpleName && e->item_decl != nullptr && is_field (e->item_decl))
+   {
+      // polozka v metode: this->x
+      CmmSimpleDecl * field = convSimpleDecl (e->item_decl);
+      load_this (t);
+      long off = field_offset (field);
+      if (off != 0) a_op_ri (OP_ADD, t, off);
+      if (is_ref_decl (field)) { Memory mr = mem_reg (t); a_load (t, mr); }
+   }
+   else if (kind == fieldExpr || kind == ptrFieldExpr)
+   {
+      CmmAccessExpr * access = e->toAccessExpr ();
+      CmmSimpleDecl * field = access_field (access);
+      if (is_static_field (field))
+      {
+         Memory m; m.base = NO_REG; m.label = static_field_label (field);
+         a_lea (t, m);
+         return;
+      }
+      if (kind == ptrFieldExpr) gen (access->left, t, avail);
+      else gen_addr (access->left, t, avail);
+      long off = field_offset (field);
+      if (off != 0) a_op_ri (OP_ADD, t, off);
+      if (is_ref_decl (field)) { Memory mr = mem_reg (t); a_load (t, mr); }
+   }
+   else if (kind == thisExpr)
+   {
+      load_this (t);
+   }
+   else if (kind == simpleName && is_extern_var (e->item_decl))
+   {
+      a_lea_extern (t, get_simple_name (e));   // extern int x; &x
+   }
+   else if (kind == compoundName && convSimpleDecl (e->item_decl) != nullptr && convSimpleDecl (e->item_decl)->is_function)
+   {
+      gen (e, t, avail);   // &T::f - adresa metody (jako f)
+   }
+   else if (kind == simpleName)
+   {
+      AsmVar * v = var_of (e->item_decl);
+      if (v == nullptr)
+      {
+         // &f - adresa funkce (jako f)
+         CmmSimpleDecl * f = convSimpleDecl (e->item_decl);
+         if (f != nullptr && f->is_function) { gen (e, t, avail); return; }
+         fail ("Unknown variable " + get_simple_name (e));
+      }
+      Memory m = var_mem (v);
+      if (v->is_ref) a_load (t, m);
+      else a_lea (t, m);
+   }
+   else if (kind == subexprExpr)
+   {
+      gen_addr (e->toSubexprExpr ()->param, t, avail);
+   }
+   else if (kind == derefExpr)
+   {
+      gen (e->toDerefExpr ()->param, t, avail);
+   }
+   else if (kind == indexExpr)
+   {
+      CmmIndexExpr * ix = e->toIndexExpr ();
+      CmmExpr * left = ix->left;
+      CmmExpr * right = index_of (ix);
+      long size = type_size (e->item_type);
+      bool base_is_array = is_array_type (left->item_type);
+      if (base_is_array && left->kind == simpleName)
+         if (AsmVar * pv = var_of (left->item_decl))
+            if (! pv->is_array && ! pv->is_ref && ! pv->global) base_is_array = false; // parametr int a []
+      if (right->is_imm)
+      {
+         if (base_is_array) gen_addr (left, t, avail); else gen (left, t, avail);
+         long long off = right->imm_value * size;
+         if (off != 0) a_op_ri (OP_ADD, t, off);
+      }
+      else
+      {
+         int rb, ri;
+         gen_base_index (left, base_is_array, right, t, avail, rb, ri);
+         Memory m = mem_reg (rb);
+         if (size == 1 || size == 2 || size == 4 || size == 8)
+         {
+            m.index = ri; m.scale = size;
+         }
+         else
+         {
+            a_imul_rri (ri, ri, size);
+            m.index = ri; m.scale = 1;
+         }
+         a_lea (t, m);
+      }
+   }
+   else if (e->toCallExpr () != nullptr && ret_slots.contains (e->toCallExpr ()))
+   {
+      // volani vracejici objekt (vychozi argument, : s (a + b)): adresa mista vysledku
+      gen (e, t, avail);
+   }
+   else
+   {
+      fail ("Not an lvalue: " + kind_to_str (kind));
+   }
+}
+
+void AsmModule::gen_base_index (CmmExpr * left, bool base_is_array, CmmExpr * right, int t, int avail, int & rb, int & ri)
+{
+   // jako gen_pair, ale levy operand je adresa (pole) nebo hodnota (ukazatel)
+   bool right_first = right->reg_count > left->reg_count;
+   if (! right_first)
+   {
+      int hold = avail & ~ right->used_regs;
+      int r1 = pick (hold, (hold & bit (t)) ? t : -1);
+      if (r1 >= 0 && pick (avail & ~ bit (r1)) >= 0)
+      {
+         if (base_is_array) gen_addr (left, r1, avail); else gen (left, r1, avail);
+         int r2 = pick (avail & ~ bit (r1));
+         gen (right, r2, avail & ~ bit (r1));
+         rb = r1; ri = r2;
+         return;
+      }
+      int rt = pick (avail, t);
+      if (base_is_array) gen_addr (left, rt, avail); else gen (left, rt, avail);
+      a_push (rt); depth ++;
+      ri = pick (avail, t);
+      gen (right, ri, avail);
+      rb = pick (avail & ~ bit (ri));
+      a_pop (rb); depth --;
+   }
+   else
+   {
+      int hold = avail & ~ left->used_regs;
+      int r1 = pick (hold, (hold & bit (t)) ? t : -1);
+      if (r1 >= 0 && pick (avail & ~ bit (r1)) >= 0)
+      {
+         gen (right, r1, avail);
+         int r2 = pick (avail & ~ bit (r1));
+         if (base_is_array) gen_addr (left, r2, avail & ~ bit (r1)); else gen (left, r2, avail & ~ bit (r1));
+         rb = r2; ri = r1;
+         return;
+      }
+      int rt = pick (avail, t);
+      gen (right, rt, avail);
+      a_push (rt); depth ++;
+      rb = pick (avail, t);
+      if (base_is_array) gen_addr (left, rb, avail); else gen (left, rb, avail);
+      ri = pick (avail & ~ bit (rb));
+      a_pop (ri); depth --;
+   }
+}
+
+/* hodnota typu type z pameti: char, bool, short, int po svych bajtech, v registru
+   rozsirena podle typu (se znamenkem, unsigned a bool nulami) */
+void AsmModule::load (int t, Memory m, CmmType * type)
+{
+   if (is_float_type (type))
+   {
+      // float: 4 bajty v pameti, v registru obraz double (cvtss2sd pres xmm0)
+      m.size = 4;
+      m.sign = false;
+      a_load (t, m);
+      a_movq_xr (0, t);
+      a_cvt_x (true, 0);
+      a_movq_rx (t, 0);
+      return;
+   }
+   m.size = scalar_size (type);
+   m.sign = ! is_unsigned_type (type);
+   a_load (t, m);   // char: movsx
+   if (m.size == 1)
+      if (CmmSimpleType * st = simple_type (type))
+         if (st->a_unsigned || st->a_bool) a_op_ri (OP_AND, t, 0xFF);   // unsigned char, bool
+}
+
+/* velikost skalarni hodnoty v pameti: 1, 2, 4 nebo 8 (ukazatel, objekt - adresa) */
+int AsmModule::scalar_size (CmmType * type)
+{
+   CmmType * t = strip_type (type);
+   if (t == nullptr) return 8;
+   if (t->toEnum () != nullptr) return 4;
+   if (CmmSimpleType * st = t->toSimpleType ())
+   {
+      if (st->a_double || st->a_long_double) return 8;
+      long n = c_type_size (t);   // float 4 (load / store - prevod)
+      return n == 1 || n == 2 || n == 4 ? (int) n : 8;
+   }
+   if (t->toName () != nullptr && spec_type (t) != t) return scalar_size (spec_type (t));
+   return 8;
+}
+
+void AsmModule::store (Memory m, int r, CmmType * type)
+{
+   if (is_float_type (type))
+   {
+      // float: cvtsd2ss do 4 bajtu; v r zustane hodnota zaokrouhlena na float (double)
+      a_movq_xr (0, r);
+      a_cvt_x (false, 0);
+      a_movq_rx (r, 0);
+      m.size = 4;
+      a_store (m, r);
+      a_cvt_x (true, 0);
+      a_movq_rx (r, 0);
+      return;
+   }
+   m.size = scalar_size (type);
+   if (is_bool_value (type))
+   {
+      // bool: nenulove => 1 (jako v C - i kdyz hodnota nebyla prevedena)
+      a_test_rr (r, r);
+      a_setcc (C_NE, r);
+   }
+   a_store (m, r);
+}
+
+/* ======================================================================
+
+   Vyrazy: gen (e, t, avail) - hodnota e do registru t
+
+   ====================================================================== */
+
+
+void AsmModule::gen (CmmExpr * e, int t, int avail)
+{
+   avail |= bit (t);
+   CmmKind kind = e->kind;
+
+   if (e->is_imm)
+   {
+      a_mov_ri (t, e->imm_value);
+      return;
+   }
+
+   if (cpp_gen (e, t, avail, false)) return;   // tridy C++ (Qt): plan volani (instr-asm-cpp.inc)
+
+   switch (kind)
+   {
+      case compoundName:
+      case simpleName:
+      {
+         if (e->item_decl != nullptr && (is_field (e->item_decl) || is_static_field (e->item_decl)))
+         {
+            // polozka v metode (this->x), staticka polozka T::x
+            gen_addr (e, t, avail);
+            if (! is_aggregate (e->item_type)) load (t, mem_reg (t), e->item_type);
+            return;
+         }
+         AsmVar * v = var_of (e->item_decl);
+         if (v == nullptr)
+         {
+            // funkce jako hodnota (ukazatel na funkci)
+            CmmSimpleDecl * f = convSimpleDecl (e->item_decl);
+            string name = get_simple_name (e);
+            if (f != nullptr && f->is_function && member_class (f) != nullptr)   // i staticka (&T::s)
+            {
+               // &T::f - ukazatel na metodu (comp.cc fix_member_pointer): funkce T_f (this, ...)
+               Memory m; m.base = NO_REG; m.label = method_value_label (f);
+               a_lea (t, m);
+               return;
+            }
+            if (f != nullptr && f->is_function)
+            {
+               if (is_defined_function (name))
+               {
+                  Memory m; m.base = NO_REG; m.label = func_label (name);
+                  a_lea (t, m);
+               }
+               else a_lea_extern (t, name);
+               return;
+            }
+            if (is_extern_var (e->item_decl))
+            {
+               a_lea_extern (t, name);   // adresa promenne z jineho souboru (stdout)
+               if (! is_array_type (e->item_type) && ! is_aggregate (e->item_type))
+                  load (t, mem_reg (t), e->item_type);
+               return;
+            }
+            fail ("Unknown variable " + name);
+         }
+         Memory m = var_mem (v);
+         if (v->is_array || (is_value_type (e->item_type) && ! v->is_ref)) a_lea (t, m);
+         else if (v->is_ref)
+         {
+            a_load (t, m);
+            if (! is_aggregate (e->item_type))
+               load (t, mem_reg (t), e->item_type);
+         }
+         else load (t, m, e->item_type);
+         return;
+      }
+
+      case thisExpr:
+         load_this (t);
+         return;
+
+      case fieldExpr:
+      case ptrFieldExpr:
+         gen_addr (e, t, avail);
+         if (! is_aggregate (e->item_type))
+            load (t, mem_reg (t), e->item_type);
+         return;
+
+      case newExpr:
+         gen_new (e->toNewExpr (), t, avail);
+         return;
+
+      case deleteExpr:
+         gen_delete (e->toDeleteExpr (), t, avail);
+         return;
+
+      case modernCastExpr:
+         gen_modern_cast (e->toModernCastExpr (), t, avail, false);
+         return;
+
+      case stringValue:
+      {
+         int n = new_label ();
+         a_string_const (n, string_text (e->toStringValue ()));
+         Memory m; m.base = NO_REG; m.label = n;
+         a_lea (t, m);
+         return;
+      }
+
+      case subexprExpr:
+         gen (e->toSubexprExpr ()->param, t, avail);
+         return;
+
+      case castExpr:
+      {
+         CmmCastExpr * c = e->toCastExpr ();
+         gen (c->right, t, avail);
+         CmmType * to = e->item_type;
+         if (CmmSubexprExpr * s = c->left->toSubexprExpr ())   // (value_t) d - typ z typedef
+            if (s->param != nullptr && (s->ptr == nullptr || s->ptr->first == nullptr))
+               to = spec_type (s->param);
+         if (is_real_type (c->right->item_type) || is_real_type (to))
+         {
+            convert (t, c->right->item_type, to);   // (int) d, (double) i, (float) d
+            return;
+         }
+         // (char) x, (unsigned char) x, (int) x, (uint32_t) x, ... - oriznuti na sirku typu
+         if (CmmSubexprExpr * s = c->left->toSubexprExpr ())
+            if (s->param != nullptr && (s->ptr == nullptr || s->ptr->first == nullptr))
+            {
+               if (is_char_type (s->param) && ! is_unsigned_char (s->param)) a_movsx8 (t);
+               else fit_int (t, spec_type (s->param), false);   // i typedef (uint32_t)
+            }
+         return;
+      }
+
+      case indexExpr:
+      case derefExpr:
+         gen_addr (e, t, avail);
+         if (! is_aggregate (e->item_type))
+            load (t, mem_reg (t), e->item_type);
+         return;
+
+      case addrExpr:
+         gen_addr (e->toAddrExpr ()->param, t, avail);
+         return;
+
+      case callExpr:
+         gen_call (e->toCallExpr (), t, avail);
+         if (returns_ref (called_decl (e->toCallExpr ())) && ! is_aggregate (e->item_type))
+            load (t, mem_reg (t), e->item_type);   // T & f (): hodnota z adresy
+         return;
+
+      case plusExpr:
+         gen (e->toUnaryExpr ()->param, t, avail);
+         return;
+
+      case minusExpr:
+         gen (e->toUnaryExpr ()->param, t, avail);
+         if (is_real_type (e->item_type)) a_fneg (t); else { a_neg (t); normalize (t, e->item_type); }
+         return;
+
+      case bitNotExpr:
+         gen (e->toUnaryExpr ()->param, t, avail);
+         a_not (t);
+         normalize (t, e->item_type);
+         return;
+
+      case logNotExpr:
+         if (is_real_type (e->toUnaryExpr ()->param->item_type))
+         {
+            gen_bool_value (e, t, avail);   // !d (-0.0 i NaN)
+            return;
+         }
+         gen (e->toUnaryExpr ()->param, t, avail);
+         a_test_rr (t, t);
+         a_setcc (C_E, t);
+         return;
+
+      case incExpr:
+      case decExpr:
+      case postIncExpr:
+      case postDecExpr:
+         gen_inc_dec (e, t, avail);
+         return;
+
+      case logAndExpr:
+      case logOrExpr:
+      {
+         int f = new_label (), end = new_label ();
+         gen_cond (e, false, f, avail);
+         a_mov_ri (t, 1);
+         a_jmp (end);
+         a_bind (f);
+         a_mov_ri (t, 0);
+         a_bind (end);
+         return;
+      }
+
+      case condExpr:
+      {
+         CmmAssignmentExpr * c = e->toAssignmentExpr ();
+         int f = new_label (), end = new_label ();
+         gen_cond (c->left, false, f, avail);
+         cpp_cond_depth ++;   // docasne objekty vetvi jen s priznakem (cpp_live_add)
+         gen (c->middle, t, avail);
+         convert (t, c->middle->item_type, e->item_type);
+         a_jmp (end);
+         a_bind (f);
+         gen (c->right, t, avail);
+         convert (t, c->right->item_type, e->item_type);
+         cpp_cond_depth --;
+         a_bind (end);
+         return;
+      }
+
+      case commaExpr:
+      {
+         CmmBinaryExpr * b = e->toBinaryExpr ();
+         gen (b->left, t, avail);
+         gen (b->right, t, avail);
+         return;
+      }
+
+      default:
+         break;
+   }
+
+   if (kind >= assignExpr && kind <= orAssignExpr)
+   {
+      gen_assign (e->toBinaryExpr (), t, avail);
+      normalize (t, e->toBinaryExpr ()->left->item_type);   // hodnota = ulozena hodnota
+      return;
+   }
+
+   if (CmmBinaryExpr * b = e->toBinaryExpr ())
+   {
+      gen_binary (b, t, avail);
+      if (! is_compare (kind) && kind != logAndExpr && kind != logOrExpr && kind != commaExpr)
+         normalize (t, e->item_type);   // int: preteceni jako v C
+      return;
+   }
+
+   fail ("Unsupported expression: " + kind_to_str (kind));
+}
+
+/* ------------------------------------------------------------------------ */
+
+
+
+
+/* cele cislo bez znamenka (unsigned, unsigned long, size_t, uint64_t, ...): deleni,
+   zbytek, posun vpravo a porovnani bez znamenka (unsigned char a short se rozsiri na int) */
+
+
+
+static AsmBinOp op_of (CmmKind k)
+{
+   switch (k)
+   {
+      case addExpr: case addAssignExpr: return OP_ADD;
+      case subExpr: case subAssignExpr: return OP_SUB;
+      case mulExpr: case mulAssignExpr: return OP_IMUL;
+      case bitAndExpr: case andAssignExpr: return OP_AND;
+      case bitOrExpr: case orAssignExpr: return OP_OR;
+      case bitXorExpr: case xorAssignExpr: return OP_XOR;
+      default: return OP_CMP;
+   }
+}
+
+/* ra = ra op rb (rb < 0: right_operand jako konstanta / promenna); uns - porovnani bez znamenka */
+void AsmModule::emit_op (CmmKind kind, int ra, int rb, CmmExpr * right, bool uns)
+{
+   AsmBinOp op = is_compare (kind) ? OP_CMP : op_of (kind);
+   if (! is_compare (kind) && op == OP_CMP) fail ("Unsupported operator: " + kind_to_str (kind));
+   if (rb >= 0) a_op_rr (op, ra, rb);
+   else if (right->is_imm) a_op_ri (op, ra, right->imm_value);
+   else { Memory m = var_mem (var_of (right->item_decl)); a_op_rm (op, ra, m); }
+   if (is_compare (kind)) a_setcc (uns ? unsigned_cond (cond_of (kind)) : cond_of (kind), ra);
+}
+
+/* ra = ra op rb pro deleni a posuny (rb neni rax, rdx; posun: cl); uns - bez znamenka
+   (deleni: div, posun vpravo: shr) */
+/* vysledek celociselne operace v registru r jako hodnota typu type (int, unsigned,
+   short, char - jako v C: preteceni modulo 2^32 ...): znamenkove nebo nulami rozsireny;
+   --wide-int: mezivysledky zustanou 64bitove (zkrati se az pri ulozeni do pameti) */
+void AsmModule::normalize (int r, CmmType * type)
+{
+   if (wide_int || type == nullptr || is_real_type (type) || is_pointer_type (type) || is_array_type (type)) return;
+   CmmType * t = strip_type (type);
+   if (t == nullptr || (t->toSimpleType () == nullptr && t->toEnum () == nullptr)) return;
+   if (scalar_size (type) >= 8) return;
+   fit_int (r, type, false);
+}
+
+void AsmModule::emit_special (CmmKind kind, int ra, int rb, CmmExpr * right, bool uns, CmmType * ltype)
+{
+   if (is_div (kind))
+   {
+      if (ra != rax) a_mov_rr (rax, ra);
+      if (uns) { a_op_rr (OP_XOR, rdx, rdx); a_div (rb); }
+      else { a_cqo (); a_idiv (rb); }
+      int res = (kind == divExpr || kind == divAssignExpr) ? rax : rdx;
+      if (ra != res) a_mov_rr (ra, res);
+   }
+   else
+   {
+      bool left = kind == shlExpr || kind == shlAssignExpr;
+      // pocet bitu: 32bitovy int jako instrukce x86 s 32bitovym operandem (& 31)
+      int mask = ! wide_int && ltype != nullptr && ! is_pointer_type (ltype) && scalar_size (ltype) <= 4 ? 31 : 63;
+      if (right->is_imm)
+      {
+         if (uns && ! left) a_shr_ri (ra, right->imm_value & mask);
+         else a_shift_ri (left, ra, right->imm_value & mask);
+      }
+      else
+      {
+         if (rb != rcx) a_mov_rr (rcx, rb);
+         if (mask == 31) a_op_ri (OP_AND, rcx, 31);
+         if (uns && ! left) a_shr_rcl (ra);
+         else a_shift_rcl (left, ra);
+      }
+   }
+}
+
+/* velikost prvku, je-li vyraz ukazatel nebo pole (aritmetika ukazatelu), jinak 0 */
+long AsmModule::ptr_size (CmmExpr * e)
+{
+   if (e == nullptr || e->is_imm) return 0;
+   if (e->kind == subexprExpr) return ptr_size (e->toSubexprExpr ()->param);
+   if (is_pointer_type (e->item_type) || is_array_type (e->item_type))
+      return type_size (elem_type (e->item_type));
+   if (e->kind == addExpr || e->kind == subExpr)
+   {
+      CmmBinaryExpr * b = e->toBinaryExpr ();
+      long ls = ptr_size (b->left);
+      if (ls > 0 && ptr_size (b->right) == 0) return ls;
+      if (e->kind == addExpr && ls == 0) return ptr_size (b->right);
+   }
+   if (e->kind == addrExpr)
+      return type_size (e->toAddrExpr ()->param->item_type);
+   return 0;
+}
+
+void AsmModule::scale (int r, long size)
+{
+   if (size == 1) return;
+   if (size == 2 || size == 4 || size == 8)
+      a_shift_ri (true, r, size == 2 ? 1 : size == 4 ? 2 : 3);
+   else
+      a_imul_rri (r, r, size);
+}
+
+void AsmModule::gen_binary (CmmBinaryExpr * b, int t, int avail)
+{
+   CmmKind kind = b->kind;
+   CmmExpr * left = b->left;
+   CmmExpr * right = b->right;
+
+   /* plovouci carka: operandy jako double (xmm0, xmm1), float zaokrouhlit */
+   if (is_real_type (left->item_type) || is_real_type (right->item_type))
+   {
+      if (is_compare (kind)) { gen_bool_value (b, t, avail); return; }
+      AsmFOp op;
+      switch (kind)
+      {
+         case addExpr: op = FOP_ADD; break;
+         case subExpr: op = FOP_SUB; break;
+         case mulExpr: op = FOP_MUL; break;
+         case divExpr: op = FOP_DIV; break;
+         default: fail ("Unsupported operator for float / double: " + kind_to_str (kind)); return;
+      }
+      int ra, rb;
+      gen_pair (left, right, t, avail, ra, rb);
+      to_double (ra, left->item_type);
+      to_double (rb, right->item_type);
+      a_fop (op, ra, rb);
+      if (is_float_type (b->item_type)) a_round_f (ra);
+      if (t != ra) a_mov_rr (t, ra);
+      return;
+   }
+
+   /* aritmetika ukazatelu: p + n, n + p, p - n, p - q */
+   if (kind == addExpr || kind == subExpr)
+   {
+      long ls = ptr_size (left);
+      long rs = ptr_size (right);
+      if ((ls > 1 && rs == 0) || (kind == addExpr && rs > 1 && ls == 0) || (kind == subExpr && ls > 1 && rs > 0))
+      {
+         AsmBinOp op = kind == addExpr ? OP_ADD : OP_SUB;
+         if (ls > 0 && rs == 0 && right->is_imm)
+         {
+            gen (left, t, avail);
+            a_op_ri (op, t, right->imm_value * ls);
+            return;
+         }
+         int ra, rb;
+         gen_pair (left, right, t, avail, ra, rb);
+         if (ls > 0 && rs == 0) scale (rb, ls);
+         else if (ls == 0) scale (ra, rs);
+         a_op_rr (op, ra, rb);
+         if (ls > 0 && rs > 0 && ls > 1)
+         {
+            // p - q: pocet prvku
+            if (ls == 2 || ls == 4 || ls == 8)
+               a_shift_ri (false, ra, ls == 2 ? 1 : ls == 4 ? 2 : 3);
+            else fail ("Pointer difference with this element size is not supported");
+         }
+         if (t != ra) a_mov_rr (t, ra);
+         return;
+      }
+   }
+
+   // bez znamenka: deleni a porovnani podle obou operandu, posun podle leveho
+   bool uns = unsigned_operands (left, is_shift (kind) ? nullptr : right);
+   if (is_div (kind) || is_shift (kind))
+   {
+      if (is_shift (kind) && right->is_imm)
+      {
+         gen (left, t, avail);
+         emit_special (kind, t, -1, right, uns, left->item_type);
+         return;
+      }
+      int exclude = is_div (kind) ? (bit (rax) | bit (rdx)) : bit (rcx);
+      int ra, rb;
+      gen_pair (left, right, t, avail, ra, rb, exclude);
+      emit_special (kind, ra, rb, right, uns, left->item_type);
+      if (t != ra) a_mov_rr (t, ra);
+      return;
+   }
+
+   if (simple_operand (right))
+   {
+      gen (left, t, avail);
+      emit_op (kind, t, -1, right, uns);
+      return;
+   }
+
+   int ra, rb;
+   gen_pair (left, right, t, avail, ra, rb);
+   emit_op (kind, ra, rb, right, uns);
+   if (t != ra) a_mov_rr (t, ra);
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* l-hodnota; adresu pripadne spocita do registru areg (jinak areg = -1) */
+Memory AsmModule::lvalue (CmmExpr * e, int & areg, int avail, int prefer)
+{
+   areg = -1;
+   if (e->kind == subexprExpr) return lvalue (e->toSubexprExpr ()->param, areg, avail, prefer);
+   if (e->kind == simpleName)
+   {
+      AsmVar * v = var_of (e->item_decl);
+      bool member = e->item_decl != nullptr && (is_field (e->item_decl) || is_static_field (e->item_decl) ||
+                                                is_extern_var (e->item_decl));
+      if (v == nullptr && ! member) fail ("Unknown variable " + get_simple_name (e));
+      if (v != nullptr && ! v->is_ref) return var_mem (v);
+      // polozka tridy v metode (++ x, x += ...): adresa this + posun (gen_addr)
+   }
+   areg = pick (avail, prefer);
+   gen_addr (e, areg, avail);
+   return mem_reg (areg);
+}
+
+void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
+{
+   CmmKind kind = b->kind;
+   CmmExpr * left = b->left;
+   CmmExpr * right = b->right;
+   CmmType * type = left->item_type;
+   if (type != nullptr && type->toReferenceDeclarator () != nullptr && is_value_type (type->toReferenceDeclarator ()->type_from))
+      type = type->toReferenceDeclarator ()->type_from;   // f () = x pro T & f () (operator []): objekt s popisem
+   if (is_value_type (type))
+   {
+      // a = b: kopie polozek, vptr leve strany zustava
+      if (kind != assignExpr) fail ("Unsupported operator for objects: " + kind_to_str (kind));
+      int pool = needs_rt_copy (type) ? (avail & CALLEE) : avail;   // adresy prezijou volani
+      int r1 = pick (avail, t);
+      gen (right, r1, avail);                 // adresa zdroje
+      a_push (r1); depth ++;
+      int r2 = pick (pool, (bit (t) & pool) ? t : -1);
+      if (r2 < 0) fail ("No register available");
+      gen_addr (left, r2, avail);
+      int r3 = pick (pool & ~ bit (r2));
+      if (r3 < 0) fail ("No register available");
+      a_pop (r3); depth --;
+      int tmp = pick (avail & ~ bit (r2) & ~ bit (r3));
+      if (tmp < 0) fail ("No register available");
+      int d = desc_value (type);
+      if (d != 0)
+      {
+         // stara hodnota se uvolni; docasna hodnota (vysledek volani) se presune, jinak kopie
+         bool move = moves_from (right);
+         { int r = rax; a_mov_rr (r, r2); } rt_arg ();
+         { int r = rax; a_mov_rr (r, r3); } rt_arg ();
+         desc_arg (d);
+         rt_finish (move ? "cm_set" : "cm_copy_set", 3);
+         if (move) unlive_slot (right);
+         set_vptr (r2, class_of_type (type), tmp);
+      }
+      else
+         copy_value (r2, r3, type, tmp);
+      if (t != r2) a_mov_rr (t, r2);
+      return;
+   }
+   int special = (is_div (kind) ? bit (rax) | bit (rdx) : 0) | (is_shift (kind) ? bit (rcx) : 0);
+
+   // adresa leve strany musi prezit vypocet prave
+   AsmVar * lv = left->kind == simpleName ? var_of (left->item_decl) : nullptr;
+   bool simple_left = lv != nullptr && ! lv->is_ref;
+   int areg = -1;
+   Memory mem;
+   bool pushed = false;
+
+   if (simple_left)
+   {
+      mem = var_mem (lv);
+   }
+   else
+   {
+      int hold = avail & ~ right->used_regs & ~ bit (t) & ~ special;
+      int r = pick (hold);
+      if (r >= 0 && pick (avail & ~ bit (r)) >= 0)
+      {
+         areg = r;
+         gen_addr (left, areg, avail);
+      }
+      else
+      {
+         int rt = pick (avail, t);
+         gen_addr (left, rt, avail);
+         a_push (rt); depth ++;
+         pushed = true;
+      }
+   }
+
+   int avail2 = areg >= 0 ? avail & ~ bit (areg) : avail;
+   int rv = pick (avail2 & ~ special, t);
+   if (rv < 0) fail ("No register available");
+   if (! (kind == assignExpr && right->is_imm))
+      gen (right, rv, avail2);
+
+   if (pushed)
+   {
+      areg = pick (avail2 & ~ bit (rv) & ~ special);
+      if (areg < 0) fail ("No register available");
+      a_pop (areg); depth --;
+   }
+   if (areg >= 0) mem = mem_reg (areg);
+
+   bool real = is_real_type (type) || is_real_type (right->item_type);
+   if (kind == assignExpr)
+   {
+      if (right->is_imm && right->imm_value >= MIN_32_INT && right->imm_value <= MAX_32_INT &&
+          ! is_char_type (type) && ! real)
+      {
+         mem.size = scalar_size (type);
+         long long iv = c_int_fit (right->imm_value, type);   // bool b = 256 => 1, char c = 300
+         a_store_imm (mem, iv);
+         a_mov_ri (t, iv);
+         return;
+      }
+      if (right->is_imm) a_mov_ri (rv, right->imm_value);
+      convert (rv, right->item_type, type);
+      store (mem, rv, type);
+      if (t != rv) a_mov_rr (t, rv);
+      return;
+   }
+
+   if (real)
+   {
+      // x op= y v plovouci carce (i int op= double): x = (typ x) ((double) x op (double) y)
+      int rx = pick (avail2 & ~ bit (rv) & ~ special);
+      if (rx < 0) fail ("No register available");
+      if (right->is_imm) a_mov_ri (rv, right->imm_value);
+      AsmFOp op;
+      switch (kind)
+      {
+         case addAssignExpr: op = FOP_ADD; break;
+         case subAssignExpr: op = FOP_SUB; break;
+         case mulAssignExpr: op = FOP_MUL; break;
+         case divAssignExpr: op = FOP_DIV; break;
+         default: fail ("Unsupported operator for float / double: " + kind_to_str (kind)); return;
+      }
+      load (rx, mem, type);
+      to_double (rx, type);
+      to_double (rv, right->item_type);
+      a_fop (op, rx, rv);
+      if (is_real_type (type))
+      {
+         if (is_float_type (type)) a_round_f (rx);
+      }
+      else
+      {
+         a_cvt_d2i (rx);
+         if (is_char_type (type)) a_movsx8 (rx);
+      }
+      store (mem, rx, type);
+      if (t != rx) a_mov_rr (t, rx);
+      return;
+   }
+
+   // p += n, p -= n: krok podle velikosti prvku
+   if ((kind == addAssignExpr || kind == subAssignExpr) && ptr_size (left) > 1)
+      scale (rv, ptr_size (left));
+
+   // x op= y: x = x op y
+   int rx = pick (avail2 & ~ bit (rv) & ~ special);
+   if (rx < 0) fail ("No register available");
+   load (rx, mem, type);
+   bool uns = unsigned_operands (left, is_shift (kind) ? nullptr : right);
+   if (is_div (kind) || is_shift (kind))
+      emit_special (kind, rx, rv, right, uns, type);
+   else
+      emit_op (kind, rx, rv, right, uns);
+   store (mem, rx, type);
+   if (t != rx) a_mov_rr (t, rx);
+}
+
+void AsmModule::gen_inc_dec (CmmExpr * e, int t, int avail)
+{
+   if (is_real_type (e->item_type)) { gen_real_inc_dec (e, t, avail); return; }
+   CmmKind kind = e->kind;
+   CmmExpr * p = (kind == incExpr || kind == decExpr) ? e->toUnaryExpr ()->param : e->toPostfixExpr ()->left;
+   bool inc = kind == incExpr || kind == postIncExpr;
+   bool post = kind == postIncExpr || kind == postDecExpr;
+   int areg;
+   Memory mem = lvalue (p, areg, avail & ~ bit (t), -1);
+   // ukazatel: krok podle velikosti prvku
+   long step = 1;
+   if (is_pointer_type (p->item_type)) step = type_size (elem_type (p->item_type));
+   mem.size = scalar_size (p->item_type);
+   if (post) load (t, mem, p->item_type);
+   a_op_mi (inc ? OP_ADD : OP_SUB, mem, step);
+   if (! post) load (t, mem, p->item_type);
+}
+
+/* d ++, -- d (double, float): x = x +- 1.0 */
+void AsmModule::gen_real_inc_dec (CmmExpr * e, int t, int avail)
+{
+   CmmKind kind = e->kind;
+   CmmExpr * p = (kind == incExpr || kind == decExpr) ? e->toUnaryExpr ()->param : e->toPostfixExpr ()->left;
+   bool inc = kind == incExpr || kind == postIncExpr;
+   bool post = kind == postIncExpr || kind == postDecExpr;
+   int areg;
+   Memory mem = lvalue (p, areg, avail & ~ bit (t), -1);
+   int free_regs = avail & ~ bit (t) & ~ (areg >= 0 ? bit (areg) : 0);
+   int rn = pick (free_regs);
+   int r1 = pick (free_regs & ~ bit (rn));
+   if (rn < 0 || r1 < 0) fail ("No register available");
+   load (rn, mem, p->item_type);
+   if (post) a_mov_rr (t, rn);
+   a_mov_ri (r1, double_bits (1.0));
+   a_fop (inc ? FOP_ADD : FOP_SUB, rn, r1);
+   if (is_float_type (p->item_type)) a_round_f (rn);
+   store (mem, rn, p->item_type);
+   if (! post) a_mov_rr (t, rn);
+}
+
+/* ------------------------------------------------------------------------ */
+
+void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
+{
+   Sequence <CmmExpr *> args;
+   for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)
+      if (CmmExpr * x = a->toExpr ())
+         args.add (x);
+
+   // E (0) - pretypovani na vycet zapsane jako volani (GrmEbnf_Mark (0))
+   if (call->left->kind == simpleName && call->left->item_decl != nullptr &&
+       call->left->item_decl->toEnum () != nullptr && args.size () == 1)
+   {
+      gen (args.get (0), t, avail);
+      return;
+   }
+
+   /* metody: o.f (), p->f (), f () v metode, T::f () (bez virtualniho volani) */
+   CmmExpr * left = call->left;
+   CmmExpr * obj = nullptr;
+   bool is_ptr = true;
+   bool qualified = false;
+   CmmDecl * decl = left->item_decl;
+   if (CmmAccessExpr * access = left->toAccessExpr ())
+   {
+      obj = access->left;
+      is_ptr = access->kind == ptrFieldExpr;
+      decl = access->field_name->item_decl;
+      if (decl == nullptr) decl = access->item_decl;
+      if (access->field_name->toCompoundName () != nullptr) qualified = true;
+   }
+   else if (CmmCompoundName * cn = left->toCompoundName ())
+   {
+      qualified = true;
+      if (decl == nullptr) decl = cn->right->item_decl;
+   }
+   CmmSimpleDecl * func = convSimpleDecl (decl);
+
+   SelfArg self;
+   CallTarget target;
+   if (func != nullptr && is_method (func))
+   {
+      CmmClass * cls = member_class (func);
+      if (! is_static_decl (func))
+      {
+         if (obj == nullptr)
+         {
+            if (this_var == nullptr) fail ("Method call without object: " + func->item_name);
+            self.mode = SELF_THIS;
+         }
+         else
+         {
+            self.mode = is_ptr ? SELF_VALUE : SELF_ADDR;
+            self.expr = obj;
+         }
+      }
+      if (func->virtual_method && ! qualified && self.mode != SELF_NONE)
+      {
+         target.kind = CALL_VIRTUAL;
+         target.vptr_off = vptr_offset (cls);
+         target.slot = func->virtual_index + 1;
+      }
+      else
+      {
+         target.kind = CALL_LABEL;
+         target.label = method_label (cls, func);
+      }
+   }
+   else
+   {
+      // ukazatel na funkci: adresa do r11 az po argumentech
+      string name = get_simple_name (call->left);
+      if (call->left->kind == compoundName && func != nullptr && func->is_function)
+         name = func->item_name;   // N::f (x) - funkce z prostoru jmen (i pretizena N_f__i)
+      bool by_pointer = ! (func != nullptr && func->is_function) &&
+                        ! (call->left->kind == simpleName && func == nullptr);
+      if (by_pointer)
+      {
+         // (*f) (x) je totez co f (x)
+         CmmExpr * fp = call->left;
+         while (fp->kind == subexprExpr || fp->kind == derefExpr)
+            fp = fp->kind == subexprExpr ? fp->toSubexprExpr ()->param : fp->toDerefExpr ()->param;
+         target.kind = CALL_POINTER;
+         target.pointer = fp;
+      }
+      else if (is_defined_function (name))
+      {
+         target.kind = CALL_LABEL;
+         target.label = func_label (name);
+      }
+      else
+      {
+         target.kind = CALL_EXTERN; // funkce z libc
+         target.name = name;
+      }
+   }
+   if (target.kind == CALL_EXTERN && target.name == "assert" && args.size () == 1)
+   {
+      // assert (podminka) - v C makro, v C-- funkce bez definice (glibc ji nema)
+      int ok = new_label ();
+      gen_cond (args.get (0), true, ok, avail | CALLER);
+      CallTarget ab;
+      ab.kind = CALL_EXTERN;
+      ab.name = "abort";
+      call_aligned (ab);
+      a_bind (ok);
+      a_mov_ri (t, 0);
+      return;
+   }
+
+   // chybejici argumenty: implicitni hodnoty parametru (i z jine deklarace funkce)
+   if (func != nullptr && (func->is_function || is_method (func)))
+   {
+      CmmItemSect * plist = params_of (func);
+      int k = 0;
+      if (plist != nullptr)
+         for (CmmItem * p = plist->first; p != nullptr; p = p->next)
+            if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+            {
+               if (pd->item_name == "" || is_void_param (pd)) continue;
+               if (k ++ < args.size ()) continue;
+               CmmExpr * dv = default_value (func, k - 1);
+               if (dv == nullptr) fail ("Missing argument: " + pd->item_name);
+               count_expr (dv);
+               args.add (dv);
+            }
+   }
+
+   if (func != nullptr && returns_object (func))
+   {
+      // vysledek objekt: misto v ramci volajiciho, skryty ukazatel v rdi
+      if (! ret_slots.contains (call)) fail ("Object result outside of function body is not supported (asm), line " + IntToStr (call->src_line));
+      SelfArg ret;
+      ret.mode = SELF_LOC;
+      ret.loc.mem = mem_reg (rbp);
+      ret.loc.mem.offset = ret_slots [call];
+      emit_call (self, args, func, target, avail, &ret);
+      a_lea (t, ret.loc.mem);
+      CmmClass * rc = class_of_type (result_type (func));
+      if (rc != nullptr && is_cpp_class (rc))
+      {
+         cpp_live_add (ret_slots [call], complete_class (rc), 0);   // objekt C++ (QString f ()): destruktor na konci vyrazu
+      }
+      else if (int d = desc_value (result_type (func)))
+      {
+         // objekt s popisem: uvolni se na konci vyrazu, nepresune-li se (unlive_slot)
+         cpp_live_add (ret_slots [call], rc, d);
+      }
+      return;
+   }
+   emit_call (self, args, func, target, avail);
+   if (t != rax) a_mov_rr (t, rax);
+}
+
+bool AsmModule::returns_object (CmmSimpleDecl * d)
+{
+   if (d == nullptr || is_ctor_decl (d) || is_dtor_decl (d)) return false;
+   CmmClass * rc = class_of_type (result_type (d));
+   if (rc != nullptr && is_cpp_class (rc) && ! cpp_nontrivial (rc)) return false;   // QSize: rax (ABI)
+   return is_value_type (result_type (d));
+}
+
+/* kopie objektu: size bajtu z [src] do [dst] po 8 bajtech (pomocny registr tmp) */
+/* size bajtu na miste m nulove (po 8 bajtech, zbytek po bajtech; meni rax) */
+void AsmModule::zero_mem (Memory m, long size)
+{
+   if (size <= 0) return;
+   a_mov_ri (rax, 0);
+   long off = 0;
+   for (; off + 8 <= size; off += 8)
+   {
+      Memory e = m; e.offset += off; e.size = 8;
+      a_store (e, rax);
+   }
+   for (; off < size; off ++)
+   {
+      Memory e = m; e.offset += off; e.size = 1;
+      a_store (e, rax);
+   }
+}
+
+void AsmModule::copy_object (int dst, int src, long size, int tmp)
+{
+   long off = 0;
+   while (off < size)
+   {
+      // po 8 bajtech, zbytek po 4, 2, 1 (objekt nemusi mit velikost nasobek 8)
+      int n = size - off >= 8 ? 8 : size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
+      Memory ms = mem_reg (src); ms.offset = off; ms.size = n;
+      Memory md = mem_reg (dst); md.offset = off; md.size = n;
+      a_load (tmp, ms);
+      a_store (md, tmp);
+      off += n;
+   }
+}
+
+/* ukazatel na tabulku virtualnich metod podle statickeho typu cile */
+void AsmModule::set_vptr (int obj, CmmClass * cls, int tmp)
+{
+   if (cls == nullptr || ! has_vptr (cls)) return;
+   Memory vt; vt.base = NO_REG; vt.label = vtable_label (cls);
+   a_lea (tmp, vt);
+   Memory m = mem_reg (obj); m.offset = vptr_offset (cls);
+   a_store (m, tmp);
+}
+
+/* volani vracejici objekt v prikazu nebo vyrazu - misto pro vysledek v ramci */
+void AsmModule::obj_calls_expr (CmmExpr * e, Sequence <CmmCallExpr *> & out)
+{
+   if (e == nullptr) return;
+   if (CmmCallExpr * c = e->toCallExpr ())
+   {
+      if (returns_object (called_decl (c))) out.add (c);
+      obj_calls_expr (c->left, out);
+      int n = 0;
+      for (CmmItem * a = c->param_list->first; a != nullptr; a = a->next, n ++)
+         obj_calls_expr (a->toExpr (), out);
+      // vychozi hodnoty chybejicich argumentu (void f (string s = a + b)) - pocitaji se u volajiciho
+      if (CmmSimpleDecl * f = called_decl (c))
+         if (params_of (f) != nullptr)
+         {
+            int k = 0;
+            for (CmmItem * p = params_of (f)->first; p != nullptr; p = p->next)
+               if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+               {
+                  if (pd->item_name == "" || is_void_param (pd)) continue;
+                  if (k >= n) obj_calls_expr (default_value (f, k), out);
+                  k ++;
+               }
+         }
+      return;
+   }
+   if (CmmIndexExpr * ix = e->toIndexExpr ())
+   {
+      obj_calls_expr (ix->left, out);
+      for (CmmItem * a = ix->param_list->first; a != nullptr; a = a->next)
+         obj_calls_expr (a->toExpr (), out);
+      return;
+   }
+   if (CmmAccessExpr * ac = e->toAccessExpr ()) { obj_calls_expr (ac->left, out); return; }
+   if (CmmPostfixExpr * pf = e->toPostfixExpr ()) { obj_calls_expr (pf->left, out); return; }
+   if (CmmAssignmentExpr * as = e->toAssignmentExpr ())
+   {
+      obj_calls_expr (as->left, out);
+      obj_calls_expr (as->middle, out);
+      obj_calls_expr (as->right, out);
+      return;
+   }
+   if (CmmCastExpr * c = e->toCastExpr ()) { obj_calls_expr (c->right, out); return; }
+   if (CmmBinaryExpr * b = e->toBinaryExpr ()) { obj_calls_expr (b->left, out); obj_calls_expr (b->right, out); return; }
+   if (CmmSubexprExpr * sub = e->toSubexprExpr ()) { obj_calls_expr (sub->param, out); return; }
+   if (CmmNewExpr * n = e->toNewExpr ())
+   {
+      if (n->init_list != nullptr)
+         for (CmmItem * a = n->init_list->first; a != nullptr; a = a->next)
+            obj_calls_expr (a->toExpr (), out);
+      return;
+   }
+   if (CmmUnaryExpr * u = e->toUnaryExpr ()) { obj_calls_expr (u->param, out); return; }
+}
+
+void AsmModule::obj_calls_stat (CmmItem * stat, Sequence <CmmCallExpr *> & out)
+{
+   if (stat == nullptr) return;
+   if (CmmExpr * e = stat->toExpr ()) { obj_calls_expr (e, out); return; }
+   if (CmmCompoundStat * s = stat->toCompoundStat ())
+   {
+      for (CmmItem * item = s->body->first; item != nullptr; item = item->next)
+         obj_calls_stat (item, out);
+   }
+   else if (CmmSimpleStat * s = stat->toSimpleStat ()) obj_calls_expr (s->inner_expr, out);
+   else if (CmmSimpleDecl * d = stat->toSimpleDecl ())
+   {
+      obj_calls_expr (simple_init (d), out);
+      if (d->init != nullptr && d->init->value != nullptr)
+         if (CmmInitList * list = d->init->value->toInitList ())
+            for (CmmInitItem * it = list->first; it != nullptr; it = it->next)
+               if (CmmInitSimple * si = it->toInitSimple ())
+                  obj_calls_expr (si->inner_expr, out);
+      for (int i = 0; i < d->construction_list.size (); i++)
+         obj_calls_expr (d->construction_list.get (i), out);
+      if (d->elem_init != nullptr)   // T a [] = { f (), ... } (lower_cond_temps)
+         for (CmmItem * item = d->elem_init->first; item != nullptr; item = item->next)
+            obj_calls_stat (item, out);
+      if (d->continue_block != nullptr)
+         for (CmmItem * item = d->continue_block->first; item != nullptr; item = item->next)
+            obj_calls_stat (item, out);
+   }
+   else if (CmmReturnStat * s = stat->toReturnStat ()) obj_calls_expr (s->return_expr, out);
+   else if (CmmReturnCleanStat * s = stat->toReturnCleanStat ()) obj_calls_expr (s->return_expr, out);
+   else if (CmmTempInitStat * s = stat->toTempInitStat ()) obj_calls_stat (s->from, out);
+   else if (CmmIfStat * s = stat->toIfStat ())
+   {
+      obj_calls_stat (s->cond, out);
+      obj_calls_stat (s->then_stat, out);
+      obj_calls_stat (s->else_stat, out);
+   }
+   else if (CmmWhileStat * s = stat->toWhileStat ()) { obj_calls_stat (s->cond, out); obj_calls_stat (s->body, out); }
+   else if (CmmDoStat * s = stat->toDoStat ()) { obj_calls_stat (s->body, out); obj_calls_stat (s->cond_expr, out); }
+   else if (CmmForStat * s = stat->toForStat ())
+   {
+      obj_calls_stat (s->from_expr, out);
+      obj_calls_expr (s->cond_expr, out);
+      obj_calls_expr (s->step_expr, out);
+      obj_calls_stat (s->body, out);
+   }
+   else if (CmmSwitchStat * s = stat->toSwitchStat ()) { obj_calls_stat (s->cond, out); obj_calls_stat (s->body, out); }
+}
+
+/* implicitni hodnota parametru inx (z prototypu ji do definice doplnil comp.cc - resolve_defaults) */
+CmmExpr * AsmModule::default_value (CmmSimpleDecl * func, int inx)
+{
+   CmmItemSect * plist = params_of (func);
+   int k = 0;
+   if (plist != nullptr)
+      for (CmmItem * p = plist->first; p != nullptr; p = p->next)
+         if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+         {
+            if (pd->item_name == "" || is_void_param (pd)) continue;
+            if (k ++ == inx && simple_init (pd) != nullptr) return simple_init (pd);
+         }
+   return nullptr;
+}
+
+/* skryty prvni argument (this) do registru r */
+void AsmModule::self_into (SelfArg & self, int r, int avail)
+{
+   switch (self.mode)
+   {
+      case SELF_VALUE: gen (self.expr, r, avail); break;
+      case SELF_ADDR:  gen_addr (self.expr, r, avail); break;
+      case SELF_REG:   if (self.reg != r) a_mov_rr (r, self.reg); break;
+      case SELF_THIS:  load_this (r); break;
+      case SELF_LOC:   lea_loc (r, self.loc); break;
+      default: break;
+   }
+}
+
+/* argumenty (self, args) do registru parametru a na zasobnik, volani; vysledek v rax
+   (double: obraz z xmm0). fdecl - deklarace funkce (parametry - reference: adresa
+   argumentu; typy parametru - prevody int <=> double) */
+void AsmModule::emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpleDecl * fdecl,
+                           CallTarget & target, int avail, SelfArg * ret)
+{
+   // skryte argumenty: adresa vysledku (objekt), this; pak args
+   SelfArg * hidden [2];
+   int first = 0;
+   if (ret != nullptr) hidden [first ++] = ret;
+   if (self.mode != SELF_NONE) hidden [first ++] = &self;
+   int this_reg = PARAM_REGS [ret != nullptr ? 1 : 0];
+   int total = first + args.size ();
+
+   // parametry - reference a objekty: adresa argumentu; typy parametru
+   Sequence <bool> by_ref;
+   Sequence <CmmType *> ptypes;
+   Sequence <CmmClass *> copy_cls;   // parametr tridy C++ hodnotou: kopie argumentu (instr-asm-cpp.inc)
+   CmmItemSect * plist = params_of (fdecl);
+   CmmItem * param = plist != nullptr ? plist->first : nullptr;
+   while (param != nullptr && param->toSimpleDecl () != nullptr && is_void_param (param->toSimpleDecl ()))
+      param = param->next;
+   for (int i = 0; i < args.size (); i++)
+   {
+      bool ref = false;
+      CmmType * ptype = nullptr;
+      CmmClass * cc = nullptr;
+      if (param != nullptr)
+      {
+         if (CmmSimpleDecl * p = param->toSimpleDecl ())
+         {
+            ref = is_ref_decl (p) || is_value_type (p->item_type);   // objekt hodnotou: adresa, kopii udela volany
+            ptype = p->item_type;
+            CmmClass * pc = class_of_type (p->item_type);
+            if (pc != nullptr && is_cpp_class (pc) && ! is_ref_decl (p) && p->item_type->toPointerDeclarator () == nullptr)
+               cc = complete_class (pc);
+         }
+         param = param->next;
+      }
+      copy_cls.add (cc);
+      by_ref.add (ref);
+      ptypes.add (ref ? nullptr : ptype);
+   }
+   bool external = target.kind == CALL_EXTERN;
+   CmmType * rtype = result_type (fdecl);
+
+   // plovouci carka v argumentech: obecny postup (xmm, prevody)
+   bool any_real = false;
+   for (int k = 0; k < args.size (); k++)
+      if (! by_ref.get (k) && (is_real_type (ptypes [k]) || is_real_type (args.get (k)->item_type)))
+         any_real = true;
+
+   // volatilni registry neobsahuji zive hodnoty (used_regs volani = CALLER)
+   int avail_call = avail | CALLER;
+   int nstack = 0;
+   bool pad = false;
+   int nxmm = 0;
+
+   // slozity ukazatel na funkci (ops [i], choose (0), cmds [i].op): napred, na zasobnik
+   bool ptr_first = target.kind == CALL_POINTER &&
+                    (target.pointer->used_regs & ~ (bit (r10) | bit (r11))) != 0;
+   if (ptr_first)
+   {
+      gen (target.pointer, rax, avail_call);
+      a_push (rax); depth ++;
+   }
+
+   if (any_real)
+   {
+      // trida argumentu: 0 .. 5 registr, 100 + k xmm k, -1 zasobnik (poradi jako parametry)
+      Sequence <int> dest;
+      for (int i = 0; i < total; i++) dest.add (0);
+      int ngp = 0;
+      for (int i = 0; i < total; i++)
+      {
+         bool real = false;
+         if (i >= first)
+         {
+            int k = i - first;
+            real = ! by_ref.get (k) &&
+                   (ptypes [k] != nullptr ? is_real_type (ptypes [k]) : is_real_type (args.get (k)->item_type));
+         }
+         if (real ? nxmm < 8 : ngp < 6) dest [i] = real ? 100 + nxmm ++ : ngp ++;
+         else { dest [i] = -1; nstack ++; }
+      }
+      if (ptr_first && nstack > 0) fail ("Too complex function pointer expression with stack arguments");
+      pad = ! ptr_first && ((depth + nstack) % 2) != 0;
+      if (pad) { a_op_ri (OP_SUB, rsp, 8); depth ++; }
+
+      // poradi vypoctu: argumenty na zasobnik (od posledniho), potom do registru
+      Sequence <int> order;
+      for (int i = total - 1; i >= 0; i--)
+         if (dest [i] < 0) order.add (i);
+      for (int i = 0; i < total; i++)
+         if (dest [i] >= 0) order.add (i);
+
+      // argument i do rax (prevod na typ parametru; float za ... je double)
+      for (int n = 0; n < order.size (); n++)
+      {
+         int i = order [n];
+         int k = i - first;
+         if (i < first)
+            self_into (* hidden [i], rax, avail_call);
+         else if (by_ref.get (k))
+            cpp_arg_addr (args.get (k), copy_cls [k], rax, avail_call);
+         else
+         {
+            gen (args.get (k), rax, avail_call);
+            if (ptypes [k] != nullptr) convert (rax, args.get (k)->item_type, ptypes [k]);
+         }
+         a_push (rax); depth ++;
+      }
+      for (int i = total - 1; i >= 0; i--)
+         if (dest [i] >= 0)
+         {
+            if (dest [i] >= 100)
+            {
+               int x = dest [i] - 100;
+               a_pop (r11);
+               a_movq_xr (x, r11);
+               // funkce z knihovny s parametrem float: jednoducha presnost
+               if (external && i >= first && ptypes [i - first] != nullptr && is_float_type (ptypes [i - first]))
+                  a_cvt_x (false, x);
+            }
+            else a_pop (PARAM_REGS [dest [i]]);
+            depth --;
+         }
+   }
+   else
+   {
+      // argumenty 7, 8, ... na zasobnik (od posledniho), zarovnani pred nimi
+      int nreg = total < 6 ? total : 6;
+      nstack = total - nreg;
+      if (ptr_first && nstack > 0) fail ("Too complex function pointer expression with stack arguments");
+      pad = ! ptr_first && ((depth + nstack) % 2) != 0;
+      if (pad) { a_op_ri (OP_SUB, rsp, 8); depth ++; }
+      for (int i = total - 1; i >= 6; i--)
+      {
+         int k = i - first;
+         if (by_ref.get (k)) cpp_arg_addr (args.get (k), copy_cls [k], rax, avail_call);
+         else gen (args.get (k), rax, avail_call);
+         a_push (rax); depth ++;
+      }
+
+      // primo do registru parametru, pokud dalsi argument nenici predchozi
+      bool direct = true;
+      int filled = 0;
+      for (int i = 0; i < nreg; i++)
+      {
+         int used = 0;
+         if (i >= first) used = args.get (i - first)->used_regs;
+         else if (hidden [i]->mode == SELF_VALUE || hidden [i]->mode == SELF_ADDR) used = hidden [i]->expr->used_regs;
+         if ((used & filled) != 0) direct = false;
+         filled |= bit (PARAM_REGS [i]);
+      }
+
+      if (direct)
+      {
+         filled = 0;
+         for (int i = 0; i < nreg; i++)
+         {
+            int r = PARAM_REGS [i];
+            if (i < first) self_into (* hidden [i], r, avail_call & ~ filled);
+            else if (by_ref.get (i - first)) cpp_arg_addr (args.get (i - first), copy_cls [i - first], r, avail_call & ~ filled);
+            else gen (args.get (i - first), r, avail_call & ~ filled);
+            filled |= bit (r);
+         }
+      }
+      else
+      {
+         for (int i = 0; i < nreg; i++)
+         {
+            if (i < first) self_into (* hidden [i], rax, avail_call);
+            else if (by_ref.get (i - first)) cpp_arg_addr (args.get (i - first), copy_cls [i - first], rax, avail_call);
+            else gen (args.get (i - first), rax, avail_call);
+            a_push (rax); depth ++;
+         }
+         for (int i = nreg - 1; i >= 0; i--)
+         {
+            a_pop (PARAM_REGS [i]); depth --;
+         }
+      }
+   }
+
+   if (ptr_first)
+   {
+      // ukazatel ze zasobniku, potom zarovnani (argumenty uz jsou v registrech)
+      a_pop (r11); depth --;
+      pad = (depth % 2) != 0;
+      if (pad) { a_op_ri (OP_SUB, rsp, 8); depth ++; }
+   }
+   else if (target.kind == CALL_POINTER)
+   {
+      // r10, r11 nejsou registry parametru
+      gen (target.pointer, r11, bit (r10) | bit (r11));
+   }
+
+   a_mov_ri (rax, nxmm); // al = pocet argumentu v registrech xmm (printf, ...)
+
+   switch (target.kind)
+   {
+      case CALL_POINTER: a_call_r (r11); break;
+      case CALL_LABEL:   a_call_label (target.label); break;
+      case CALL_EXTERN:  a_call_extern (target.name); break;
+      case CALL_VIRTUAL:
+      {
+         // this v rdi (rsi, je-li vysledek objekt): vptr, slot tabulky
+         Memory m = mem_reg (this_reg); m.offset = target.vptr_off;
+         a_load (r11, m);
+         Memory s = mem_reg (r11); s.offset = 8 * target.slot;
+         a_load (r11, s);
+         a_call_r (r11);
+         break;
+      }
+   }
+
+   int drop = nstack + (pad ? 1 : 0);
+   if (drop > 0) a_op_ri (OP_ADD, rsp, 8 * drop);
+   depth -= drop;
+
+   // vysledek double: z xmm0 (float z knihovny: jednoducha presnost)
+   if (rtype != nullptr && is_real_type (rtype))
+   {
+      if (external && is_float_type (rtype)) a_cvt_x (true, 0);
+      a_movq_rx (rax, 0);
+   }
+   else if (external && rtype != nullptr)
+      fit_int (rax, rtype, true);   // int z knihovny C jen v eax (strcmp (a, b) < 0)
+}
+
+/* cele cislo v registru r na sirku typu: int, unsigned (32 bitu), short (16), char (8),
+   bool (8, jen with_bool - vysledek funkce z knihovny C: horni bity nedefinovane);
+   long, ukazatel, double - beze zmeny */
+void AsmModule::fit_int (int r, CmmType * type, bool with_bool)
+{
+   CmmSimpleType * st = simple_type (type);
+   if (st == nullptr || st->a_void || st->a_long || st->a_long_long ||
+       st->a_float || st->a_double || st->a_long_double) return;
+   if (st->a_bool && ! with_bool) return;
+   int bits;
+   if (st->a_bool || (st->a_char && ! st->a_int)) bits = 8;
+   else if (st->a_short) bits = 16;
+   else bits = 32;   // int, unsigned, signed, wchar_t
+   a_shift_ri (true, r, 64 - bits);
+   if (st->a_unsigned || st->a_bool) a_shr_ri (r, 64 - bits);   // shr - nuly
+   else a_shift_ri (false, r, 64 - bits);                       // sar - znamenko
+}
+
+CLOSE_NAMESPACE
+
+// kate: indent-width 1; show-tabs true; replace-tabs true; remove-trailing-spaces all

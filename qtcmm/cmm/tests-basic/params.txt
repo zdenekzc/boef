@@ -1,0 +1,12 @@
+ctor 1
+show 1
+dtor 1
+after show
+total 5
+5
+dtor 1
+early 4
+early zero
+dtor 1
+early0 0
+dtor 1

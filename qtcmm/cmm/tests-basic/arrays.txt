@@ -1,0 +1,13 @@
+dtor 21
+dtor 11
+f 21
+end f
+dtor 20
+dtor 10
+f0 0
+loop 1
+dtor 40
+dtor 30
+dtor 41
+dtor 31
+loop 2

@@ -1,0 +1,12 @@
+/* limits - replacement header for library headers (cmm -isystem): only the declaration of
+   std::numeric_limits (Qt specializes it: QtCore/qfloat16.h) */
+
+#ifndef CMM_CXX_LIMITS
+#define CMM_CXX_LIMITS
+
+namespace std
+{
+   template <class T> class numeric_limits;
+}
+
+#endif
