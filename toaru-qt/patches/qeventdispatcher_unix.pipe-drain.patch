@@ -1,0 +1,14 @@
+--- a/src/corelib/kernel/qeventdispatcher_unix.cpp
++++ b/src/corelib/kernel/qeventdispatcher_unix.cpp
+@@ -221,8 +221,9 @@
+     int nevents = 0;
+     if (nsel > 0 && FD_ISSET(thread_pipe[0], &sn_vec[0].select_fds)) {
+         char c[16];
+-        while (::read(thread_pipe[0], c, sizeof(c)) > 0)
+-            ;
++        /* ToaruOS: fcntl(F_SETFL, O_NONBLOCK) is not supported, the pipe stays blocking;
++           the wakeUp() flag guarantees at least one byte, so a single read is enough */
++        ::read(thread_pipe[0], c, sizeof(c));
+         if (!wakeUps.testAndSetRelease(1, 0)) {
+             // hopefully, this is dead code
+             qWarning("QEventDispatcherUNIX: internal error, wakeUps.testAndSetRelease(1, 0) failed!");

@@ -1,0 +1,8 @@
+# hello4 window screenshot: smaller frame buffer so that the base64 fits the serial line
+wait 30
+type World
+wait 10
+click 170 132
+wait 20
+b64
+quit

@@ -1,0 +1,9 @@
+text W
+text Wo
+text Wor
+text Worl
+text World
+hash 8310e6c7
+clicked, text "World"
+hash 8c097827
+label "Hello World"

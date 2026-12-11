@@ -1,0 +1,20 @@
+#!/bin/sh
+# toaru-gcc - hybrid C compiler for ToaruOS: the host gcc compiles (gnu11; the 2008
+# C sources need no more), the target runtime and the ToaruOS libc come from the cross
+# gcc_local and the flat sysroot.  Same variables as toaru-gxx (see there).
+TC=${TOARU_GCC_LOCAL:-/abc/tiny/_library/gcc_local}
+SF=${TOARU_SYSROOT:?set TOARU_SYSROOT to the flat ToaruOS sysroot (include/, libc.a, crt*.o)}
+ELFPAD=${TOARU_ELFPAD:-/abc/tiny/scripts/toaru-elfpad.py}
+CXXVER=${TOARU_CXXVER:-10.3.0}
+HOSTINC=${TOARU_HOSTINC:-$(gcc -print-file-name=include)}
+FLAGS="-nostdinc -isystem $SF/include -isystem $HOSTINC -fno-pie -fno-pic -fno-stack-protector -mno-red-zone -D__toaru__=1 -D__linux__=1 -w"
+for a in "$@"; do case "$a" in -c|-E|-S) exec gcc $FLAGS -std=gnu11 "$@" ;; esac; done
+out=""
+prev=""
+for a in "$@"; do if [ "$prev" = "-o" ]; then out="$a"; fi; prev="$a"; done
+gcc $FLAGS -nostdlib -static -L$SF -Wl,-Ttext-segment=0x3F000000 \
+   $SF/crt0.o $SF/crti.o $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/crtbegin.o "$@" \
+   $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/libgcc.a \
+   $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/libgcc_eh.a $SF/libtoaru-compat.a $SF/libc.a \
+   $TC/lib/gcc/x86_64-pc-toaru/$CXXVER/crtend.o $SF/crtn.o || exit 1
+if [ -n "$out" ] && [ -f "$out" ]; then python3 -I "$ELFPAD" "$out" "$out" || exit 1; fi

@@ -1,0 +1,118 @@
+# Qt 4.4.3 pro ToaruOS (hybridní nástroj)
+
+Cíl: Qt 4.4.3 (Embedded/QWS) přeložené pro ToaruOS a běžící v něm; nejdřív malá okna
+(`hello4`), potom qview. Tady jsou soubory, které k tomu vznikly při pokusech v
+`/tmp/toaru-exp` a v `/abc/qt-headers`.
+
+## Stav
+
+* `hello4` (okno s labelem, řádkem a tlačítkem) **běží v ToaruOS** a srovnávací test
+  prošel: texty `W`, `Wo`, … `World`, první hash obrazovky `8310e6c7` je shodný s
+  referenčním hostitelským během, klik na tlačítko dorazil (`clicked, text "World"`),
+  label se změnil na `Hello World`.
+  Druhý hash (`e0946e9c` místo `8c097827`) se liší – na obrazovce je v tom okamžiku
+  jiný stav blikajícího kurzoru/fokusu než v referenci; obsah oken je správný
+  (`tests/hello4-toaru.png`).
+* Qt je statické, QWS v jednom procesu (`QT_NO_QWS_MULTIPROCESS`), displej přes
+  `cmfb` (backend `cmfb-mem.c` pro testy; pro skutečné okno v Yutani je potřeba
+  doplnit `cmfb` nad `yutani_*` – viz `cmfb/cmfb.h`).
+* Z Qt se staví jen `libQtCore.a` a `libQtGui.a` (bez WebKitu, Phononu, SVG,
+  OpenGL, D-Bus, FreeType, accessibility, Qt3 support; QPF bitmapové fonty).
+
+## Jak to funguje
+
+Hybridní nástroj (`hybrid/toaru-gcc`, `hybrid/toaru-gxx`): překládá **hostitelský
+gcc/g++** (současný C++ v režimu `gnu++98 -fpermissive`, jak Qt 4.4.3 potřebuje) proti
+**hlavičkám ToaruOS** a linkuje s **cílovým runtime z cross gcc_local** (libstdc++,
+libgcc, crtbegin/crtend) a s **libc ToaruOS** ze sysrootu. Výsledek je statický ELF
+na adrese `0x3F000000`, zarovnaný `toaru-elfpad.py` (kernel ToaruOS mapuje PT_LOAD
+stránkově).
+
+Bez hybridu by šel použít i samotný `gcc_local` (cross gcc 10.3.0 x86_64-pc-toaru),
+ale hybrid je rychlejší a používá současný kompilátor; runtime je stejně cílový.
+
+### Co Qt 4.4.3 na ToaruOS potřebovalo
+
+`compat/toaru-compat.c` (do `libtoaru-compat.a`, linkuje se před `libc.a`):
+
+* pthready: condition variables nad mutexem a `usleep`, `pthread_self` přes `gettid`,
+  klíče/once, cancel/detach/sched stuby;
+* `select`/`pselect` nad `poll` (ToaruOS má 32bitový `fd_set`), `sysconf`
+  (`_SC_CLK_TCK = 1000000`, protože `times()` v ToaruOS vrací **mikrosekundy** –
+  bez toho Qt posouvá časovače do minulosti a ty vyhoří hned);
+* `mmap`/`munmap`: ToaruOS nemá mapování souborů, soukromé mapování je tedy
+  `malloc` + `pread` (QPF fonty se mapují read-only);
+* `sincos`/`sincosf`, `getgrgid`, inotify/shm/fenv/dl stuby, hlavičkové doplňky.
+
+`compat/toaru-qsort.c` nahrazuje `qsort` v `libc.a` (archivní člen `qsort.o`):
+libc ToaruOS předává komparátoru **kopii pivotu**; Qt `qt_cmp_si` řadí stejné klíče
+podle adresy prvku, s kopií na zásobníku dostane nekonzistentní pořadí a quicksort
+libc se zacyklí (reprodukováno i na hostiteli). Nahrazení je heapsort, který
+porovnává jen prvky v poli.
+
+`patches/qeventdispatcher_unix.pipe-drain.patch`: `fcntl(F_SETFL, O_NONBLOCK)` v
+ToaruOS nic nedělá (jen F_GETFD/F_SETFD), takže „vysávání“ budicí roury
+`while (read(...) > 0);` zablokuje. Stačí jedno `read` (flag `wakeUps` zaručuje
+zápis).
+
+`cmfb/cmfb-mem.c` (přejato z `/abc/qt-headers/qt4/`, upraveno pro ToaruOS):
+
+* skript se parsuje ručně (`words()`), protože `sscanf` v ToaruOS umí jen `%d`/`%u`
+  (žádné `%s`/`%*s`);
+* příkaz `b64`: vypíše RGB pixely jako base64 (`b64 W H` … `b64 end`) – snímek
+  obrazovky přes sériovou linku z headless VM; `scripts/b64-to-ppm.py` z logu udělá
+  PPM.
+
+### Mkspec a build Qt
+
+`mkspec/qmake.conf` + `qplatformdefs.h` se vloží do zdrojů Qt jako
+`mkspecs/qws/linux-toaru-g++/`. `QMAKE_CC/CXX` ukazují na `$(TOARU_QT_BIN)/toaru-gcc`
+a `toaru-gxx`, takže při `make` musí být `TOARU_QT_BIN` v prostředí (např.
+`/abc/boef/toaru-qt/hybrid`).
+
+Konfigurace (shadow build):
+
+```sh
+export TOARU_QT_BIN=/abc/boef/toaru-qt/hybrid
+export TOARU_GCC_LOCAL=/abc/tiny/_library/gcc_local
+export TOARU_SYSROOT=/tmp/toaru-exp/sysroot-flat
+export LD_LIBRARY_PATH=$TOARU_GCC_LOCAL/x86_64-pc-linux-gnu/x86_64-pc-toaru/lib:$TOARU_GCC_LOCAL/lib
+$QT_SRC/configure -embedded toaru -confirm-license -static -release -fast \
+   -no-qt3support -no-webkit -no-phonon -no-phonon-backend -no-svg -no-xmlpatterns \
+   -no-opengl -no-openssl -no-dbus -no-nis -no-cups -no-iconv -no-glib -no-accessibility \
+   -no-freetype -qt-zlib -no-libtiff -no-libmng -no-libjpeg -qt-libpng -no-gif \
+   -no-mmx -no-3dnow -no-sse -no-sse2 -nomake examples -nomake demos -nomake tools \
+   -nomake docs -depths 32 -D QT_NO_QWS_MULTIPROCESS -prefix <install>
+make -j4 sub-moc sub-rcc sub-uic
+make -j4 sub-corelib sub-gui
+```
+
+Navíc je potřeba z vygenerovaných Makefile odstranit linuxové QWS ovladače, které
+ToaruOS nemá (`qscreenlinuxfb`, `qkbdlinuxinput`, `qmousepc`, dnotify, …); v pokusu
+se to dělalo filtrováním řádků v `src/gui/Makefile` a `src/corelib/Makefile`.
+Chybějící symboly (`QLinuxFbScreen`, `QWSTtyKeyboardHandler`, …) doplňují
+`compat/qtdriver-stub.cpp` a `compat/qtdnotify-stub.cpp` prázdnými konstruktory –
+ovladače se nikdy nevytvoří, protože `QWS_DISPLAY=cmfb`, `QWS_KEYBOARD=none`,
+`QWS_MOUSE_PROTO=none` (nastavuje `cmfb_qt_init`).
+
+## Sestavení a běh hello4
+
+```sh
+TOARU_SYSROOT=/path/sysroot-flat sh scripts/make-sysroot.sh   # jednou, z ISO
+TOARU_QTBUILD=/path/qtbuild2 sh scripts/build-hello4.sh
+TOARU_VM=... TOARU_MKISO=... sh scripts/run-toaru.sh
+# snímek: SCRIPT=b64 sh scripts/run-toaru.sh
+```
+
+`run-toaru.sh` zabalí binárku, QPF fonty a skript do ramdisku, nabootuje ToaruOS
+headless, přes sériovou linku nastaví `QT_QWS_FONTDIR`/`CMFB_SCRIPT` a program spustí.
+Konzole ToaruOS ztrácí poslední bajt zápisu, proto se příkazy posílají s dvojitým
+newlinem (viz komentář ve skriptu).
+
+## Co dál
+
+* qview: vypnout `USE_CMM` (chybějící backendy), `USE_DBUS`, `USE_XLIB`; zbytek
+  postavit stejným hybridem proti těmto `libQtCore.a`/`libQtGui.a`.
+* skutečné okno: doplnit `cmfb` backend nad Yutani (`yutani_init`,
+  `yutani_window_create`, `yutani_flip_region`, `yutani_poll`) – rozhraní
+  `cmfb.h` na to sedí.

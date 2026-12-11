@@ -1,0 +1,10 @@
+# hello4.script - events for tests/hello4.cpp (cmfb-mem.c)
+wait 30
+type World
+wait 10
+hash
+click 170 132
+wait 20
+hash
+dump @OUT@/hello4.ppm
+quit
