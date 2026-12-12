@@ -44,7 +44,9 @@ void EasyTypeBuilder::visitParamDecl (TParamDecl * item)
    closeType ();
 
    KDevelop::DUChainWriteLocker lock(KDevelop::DUChain::lock());
-   currentType<KDevelop::FunctionType>()->addArgument(type);
+   KDevelop::FunctionType::Ptr function = currentType<KDevelop::FunctionType>();
+   if (function)
+      function->addArgument(type);
 }
 
 void EasyTypeBuilder::updateCurrentType()

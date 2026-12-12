@@ -97,22 +97,26 @@ void EasyDeclarationBuilder::visitFunc (TFunc * item)
 
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock());
 
-   /*
-   TElement * above = item->getUpperElem ();
-   if (above != NULL && above->toClass () != NULL)
+   /* kazda otevrena deklarace musi mit svuj closeDeclaration; drive tu bylo
+      openDefinition zakomentovane a closeDeclaration pak sundalo deklaraci
+      tridy (pad v eventuallyAssignInternalContext) */
+   if (currentDeclaration<KDevelop::ClassDeclaration>() != nullptr)
    {
-      KDevelop::ClassFunctionDeclaration * decl = openDefinition<KDevelop::ClassFunctionDeclaration> (id, range);
-      decl->setAccessPolicy (KDevelop::Declaration::Public);
-      decl->setDeclarationIsDefinition (true);
-      decl->setKind (KDevelop::Declaration::Type);
+      KDevelop::ClassFunctionDeclaration * decl =
+         openDefinition<KDevelop::ClassFunctionDeclaration> (id, range);
+      if (decl != nullptr)
+      {
+         decl->setAccessPolicy (KDevelop::Declaration::Public);
+         decl->setKind (KDevelop::Declaration::Type);
+      }
    }
    else
    {
-       KDevelop::FunctionDeclaration * decl = openDefinition<KDevelop::FunctionDeclaration> (id, range);
-       decl->setDeclarationIsDefinition (true);
-       decl->setKind (KDevelop::Declaration::Type);
+      KDevelop::FunctionDeclaration * decl =
+         openDefinition<KDevelop::FunctionDeclaration> (id, range);
+      if (decl != nullptr)
+         decl->setKind (KDevelop::Declaration::Type);
    }
-   */
 
    DeclarationBuilderBase::visitFunc (item);
    closeDeclaration();
@@ -162,7 +166,11 @@ void EasyDeclarationBuilder::visitVar (TVar * item)
 void EasyDeclarationBuilder::updateCurrentType()
 {
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock());
-   currentDeclaration()->setAbstractType (currentAbstractType());
+
+   /* TypeBuilder muze visitClass/visitFunc zavolat driv, nez je otevrena
+      deklarace (KDevelop 5.6); bez kontroly to padalo na NULL */
+   if (currentDeclaration() != nullptr)
+      currentDeclaration()->setAbstractType (currentAbstractType());
 }
 
 /* --------------------------------------------------------------------- */

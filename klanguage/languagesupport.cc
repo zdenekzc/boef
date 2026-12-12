@@ -85,6 +85,12 @@ namespace Easy {
 
 K_PLUGIN_FACTORY_WITH_JSON (EasyLanguageSupportFactory, "easysupport.json", registerPlugin <EasyLanguageSupport>(); )
 
+/* verze pluginu pro KPluginLoader (KDevelop 5.6 = 34); bez tohoto symbolu
+   nektere verze KF5/KDevelop plugin odmitnou nacist */
+#include <kexportplugin.h>
+#include <interfaces/ipluginversion.h>
+K_EXPORT_PLUGIN_VERSION (KDEVELOP_PLUGIN_VERSION)
+
 /* ----------------------------------------------------------------------- */
 
 EasyLanguageSupport * EasyLanguageSupport::m_self = NULL;

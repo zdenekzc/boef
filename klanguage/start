@@ -7,7 +7,7 @@ KDE_CODE=""
 # -- custom KDEVELOP instalation --
 # KDEVELOP_DIR="/opt/kdevelop"
 # KDEVELOP_DIR=$PWD/"_library" # abs path
-KDEVELOP_DIR=""
+KDEVELOP_DIR="${KDEVELOP_DIR:-}"
 
 # -- plugin directory $PLUGINDIR/lib64/plugins/kdevplatform/510 --
 # PLUGIN_DIR="$KDEVELOP_DIR/plugins" # abs path
