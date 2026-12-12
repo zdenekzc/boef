@@ -92,6 +92,23 @@ class ViewWindow (MainWindow):
 
        menu.addSeparator ()
 
+       # T files: /abc/grm's Python toolchain generates <name>_output.cpp/.py;
+       # F7 runs the .py, F8 compiles the .cpp with cmm.bin (Qt 5).
+
+       act = QAction ("Run &T File using Python", self)
+       act.setIcon (findIcon ("text-x-script"))
+       act.setShortcut ("F7")
+       act.triggered.connect (self.run_t_file_python)
+       menu.addAction (act)
+
+       act = QAction ("Run T File using &C--", self)
+       act.setIcon (findIcon ("text-x-c++src"))
+       act.setShortcut ("F8")
+       act.triggered.connect (self.run_t_file_cmm)
+       menu.addAction (act)
+
+       menu.addSeparator ()
+
        # C-- (cmm.bin): pasm => vlastni assembler (seznam instrukci), gcc -no-pie;
        # pres cmm/run-cmm.sh
 
@@ -104,6 +121,7 @@ class ViewWindow (MainWindow):
 
        act = QAction ("Debug with &LLDB", self)
        act.setIcon (findIcon ("debug-run"))
+       act.setShortcut ("F10")
        act.triggered.connect (self.debug_lldb)
        menu.addAction (act)
 
@@ -123,7 +141,7 @@ class ViewWindow (MainWindow):
 
        act = QAction ("&Debug C++ File using GDB", self)
        act.setIcon (findIcon ("kbugbuster"))
-       act.setShortcut ("Shift+F9")
+       act.setShortcut ("Shift+F10")
        act.triggered.connect (self.debug_cpp_file)
        menu.addAction (act)
 
@@ -141,7 +159,7 @@ class ViewWindow (MainWindow):
        act.triggered.connect (self.info.stop)
        menu.addAction (act)
 
-       # &Examples menu (C-- examples from tools.ini), right after &Project
+       # &Examples menu (C-- and T examples from tools.ini), right after &Project
 
        try :
           from tools_ini import installExamplesMenu
@@ -252,6 +270,80 @@ class ViewWindow (MainWindow):
           self.info.process.finished.connect (
              lambda *_a, dump = dump, root = root : self.showCmmDump (dump, root))
 
+   def _compile_t_file (self) :
+       """Generate <name>_output.cpp/.py for the current .t file with the
+       Python toolchain in /abc/grm (GRM_ROOT). Returns (root, src, cpp, py)
+       or None."""
+       editor = self.getEditor ()
+       if editor == None :
+          return None
+       fileName = editor.getFileName ()
+       if not fileName.lower ().endswith (".t") :
+          print ("not a .t file:", fileName)
+          return None
+       self.checkModifiedOnDisk (editor)
+       root = self.info.work_dir if self.info.work_dir != "" else os.getcwd ()
+       src = os.path.abspath (fileName)
+       rel = os.path.relpath (src, root)
+       if rel.startswith ("..") :
+          print ("the .t source is outside the project root:", src)
+          return None
+       grm_root = os.environ.get ("GRM_ROOT", "/abc/grm")
+       runner = os.path.join (grm_root, "cmm-example", "cmm_run.py")
+       if not os.path.isfile (runner) :
+          print ("T toolchain not found (set GRM_ROOT):", runner)
+          return None
+       out_dir = os.path.join (root, "_output")
+       gen_dir = os.path.join (out_dir, os.path.dirname (rel))
+       os.makedirs (gen_dir, exist_ok = True)   # cmm_run.py does not create it
+       cmd = [sys.executable, runner, "-o", out_dir, rel]
+       print ("RUN:", " ".join (cmd))
+       proc = subprocess.run (cmd, cwd = root, capture_output = True, text = True)
+       sys.stdout.write (proc.stdout)
+       sys.stdout.write (proc.stderr)
+       if proc.returncode != 0 :
+          print ("T compile failed — see the output above")
+          return None
+       base = os.path.splitext (os.path.basename (src)) [0] + "_output"
+       cpp = os.path.join (gen_dir, base + ".cpp")
+       py  = os.path.join (gen_dir, base + ".py")
+       for path in (cpp, py) :
+          if not os.path.isfile (path) :
+             print ("expected generated file missing:", path)
+             return None
+       # c2cpp emits #include "precompiled.h"; keep a copy next to the output
+       precompiled = os.path.join (gen_dir, "precompiled.h")
+       if not os.path.isfile (precompiled) :
+          for source in (os.path.join (root, "grm", "precompiled.h"),
+                         os.path.join (grm_root, "grm", "precompiled.h")) :
+             if os.path.isfile (source) :
+                shutil.copyfile (source, precompiled)
+                break
+       self.loadFile (cpp)
+       self.loadFile (py)
+       return (root, src, cpp, py)
+
+   def run_t_file_python (self) :
+       "Use /abc/grm's Python toolchain: generate .cpp + .py and run the .py."
+       paths = self._compile_t_file ()
+       if paths == None :
+          return
+       root, src, cpp, py = paths
+       self.runCommand ("cd " + _shell_quote (root) + " && " +
+                        sys.executable + " -u " + _shell_quote (py))
+
+   def run_t_file_cmm (self) :
+       "Generate .cpp + .py and compile/run the .cpp with cmm.bin (Qt 5)."
+       paths = self._compile_t_file ()
+       if paths == None :
+          return
+       root, src, cpp, py = paths
+       script = os.path.join (root, "cmm", "run-t-cpp.sh")
+       if not os.path.isfile (script) :
+          print ("missing script:", script)
+          return
+       self.runCommand ("sh " + _shell_quote (script) + " " + _shell_quote (cpp))
+
    def showLink (self, ref) :
        """Link in Properties (cmm dump: item_decl, item_type, ...): select the
        node at that position in Classes, otherwise in Tree (its properties
@@ -296,8 +388,8 @@ class ViewWindow (MainWindow):
        if editor != None :
           self.checkModifiedOnDisk (editor)
           fileName = editor.getFileName ()
-          options  = readEmbeddedOptions (fileName)   # from `// compile : ...`
           compiler = "g++" if fileName.endswith ((".cc", ".cpp", ".cxx")) else "gcc"
+          options  = readEmbeddedOptions (fileName, compiler = compiler)   # from `// compile : ...`
           binary   = self.outputBinary (fileName)
           self.runCommand (compiler + " " + options + " " + fileName + " -o " + binary + " && " + binary)
 
@@ -327,8 +419,8 @@ class ViewWindow (MainWindow):
        if not os.path.isabs (fileName) :
           fileName = os.path.join (root, fileName)
        binary   = os.path.join (root, self.outputBinary (fileName))
-       options  = readEmbeddedOptions (fileName)
        compiler = "g++" if fileName.endswith ((".cc", ".cpp", ".cxx")) else "gcc"
+       options  = readEmbeddedOptions (fileName, compiler = compiler)
        # synchronous: the binary must exist before the terminal opens
        proc = subprocess.run ([compiler, "-g"] + options.split () +
                               [fileName, "-o", binary],
@@ -371,8 +463,8 @@ class ViewWindow (MainWindow):
        # current file path as the binary to load. The paths are absolute:
        # the debugger window inherits the process cwd, not info.work_dir.
        if ext in (".c", ".cc", ".cpp", ".cxx") :
-          options  = readEmbeddedOptions (fileName)
           compiler = "g++" if ext in (".cc", ".cpp", ".cxx") else "gcc"
+          options  = readEmbeddedOptions (fileName, compiler = compiler)
           # synchronous: the binary must exist before Create Target
           cmd = [compiler, "-g"] + options.split () + [fileName, "-o", binary]
           print ("RUN:", " ".join (cmd))
@@ -435,7 +527,7 @@ class ViewWindow (MainWindow):
        msg = ("boef — minimal PyQt5 editor\n\n"
               "Python " + sys.version.split () [0] + ", Qt " + qVersion () + "\n"
               "Project menu: run with C--, gcc build and run, gdb / LLDB debug\n"
-              "Examples menu: C-- examples\n\n"
+              "Examples menu: C-- and T examples\n\n"
               "Git: https://github.com/zdenekzc/boef")
        QMessageBox.about (self, "About boef", msg)
 

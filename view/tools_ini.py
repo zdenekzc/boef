@@ -1,9 +1,9 @@
 """Builds the top-level &Examples menu from tools.ini.
 
 The INI uses ConfigParser syntax — see tools.ini for the schema. Each
-path under `files` becomes an action directly in the menu (no
-submenus; sections are divided by a separator) that opens the example
-file in the editor (nothing is compiled or run from this menu).
+[section] becomes a submenu (label from the `title` key); each path
+under `files` is an action that opens the example file in the editor
+(nothing is compiled or run from this menu).
 
 Missing tools.ini -> no menu. Failure to parse a section is logged and
 that section is skipped; the rest of the menu is still built.
@@ -58,14 +58,13 @@ def installExamplesMenu (win, ini_path = None) :
 
     top = win.addTopMenu ("&Examples")
     for title, files in sections :
-        if not top.isEmpty () :
-            top.addSeparator ()
+        sub = top.addMenu (title)
         for path in files :
             act = QAction (os.path.basename (path), win)
             act.setToolTip (path)
             act.triggered.connect (
                 lambda checked = False, f = path : _openExample (win, f))
-            top.addAction (act)
+            sub.addAction (act)
     return top
 
 
