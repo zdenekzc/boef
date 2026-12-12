@@ -1,0 +1,37 @@
+#ifndef EASY_VISITOR_H
+#define EASY_VISITOR_H
+
+#include "node.h"
+
+namespace Easy {
+
+/* --------------------------------------------------------------------- */
+
+class EasyVisitor
+{
+   public:
+      virtual ~ EasyVisitor () {}
+
+      virtual void visitElement (TDecl * item);
+      virtual void visitSubitems (TDeclList * item);
+
+      virtual void visitProject (TProject * item);
+      virtual void visitModule (TModule * item);
+      virtual void visitEnumType (TEnumType * item);
+      virtual void visitEnumItem (TEnumItem * item);
+      virtual void visitClass (TClass * item);
+      virtual void visitParamList (TParamList * item);
+      virtual void visitParamDecl (TParamDecl * item);
+      virtual void visitSimpleDecl (TSimpleDecl * item);
+      virtual void visitVar (TVar * item);
+      virtual void visitFunc (TFunc * item);
+
+      virtual void visitAttr (TAttr * item);
+      virtual void visitList (TList * item);
+};
+
+/* --------------------------------------------------------------------- */
+
+} // end of namespace
+
+#endif

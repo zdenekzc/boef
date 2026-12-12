@@ -1,0 +1,12 @@
+<!DOCTYPE kpartgui SYSTEM "kpartgui.dtd">
+<gui name="klanguage" version="8">
+
+<MenuBar>
+  <Menu name="help">
+    <Action name="easysupport_run" />
+  </Menu>
+</MenuBar>
+
+</gui>
+
+<!-- kate: space-indent on; indent-width 4; replace-tabs on; -->

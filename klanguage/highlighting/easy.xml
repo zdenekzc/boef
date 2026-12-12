@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<language name="Easy"
+          version="1"
+          style="easy" 
+          indenter="normal" 
+          kateversion="5.0"
+          section="Scripts"
+          extensions="*.easy"
+          mimetype="text/x-easy"
+          casesensitive="1" 
+          author="..."
+          license="">
+
+  <highlighting>
+
+    <list name="keywords">
+      <item> module </item>
+      <item> namespace </item>
+      <item> class </item>
+      <item> func </item>
+      <item> proc </item>
+      <item> def </item>
+      <item> param </item>
+      <item> parameter </item>
+      <item> var </item>
+      <item> variable </item>
+      <item> local </item>
+      <item> comment </item>
+      <item> note </item>
+      <item> rem </item>
+      <item> remark </item>
+      <item> ref </item>
+      <item> reference</item>
+      <item> call </item>
+      <item> end </item>
+    </list>
+
+    <list name="types">
+      <item> bool </item>
+      <item> char </item>
+      <item> short </item>
+      <item> int </item>
+      <item> long </item>
+      <item> float </item>
+      <item> double  </item>
+      <item> string </item>
+    </list>
+
+    <list name="attention">
+      <item> FIXME </item>
+      <item> TODO </item>
+      <item> NOTE </item>
+      <item> !? </item>
+      <item> !! </item>
+    </list>
+
+    <contexts>
+      <context attribute="Normal Text" lineEndContext="#stay" name="Normal">
+
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Type" context="#stay" String="types"/>
+        <Float attribute="Number" context="#stay"/>
+	<Int attribute="Number" context="#stay"/>
+
+        <!--
+	<DetectChar attribute="Hex" context="Hex" char="$" />
+	<DetectChar attribute="String" context="CharNum" char="#" />
+        -->
+        <DetectChar attribute="String" context="String" char="&apos;" />
+        <!--
+        <StringDetect attribute="Directive" context="Prep1" String="(*$"/>
+        <Detect2Chars attribute="Directive" context="Prep2" char="{" char1="$"/>
+        <DetectChar attribute="Comment" context="Comment1" char="{" beginRegion="Region2"/>
+        <Detect2Chars attribute="Comment" context="Comment2" char="(" char1="*" beginRegion="Region3"/>
+        -->
+        <Detect2Chars attribute="Comment" context="Comment3" char="/" char1="/"/>
+      </context>
+
+      <context attribute="String" lineEndContext="#pop" name="CharNum">
+              <DetectChar attribute="Hex" context="HexCharNum" char="$" />
+              <RegExpr String="[^0-9]" context="#pop"/>
+      </context>
+
+      <context attribute="Hex" lineEndContext="#pop" name="HexCharNum">
+              <RegExpr String="[^a-fA-F0-9]" context="#pop#pop"/>
+      </context>
+
+      <context attribute="Hex" lineEndContext="#pop" name="Hex">
+              <RegExpr String="[^a-fA-F0-9]" context="#pop"/>
+      </context>
+
+      <context attribute="String" lineEndContext="#pop" name="String">
+        <DetectChar attribute="String" context="#pop" char="&apos;"/>
+      </context>
+
+      <context attribute="Directive" lineEndContext="#pop" name="Prep1">
+        <Detect2Chars attribute="Directive" context="#pop" char="*" char1=")"/>
+      </context>
+
+      <context attribute="Directive" lineEndContext="#pop" name="Prep2">
+        <DetectChar attribute="Directive" context="#pop" char="}"/>
+      </context>
+
+      <context attribute="Comment" lineEndContext="#stay" name="Comment1">
+        <keyword attribute="Alert" context="#stay" String="attention" />
+        <DetectChar attribute="Comment" context="#pop" char="}"              endRegion="Region2"/>
+      </context>
+
+      <context attribute="Comment" lineEndContext="#stay" name="Comment2">
+        <keyword attribute="Alert" context="#stay" String="attention" />
+        <Detect2Chars attribute="Comment" context="#pop" char="*" char1=")"   endRegion="Region3"/>
+      </context>
+
+      <context attribute="Comment" lineEndContext="#pop" name="Comment3">
+        <keyword attribute="Alert" context="#stay" String="attention" />
+      </context>
+    </contexts>
+
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"  />
+      <itemData name="Keyword"     defStyleNum="dsKeyword" />
+      <itemData name="Type"        defStyleNum="dsDataType"/>
+      <itemData name="Number"      defStyleNum="dsDecVal" />
+      <itemData name="String"      defStyleNum="dsString" />
+      <itemData name="Comment"     defStyleNum="dsComment" />
+      <itemData name="Alert"       defStyleNum="dsAlert" />
+    </itemDatas>
+
+  </highlighting>
+
+  <general>
+    <keywords casesensitive="1" />
+    <comments>
+      <comment name="singleLine" start="//" />
+      <comment name="multiLine" start="/*" end="*/" />
+    </comments>
+  </general>
+
+</language>
