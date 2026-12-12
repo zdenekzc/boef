@@ -5,7 +5,7 @@
 #
 #   TOARU_GCC_LOCAL=/abc/tiny/_library/gcc_local
 #   TOARU_SYSROOT=/tmp/toaru-exp/sysroot-flat     (flat: include/, libc.a, crt0.o, crti.o, crtn.o,
-#                                                  libtoaru-compat.a - see toaru-qt/README.md)
+#                                                  libtoaru-compat.a - see qt4-toaru/README.md)
 #   TOARU_ELFPAD=/abc/tiny/scripts/toaru-elfpad.py
 #
 # Compile:  toaru-gxx -c file.cpp -o file.o      (host g++ with target headers)

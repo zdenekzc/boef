@@ -1,7 +1,7 @@
 #!/bin/sh
 # make-sysroot.sh - a flat ToaruOS sysroot for the hybrid compiler:
 #   $TOARU_SYSROOT/include/     ToaruOS headers + the Qt-4.4.3 port additions
-#                               (toaru-qt/sysroot/include, which is the base tree with them)
+#                               (qt4-toaru/sysroot/include, which is the base tree with them)
 #   $TOARU_SYSROOT/crt0.o crti.o crtn.o libc.a   from the ToaruOS ISO, libc.a with our qsort
 #   $TOARU_SYSROOT/libtoaru-compat.a             see compat/
 #

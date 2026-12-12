@@ -1,8 +1,8 @@
 #!/bin/sh
 # build-hello4.sh - tests/hello4.cpp with the cmfb memory backend for ToaruOS
 #   TOARU_QTBUILD=/tmp/toaru-exp/qtbuild2  (static Qt build: bin/moc, include/, lib/libQtGui.a)
-#   TOARU_SYSROOT=... TOARU_GCC_LOCAL=...   (see toaru-qt/README.md)
-# Result: $OUT/hello4-toaru (default toaru-qt/tests/build)
+#   TOARU_SYSROOT=... TOARU_GCC_LOCAL=...   (see qt4-toaru/README.md)
+# Result: $OUT/hello4-toaru (default qt4-toaru/tests/build)
 set -e
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 QTB=${TOARU_QTBUILD:?set TOARU_QTBUILD to the built Qt 4.4.3 for ToaruOS}

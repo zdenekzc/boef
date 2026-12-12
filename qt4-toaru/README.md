@@ -106,12 +106,12 @@ zápis).
 `mkspec/qmake.conf` + `qplatformdefs.h` se vloží do zdrojů Qt jako
 `mkspecs/qws/linux-toaru-g++/`. `QMAKE_CC/CXX` ukazují na `$(TOARU_QT_BIN)/toaru-gcc`
 a `toaru-gxx`, takže při `make` musí být `TOARU_QT_BIN` v prostředí (např.
-`/abc/boef/toaru-qt/hybrid`).
+`/abc/boef/qt4-toaru/hybrid`).
 
 Konfigurace (shadow build):
 
 ```sh
-export TOARU_QT_BIN=/abc/boef/toaru-qt/hybrid
+export TOARU_QT_BIN=/abc/boef/qt4-toaru/hybrid
 export TOARU_GCC_LOCAL=/abc/tiny/_library/gcc_local
 export TOARU_SYSROOT=/tmp/toaru-exp/sysroot-flat
 export LD_LIBRARY_PATH=$TOARU_GCC_LOCAL/x86_64-pc-linux-gnu/x86_64-pc-toaru/lib:$TOARU_GCC_LOCAL/lib

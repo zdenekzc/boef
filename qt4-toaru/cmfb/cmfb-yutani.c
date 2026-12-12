@@ -11,7 +11,7 @@
    (qtview is built with Qt::FramelessWindowHint, so Qt/QWS adds no second frame).
 
    Build: dynamic ToaruOS executable, linked with libtoaru_yutani.so and
-   libtoaru_decorations.so (see toaru-qt/hybrid/toaru-gxx-dyn). */
+   libtoaru_decorations.so (see qt4-toaru/hybrid/toaru-gxx-dyn). */
 
 #include "cmfb.h"
 

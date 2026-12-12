@@ -7,7 +7,7 @@
 #   1. checks the tools/packages; missing ones are listed with an install hint,
 #   2. downloads the ToaruOS 2.3.2 ISO into _import/ (md5 checked) if missing,
 #   3. builds the flat ToaruOS sysroot (_build/toaru-sysroot) from the ISO: crt0.o,
-#      crti.o, crtn.o, libc.a (with our qsort), the headers of toaru-qt/sysroot/include
+#      crti.o, crtn.o, libc.a (with our qsort), the headers of qt4-toaru/sysroot/include
 #      and libtoaru-compat.a,
 #   4. builds Qt 4.4.3 (static, QWS) with the hybrid compiler
 #      (host gcc + target libc/libstdc++ from gcc_local): _build/qt-toaru,
@@ -31,7 +31,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TOARU_QT=$REPO_ROOT/toaru-qt
+TOARU_QT=$REPO_ROOT/qt4-toaru
 BUILD=$REPO_ROOT/_build
 IMPORT=$REPO_ROOT/_import/download
 ISO=${TOARU_ISO:-$IMPORT/image.iso}

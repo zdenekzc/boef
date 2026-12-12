@@ -4,7 +4,7 @@
 #   TOARU_QTBUILD=_build/qt-toaru     static Qt 4.4.3 (bin/moc, include/, lib/)
 #   TOARU_SRC=_build/toaru-src        ToaruOS sources (src/lib/{yutani,pex,hashmap,list}.c)
 #   QVIEW=/abc/qt-headers/qview       qview sources (patches/qview-qt4-toaru.patch applied)
-#   OUT=...                           default toaru-qt/tests/build
+#   OUT=...                           default qt4-toaru/tests/build
 #   BACKEND=yutani|mem                default yutani (a window of the ToaruOS desktop)
 #
 # The Qt5-only parts are off (no USE_QT5, DBUS, XLIB, QT_IMPORT - QUiLoader is in
