@@ -45,7 +45,8 @@ class EasyLanguageSupport :
    // Q_INTERFACES (KDevelop::ILanguageCheckProvider)
 
    public:
-      explicit EasyLanguageSupport (QObject *parent, const QVariantList& args = QVariantList());
+      explicit EasyLanguageSupport (QObject *parent, const KPluginMetaData& metaData,
+                                     const QVariantList& args = QVariantList());
       virtual ~ EasyLanguageSupport () override;
 
       /* Name Of the Language */

@@ -85,11 +85,8 @@ namespace Easy {
 
 K_PLUGIN_FACTORY_WITH_JSON (EasyLanguageSupportFactory, "easysupport.json", registerPlugin <EasyLanguageSupport>(); )
 
-/* verze pluginu pro KPluginLoader (KDevelop 5.6 = 34); bez tohoto symbolu
-   nektere verze KF5/KDevelop plugin odmitnou nacist */
-#include <kexportplugin.h>
-#include <interfaces/ipluginversion.h>
-K_EXPORT_PLUGIN_VERSION (KDEVELOP_PLUGIN_VERSION)
+/* KF6 zjistuje verzi z adresare kdevplatform/61; symbol K_EXPORT_PLUGIN_VERSION
+   ze KF5 jiz neexistuje. */
 
 /* ----------------------------------------------------------------------- */
 
@@ -97,8 +94,9 @@ EasyLanguageSupport * EasyLanguageSupport::m_self = NULL;
 
 /* ----------------------------------------------------------------------- */
 
-EasyLanguageSupport::EasyLanguageSupport (QObject* parent, const QVariantList & args) :
-      KDevelop::IPlugin ("easylanguagesupport", parent),
+EasyLanguageSupport::EasyLanguageSupport (QObject* parent, const KPluginMetaData& metaData,
+                                          const QVariantList & args) :
+      KDevelop::IPlugin ("easylanguagesupport", parent, metaData),
       KDevelop::ILanguageSupport ()
       #ifdef NOTEVIEW
       , m_note_factory (NULL)
@@ -343,8 +341,9 @@ QWidget* EasyLanguageSupport::specialLanguageObjectNavigationWidget (const KUrl 
 
 /* ----------------------------------------------------------------------- */
 
-#include "languagesupport_factory.cpp"
-
 } // end of namespace
+
+// Qt 6 moc pridava vlastni #include; generovany soubor proto nesmi byt uvnitr Easy.
+#include "languagesupport_factory.cpp"
 
 

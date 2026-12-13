@@ -1,5 +1,8 @@
 
-LIBRARY = klanguage.so
+.DEFAULT_GOAL := all
+
+# KF6 odvozuje KPluginMetaData::pluginId() z nazvu souboru.
+LIBRARY = easylanguagesupport.so
 
 FACTORY = languagesupport_factory.cpp
 
@@ -85,54 +88,58 @@ CXXFLAGS += -I projectconfig
 # ---------------------------------------------------------------------------
 
 CXXFLAGS += -I /usr/include/kdevplatform
-LDFLAGS += -lKDevPlatformInterfaces
-# -l KDevPlatformLanguage -lKDevPlatformSerialization -lKDevPlatformSublime
+LDFLAGS += -lKDevPlatformInterfaces -lKDevPlatformLanguage
+LDFLAGS += -lKDevPlatformProject -lKDevPlatformSerialization -lKDevPlatformUtil
 # dnf install kdevelop-devel
 
-CXXFLAGS += -I /usr/include/KF5/KXmlGui
-CXXFLAGS += -I /usr/include/KF5/KTextEditor
-CXXFLAGS += -I /usr/include/KF5/KWidgetsAddons
-CXXFLAGS += -I /usr/include/KF5/KI18n
-CXXFLAGS += -I /usr/include/KF5/KParts
-CXXFLAGS += -I /usr/include/KF5/KCoreAddons
-CXXFLAGS += -I /usr/include/KF5/KConfigWidgets
-CXXFLAGS += -I /usr/include/KF5/KConfigGui
-CXXFLAGS += -I /usr/include/KF5/KConfigCore
-CXXFLAGS += -I /usr/include/KF5/ThreadWeaver
-CXXFLAGS += -I /usr/include/KF5/KSyntaxHighlighting
-LDFLAGS += -lKF5XmlGui -lKF5I18n -lKF5CoreAddons
-# dnf install extra-cmake-modules kf5-ktexteditor-devel kf5-threadweaver-devel
+CXXFLAGS += -I /usr/include/KF6/KXmlGui
+CXXFLAGS += -I /usr/include/KF6/KTextEditor
+CXXFLAGS += -I /usr/include/KF6/KWidgetsAddons
+CXXFLAGS += -I /usr/include/KF6/KI18n
+CXXFLAGS += -I /usr/include/KF6/KParts
+CXXFLAGS += -I /usr/include/KF6/KCoreAddons
+CXXFLAGS += -I /usr/include/KF6/KConfigWidgets
+CXXFLAGS += -I /usr/include/KF6/KConfig
+CXXFLAGS += -I /usr/include/KF6/KConfigGui
+CXXFLAGS += -I /usr/include/KF6/KConfigCore
+CXXFLAGS += -I /usr/include/KF6/ThreadWeaver
+CXXFLAGS += -I /usr/include/KF6/KSyntaxHighlighting
+LDFLAGS += -lKF6XmlGui -lKF6I18n -lKF6CoreAddons -lKF6TextEditor -lKF6ThreadWeaver
+# dnf install kf6-ktexteditor-devel kf6-threadweaver-devel
 
-QT_MODULES = Qt5Widgets Qt5Designer Qt5DBus
+QT_MODULES = Qt6Widgets Qt6Designer Qt6DBus Qt6Core5Compat
 CXXFLAGS += $(shell pkg-config $(QT_MODULES) --cflags)
 LDFLAGS += $(shell pkg-config $(QT_MODULES) --libs)
-# dnf install qt5-qtbase-devel qt5-qttools-devel
+QT_LIBEXECDIR = $(shell pkg-config Qt6Core --variable=libexecdir)
+MOC = $(QT_LIBEXECDIR)/moc
+RCC = $(QT_LIBEXECDIR)/rcc
+# dnf install qt6-qtbase-devel qt6-qttools-devel
 
 # ---------------------------------------------------------------------------
 
 languagesupport_moc.cpp : languagesupport.h
-	moc-qt5 $^ -o $@ --include /usr/include/kdevplatform/language/interfaces/ilanguagesupport.h
+	$(MOC) $^ -o $@ --include /usr/include/kdevplatform/language/interfaces/ilanguagesupport.h
 
 noteview_moc.cpp : noteview.h
-	moc-qt5 $^ -o $@
+	$(MOC) $^ -o $@
 
 highlighting/highlighting_moc.cpp : highlighting/highlighting.h
-	moc-qt5 $^ -o $@
+	$(MOC) $^ -o $@
 
 projectconfig/projectconfig_moc.cpp : projectconfig/projectconfig.h
-	moc-qt5 $^ -o $@
+	$(MOC) $^ -o $@
 
 settings/settings_moc.cpp : settings/settings.h
-	moc-qt5 $^ -o $@
+	$(MOC) $^ -o $@
 
-languagesupport_factory.cpp : languagesupport.cc
-	moc-qt5 $^ -o $@ -I/usr/include/KF5/KCoreAddons
+languagesupport_factory.cpp : languagesupport.cc easysupport.json
+	$(MOC) $< -o $@ -I/usr/include/KF6/KCoreAddons
 
 languagesupport.o : languagesupport_factory.cpp
 
 
 easysupport_qrc.cpp : easysupport.qrc
-	rcc-qt5 $^ -o $@ --name kview
+	$(RCC) $^ -o $@ --name kview
 
 # ---------------------------------------------------------------------------
 # parser C-- se generuje z cmm/cmm.g (grm); zdroje jsou v parsing/
@@ -193,7 +200,7 @@ $(LIBRARY) : $(OBJECTS) $(UTIL_OBJECTS)
 # ---------------------------------------------------------------------------
 
 INSTALL_DIR = "_library"
-LIBRARY_DIR = "$(INSTALL_DIR)/lib64/plugins/kdevplatform/510"
+LIBRARY_DIR = "$(INSTALL_DIR)/lib64/plugins/kdevplatform/61"
 PACKAGE_DIR = "$(INSTALL_DIR)/share/mime/packages"
 
 install : all

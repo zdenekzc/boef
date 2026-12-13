@@ -1,6 +1,4 @@
 
-module EasyModule;
-
 class EasyClass1
 {
    public:

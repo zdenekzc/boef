@@ -9,9 +9,10 @@ KDE_CODE=""
 # KDEVELOP_DIR=$PWD/"_library" # abs path
 KDEVELOP_DIR="${KDEVELOP_DIR:-}"
 
-# -- plugin directory $PLUGINDIR/lib64/plugins/kdevplatform/510 --
+# -- plugin directory $PLUGINDIR/lib64/plugins/kdevplatform/61 --
 # PLUGIN_DIR="$KDEVELOP_DIR/plugins" # abs path
-PLUGIN_DIR=$PWD/"_library"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PLUGIN_DIR="$SCRIPT_DIR/_library"
 
 if test -d /usr/lib64 ; then
    LIB_DIR="lib64"
@@ -104,7 +105,7 @@ insert_first QT_PLUGIN_PATH $PLUGIN_DIR/$LIB_DIR/plugins
 
 # LOGGING
 
-export QT_LOGGING_RULES="*.debug=false;kdevplatform.shell.debug=true"
+export QT_LOGGING_RULES="${QT_LOGGING_RULES:-*.debug=false;kdevplatform.shell.debug=true}"
 
 # run
 
