@@ -19,7 +19,8 @@ namespace Easy {
 /* --------------------------------------------------------------------- */
 
 EasyDeclarationBuilder::EasyDeclarationBuilder (EasyEditorIntegrator * editor) :
-   DeclarationBuilderBase ()
+   DeclarationBuilderBase (),
+   m_currentAccess (KDevelop::Declaration::Public)
 {
    setEditor (editor);
    // trace ("Declaration Builder constructor");
@@ -67,7 +68,10 @@ void EasyDeclarationBuilder::visitClass (TClass * item)
    decl->clearBaseClasses ();
    decl->setClassType (KDevelop::ClassDeclarationData::Class);
 
+   const KDevelop::Declaration::AccessPolicy previousAccess = m_currentAccess;
+   m_currentAccess = KDevelop::Declaration::Private;
    DeclarationBuilderBase::visitClass (item);
+   m_currentAccess = previousAccess;
    closeDeclaration();
 
    note_close ();
@@ -106,7 +110,7 @@ void EasyDeclarationBuilder::visitFunc (TFunc * item)
          openDefinition<KDevelop::ClassFunctionDeclaration> (id, range);
       if (decl != nullptr)
       {
-         decl->setAccessPolicy (KDevelop::Declaration::Public);
+         decl->setAccessPolicy (m_currentAccess);
          decl->setKind (KDevelop::Declaration::Type);
       }
    }
@@ -163,12 +167,33 @@ void EasyDeclarationBuilder::visitVar (TVar * item)
    {
       decl->setDeclarationIsDefinition (true);
       decl->setKind (KDevelop::Declaration::Instance);
+      if (KDevelop::ClassMemberDeclaration * member =
+             dynamic_cast<KDevelop::ClassMemberDeclaration *> (decl))
+         member->setAccessPolicy (m_currentAccess);
    }
 
    DeclarationBuilderBase::visitVar (item);
    closeDeclaration();
 
    note_close ();
+}
+
+void EasyDeclarationBuilder::visitVisibility (CmmMemberVisibility * item)
+{
+   if (item == nullptr) return;
+
+   switch (item->access)
+   {
+      case privateAccess:
+         m_currentAccess = KDevelop::Declaration::Private;
+         break;
+      case protectedAccess:
+         m_currentAccess = KDevelop::Declaration::Protected;
+         break;
+      case publicAccess:
+         m_currentAccess = KDevelop::Declaration::Public;
+         break;
+   }
 }
 
 void EasyDeclarationBuilder::updateCurrentType()

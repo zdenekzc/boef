@@ -20,6 +20,7 @@ class EasyTypeBuilder: public TypeBuilderBase
    public:
       virtual void visitClass (TClass * item);
       virtual void visitFunc (TFunc * item);
+      virtual void visitVar (TVar * item);
       virtual void visitParamDecl (TParamDecl * item);
 
    protected:

@@ -20,6 +20,7 @@ class EasyVisitor
       virtual void visitEnumType (TEnumType * item);
       virtual void visitEnumItem (TEnumItem * item);
       virtual void visitClass (TClass * item);
+      virtual void visitVisibility (CmmMemberVisibility * item);
       virtual void visitParamList (TParamList * item);
       virtual void visitParamDecl (TParamDecl * item);
       virtual void visitSimpleDecl (TSimpleDecl * item);

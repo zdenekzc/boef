@@ -4,6 +4,7 @@
 #include "typebuilder.h"
 
 #include <language/duchain/builders/abstractdeclarationbuilder.h>
+#include <language/duchain/declaration.h>
 
 /* --------------------------------------------------------------------- */
 
@@ -31,10 +32,14 @@ class EasyDeclarationBuilder : public DeclarationBuilderBase
       virtual void visitVar (TVar * item);
       virtual void visitFunc (TFunc * item);
       virtual void visitParamDecl (TParamDecl * item);
+      virtual void visitVisibility (CmmMemberVisibility * item);
 
    protected:
       virtual void closeDeclaration ();
       virtual void updateCurrentType ();
+
+   private:
+      KDevelop::Declaration::AccessPolicy m_currentAccess;
 };
 
 /* --------------------------------------------------------------------- */

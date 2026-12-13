@@ -25,6 +25,10 @@ void EasyVisitor::visitElement (TDecl * item)
          visitClass (item->toClass ());
          break;
 
+      case visibilityKind:
+         visitVisibility (item->toMemberVisibility ());
+         break;
+
       case enumDecl:
          visitEnumType (item->toEnum ());
          break;
@@ -98,6 +102,10 @@ void EasyVisitor::visitClass (TClass * cls)
    note ("parsing class " + name);
 
    visitSubitems (cls->members);
+}
+
+void EasyVisitor::visitVisibility (CmmMemberVisibility * item)
+{
 }
 
 void EasyVisitor::visitSimpleDecl (TSimpleDecl * simple)
