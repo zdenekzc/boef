@@ -153,9 +153,17 @@ void EasyDeclarationBuilder::visitVar (TVar * item)
 
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock());
 
-   KDevelop::Declaration * decl = openDefinition<KDevelop::ClassMemberDeclaration> (id, range);
-   decl->setDeclarationIsDefinition (true);
-   decl->setKind (KDevelop::Declaration::Instance);
+   KDevelop::Declaration * decl;
+   if (currentDeclaration<KDevelop::ClassDeclaration>() != nullptr)
+      decl = openDefinition<KDevelop::ClassMemberDeclaration> (id, range);
+   else
+      decl = openDefinition<KDevelop::Declaration> (id, range);
+
+   if (decl != nullptr)
+   {
+      decl->setDeclarationIsDefinition (true);
+      decl->setKind (KDevelop::Declaration::Instance);
+   }
 
    DeclarationBuilderBase::visitVar (item);
    closeDeclaration();

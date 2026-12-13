@@ -156,6 +156,15 @@ void EasyContextBuilder::visitFunc (TFunc * item)
    closeContext ();
 }
 
+void EasyContextBuilder::visitCompound (CmmCompoundStat * item)
+{
+   if (item == nullptr) return;
+
+   openContext (item, editorFindRange (item, item), KDevelop::DUContext::Other, nullptr);
+   EasyVisitor::visitCompound (item);
+   closeContext ();
+}
+
 /* --------------------------------------------------------------------- */
 
 } // end of namespace

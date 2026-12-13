@@ -108,6 +108,10 @@ void EasyVisitor::visitSimpleDecl (TSimpleDecl * simple)
       visitFunc (simple);
    else
       visitVar (simple);
+
+   // int a, b; je v AST reprezentovano pokracovacimi deklaracemi.
+   if (simple->continue_block != nullptr)
+      visitSubitems (simple->continue_block);
 }
 
 void EasyVisitor::visitVar (TVar * item)
@@ -116,12 +120,86 @@ void EasyVisitor::visitVar (TVar * item)
 
 void EasyVisitor::visitFunc (TFunc * item)
 {
-   // if (item->Params != NULL)
-   //    visitParamList (item->Params);
+   if (item == nullptr) return;
+
+   CmmItemSect * params = item->func_params;
+   if (params == nullptr && item->func_spec != nullptr)
+      params = item->func_spec->parameters;
+   if (params == nullptr && cmm_function_declarator (item->declarator) != nullptr)
+      params = cmm_function_declarator (item->declarator)->parameters;
+
+   visitParamList (params);
+
+   visitCompound (item->body);
 }
 
 void EasyVisitor::visitParamList (TParamList * item)
 {
+   if (item == nullptr) return;
+
+   for (CmmItem * param : item->items)
+   {
+      if (param != nullptr && param->kind == simpleDecl)
+         visitParamDecl (param->toSimpleDecl ());
+   }
+}
+
+void EasyVisitor::visitCompound (CmmCompoundStat * item)
+{
+   if (item == nullptr || item->body == nullptr) return;
+
+   for (CmmItem * statement : item->body->items)
+      visitStatement (statement);
+}
+
+void EasyVisitor::visitStatement (CmmItem * item)
+{
+   if (item == nullptr) return;
+
+   switch (item->kind)
+   {
+      case simpleDecl:
+      case constructorDecl:
+         visitSimpleDecl (item->toSimpleDecl ());
+         break;
+      case compoundStat:
+         visitCompound (item->toCompoundStat ());
+         break;
+      case ifStat:
+      {
+         CmmIfStat * stat = item->toIfStat ();
+         visitStatement (stat->cond);
+         visitStatement (stat->then_stat);
+         visitStatement (stat->else_stat);
+         break;
+      }
+      case whileStat:
+      {
+         CmmWhileStat * stat = item->toWhileStat ();
+         visitStatement (stat->cond);
+         visitStatement (stat->body);
+         break;
+      }
+      case doStat:
+         visitStatement (item->toDoStat ()->body);
+         break;
+      case forStat:
+      {
+         CmmForStat * stat = item->toForStat ();
+         visitStatement (stat->from_expr);
+         visitStatement (stat->body);
+         break;
+      }
+      case switchStat:
+      {
+         CmmSwitchStat * stat = item->toSwitchStat ();
+         visitStatement (stat->cond);
+         visitStatement (stat->body);
+         break;
+      }
+      default:
+         break;
+   }
 }
 
 void EasyVisitor::visitParamDecl (TParamDecl * item)

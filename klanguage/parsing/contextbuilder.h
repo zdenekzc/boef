@@ -72,6 +72,7 @@ class EasyContextBuilder: public ContextBuilderBase, public EasyVisitor
 
       virtual void visitVar (TVar * item);
       virtual void visitFunc (TFunc * item);
+      virtual void visitCompound (CmmCompoundStat * item);
 
    protected:
       bool m_mapAst;

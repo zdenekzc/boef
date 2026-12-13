@@ -66,6 +66,7 @@ all: $(FACTORY) $(LIBRARY)
 
 CXXFLAGS += -w
 CXXFLAGS += -fPIC
+CXXFLAGS += -MMD -MP
 
 CXXFLAGS += -D COMPLETION
 CXXFLAGS += -D HIGHLIGHTING
@@ -189,6 +190,8 @@ _utils/%.o : $(UTILS)/%.cc
 	@mkdir -p _utils
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+-include $(OBJECTS:.o=.d) $(UTIL_OBJECTS:.o=.d)
+
 $(UTILS)/libutils.a : FORCE
 	$(MAKE) -C $(UTILS) libutils.a
 
@@ -222,6 +225,7 @@ CLEAN_FILES += parsing/*.o
 CLEAN_FILES += projectconfig/*.o projectconfig/*_moc.cpp
 CLEAN_FILES += settings/*.o settings/*_moc.cpp
 CLEAN_FILES += _utils/*.o
+CLEAN_FILES += $(OBJECTS:.o=.d) $(UTIL_OBJECTS:.o=.d)
 
 clean:
 	- rm -rf .deps

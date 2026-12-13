@@ -42,6 +42,18 @@ inline CmmName * cmm_declarator_name (CmmDeclarator * declarator)
    return nullptr;
 }
 
+inline CmmFunctionDeclarator * cmm_function_declarator (CmmDeclarator * declarator)
+{
+   CmmDeclarator * d = declarator;
+   while (d != nullptr)
+   {
+      if (CmmFunctionDeclarator * function = d->toFunctionDeclarator ())
+         return function;
+      d = d->inner_declarator;
+   }
+   return nullptr;
+}
+
 inline bool cmm_declarator_is_function (CmmDeclarator * declarator)
 {
    CmmDeclarator * d = declarator;

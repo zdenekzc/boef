@@ -25,6 +25,8 @@ class EasyVisitor
       virtual void visitSimpleDecl (TSimpleDecl * item);
       virtual void visitVar (TVar * item);
       virtual void visitFunc (TFunc * item);
+      virtual void visitCompound (CmmCompoundStat * item);
+      virtual void visitStatement (CmmItem * item);
 
       virtual void visitAttr (TAttr * item);
       virtual void visitList (TList * item);

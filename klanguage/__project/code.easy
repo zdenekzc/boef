@@ -7,6 +7,21 @@ class EasyClass1
 };
 
 
+int EasyClass1::f (int i)
+{
+   int result, temporary;
+   result = i;
+
+   if (i > 0)
+   {
+      int nested;
+      nested = i;
+   }
+
+   return result;
+}
+
+
 class EasyClass2
 {
 };
