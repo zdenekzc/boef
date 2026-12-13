@@ -205,12 +205,15 @@ $(LIBRARY) : $(OBJECTS) $(UTIL_OBJECTS)
 INSTALL_DIR = "_library"
 LIBRARY_DIR = "$(INSTALL_DIR)/lib64/plugins/kdevplatform/61"
 PACKAGE_DIR = "$(INSTALL_DIR)/share/mime/packages"
+SYNTAX_DIR = "$(INSTALL_DIR)/share/org.kde.syntax-highlighting/syntax"
 
 install : all
 	mkdir -p $(LIBRARY_DIR)
 	cp $(LIBRARY) $(LIBRARY_DIR)
 	mkdir -p $(PACKAGE_DIR)
 	cp package-x-easy.xml $(PACKAGE_DIR)
+	mkdir -p $(SYNTAX_DIR)
+	cp highlighting/easy.xml $(SYNTAX_DIR)
 	cd $(PACKAGE_DIR)/../../.. ; update-mime-database share/mime
 
 # ---------------------------------------------------------------------------
