@@ -33,17 +33,17 @@ static KDevelop::AbstractType::Ptr named_type (CmmName * name)
    return type;
 }
 
-static KDevelop::AbstractType::Ptr easy_type (CmmType * spec)
+KDevelop::AbstractType::Ptr EasyTypeBuilder::typeForNode (CmmType * spec)
 {
    if (spec == nullptr)
       return KDevelop::AbstractType::Ptr (new KDevelop::StructureType());
 
    if (CmmDeclSpec * wrapped = spec->toDeclSpec ())
-      return easy_type (wrapped->type_spec);
+      return typeForNode (wrapped->type_spec);
    if (CmmConstSpecifier * wrapped = spec->toConstSpecifier ())
-      return easy_type (wrapped->type_spec);
+      return typeForNode (wrapped->type_spec);
    if (CmmVolatileSpecifier * wrapped = spec->toVolatileSpecifier ())
-      return easy_type (wrapped->type_spec);
+      return typeForNode (wrapped->type_spec);
    if (CmmTypename * wrapped = spec->toTypename ())
       return named_type (wrapped->qual_name);
    if (CmmName * name = spec->toName ())
@@ -81,7 +81,7 @@ void EasyTypeBuilder::visitFunc (TFunc * item)
    // trace ("TypeBuilder - Function " + item->name);
    KDevelop::FunctionType::Ptr type = KDevelop::FunctionType::Ptr (new KDevelop::FunctionType());
    openType (type);
-   KDevelop::AbstractType::Ptr returnType = easy_type (item->type_spec);
+   KDevelop::AbstractType::Ptr returnType = typeForNode (item->type_spec);
    type->setReturnType (returnType);
    TypeBuilderBase::visitFunc (item);
    updateCurrentType ();
@@ -91,7 +91,7 @@ void EasyTypeBuilder::visitFunc (TFunc * item)
 
 void EasyTypeBuilder::visitVar (TVar * item)
 {
-   KDevelop::AbstractType::Ptr type = easy_type (item->type_spec);
+   KDevelop::AbstractType::Ptr type = typeForNode (item->type_spec);
    openType (type);
    TypeBuilderBase::visitVar (item);
    updateCurrentType ();
@@ -100,7 +100,7 @@ void EasyTypeBuilder::visitVar (TVar * item)
 
 void EasyTypeBuilder::visitParamDecl (TParamDecl * item)
 {
-   KDevelop::AbstractType::Ptr type = easy_type (item->type_spec);
+   KDevelop::AbstractType::Ptr type = typeForNode (item->type_spec);
    openAbstractType (type);
    TypeBuilderBase::visitParamDecl (item);
    closeType ();

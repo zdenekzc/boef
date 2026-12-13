@@ -142,6 +142,15 @@ void EasyContextBuilder::visitClass (TClass * item)
    closeContext ();
 }
 
+void EasyContextBuilder::visitEnumType (TEnumType * item)
+{
+   if (item == nullptr) return;
+
+   openContext (item, editorFindRange (item, item), KDevelop::DUContext::Other, item);
+   EasyVisitor::visitEnumType (item);
+   closeContext ();
+}
+
 void EasyContextBuilder::visitVar (TVar * item)
 {
    openContext (item, editorFindRange (item, item), KDevelop::DUContext::Other, item);

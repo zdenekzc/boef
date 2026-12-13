@@ -69,6 +69,7 @@ class EasyContextBuilder: public ContextBuilderBase, public EasyVisitor
    public:
       virtual void visitModule (TModule * item);
       virtual void visitClass (TClass * item);
+      virtual void visitEnumType (TEnumType * item);
 
       virtual void visitVar (TVar * item);
       virtual void visitFunc (TFunc * item);

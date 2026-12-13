@@ -24,6 +24,7 @@ class EasyTypeBuilder: public TypeBuilderBase
       virtual void visitParamDecl (TParamDecl * item);
 
    protected:
+      KDevelop::AbstractType::Ptr typeForNode (CmmType * spec);
       virtual void updateCurrentType();
 
 };

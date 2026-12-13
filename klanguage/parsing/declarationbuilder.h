@@ -28,6 +28,10 @@ class EasyDeclarationBuilder : public DeclarationBuilderBase
    public:
       virtual void visitModule (TModule * item);
       virtual void visitClass (TClass * item);
+      virtual void visitEnumType (TEnumType * item);
+      virtual void visitEnumItem (TEnumItem * item);
+      virtual void visitTypedef (CmmTypedef * item);
+      virtual void visitUsing (CmmUsing * item);
 
       virtual void visitVar (TVar * item);
       virtual void visitFunc (TFunc * item);

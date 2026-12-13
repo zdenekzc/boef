@@ -33,6 +33,14 @@ void EasyVisitor::visitElement (TDecl * item)
          visitEnumType (item->toEnum ());
          break;
 
+      case typedefDecl:
+         visitTypedef (item->toTypedef ());
+         break;
+
+      case usingDecl:
+         visitUsing (item->toUsing ());
+         break;
+
       case simpleDecl:
       case constructorDecl:
          visitSimpleDecl (item->toSimpleDecl ());
@@ -91,6 +99,14 @@ void EasyVisitor::visitEnumType (TEnumType * enum_type)
 }
 
 void EasyVisitor::visitEnumItem (TEnumItem * item)
+{
+}
+
+void EasyVisitor::visitTypedef (CmmTypedef * item)
+{
+}
+
+void EasyVisitor::visitUsing (CmmUsing * item)
 {
 }
 
