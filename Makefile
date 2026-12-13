@@ -11,6 +11,7 @@ subdirs:
 	$(MAKE) -C grm
 	$(MAKE) -C code
 	$(MAKE) -C llvm-tools
+	$(MAKE) -C klanguage
 
 test-cmm:
 	sh tests/01-cmm-pasm.sh
@@ -32,5 +33,6 @@ clean:
 	$(MAKE) -C grm clean
 	$(MAKE) -C code clean
 	$(MAKE) -C llvm-tools clean
+	$(MAKE) -C klanguage clean
 
 .PHONY: all clean subdirs test-cmm test

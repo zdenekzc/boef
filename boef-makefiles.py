@@ -399,6 +399,8 @@ def source_modules (base_dir) :
    d.subdir ("grm")
    d.subdir ("code")
    d.subdir ("llvm-tools")
+   # KDevelop plugin ma rucne psany makefile; generator ho nemeni, jen jej vola.
+   d.subdir ("klanguage")
 
    # testy prekladace cmm: priklady (tests/01-cmm-pasm.sh), samopreklad (cmm/test-self.sh)
    d.rule ("test-cmm", "", "sh tests/01-cmm-pasm.sh", "$(MAKE) -C cmm test-self", phony = True)

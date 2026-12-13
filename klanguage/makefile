@@ -216,11 +216,11 @@ install : all
 
 CLEAN_FILES = *_moc.cpp *_factory.cpp *_qrc.cpp *.o *.so _parser-test
 CLEAN_FILES += completion/*.o
-CLEAN_FILES += highlighting/*.o
+CLEAN_FILES += highlighting/*.o highlighting/*_moc.cpp
 CLEAN_FILES += navigation/*.o
 CLEAN_FILES += parsing/*.o
-CLEAN_FILES += projectconfig/*.o
-CLEAN_FILES += settings/*.o
+CLEAN_FILES += projectconfig/*.o projectconfig/*_moc.cpp
+CLEAN_FILES += settings/*.o settings/*_moc.cpp
 CLEAN_FILES += _utils/*.o
 
 clean:
