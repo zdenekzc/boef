@@ -15,9 +15,6 @@
     "X-KDevelop-LoadMode": "AlwaysOn",
 
     "X-KDevelop-SupportedMimeTypes": [
-        "text/x-adasrc",
-        "text/x-freebasic",
-        "text/x-modula-2",
         "text/x-easy"
     ]
 }

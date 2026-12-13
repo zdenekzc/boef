@@ -5,9 +5,6 @@
         <comment>Easy script</comment>
         <sub-class-of type="text/plain"/>
         <glob pattern="*.easy"/>
-        <glob pattern="*.ada"/>
-        <glob pattern="*.bas"/>
-        <glob pattern="*.mod"/>
         <!-- <icon name="gnome-mime-application-x-gnumeric"/> -->
         <!-- <icon name="application-rss+xml"/> -->
         <!-- <icon name="text-x-opml+xml"/> -->
