@@ -51,6 +51,7 @@ subdir_clean_list = (
    "_doxygen",
    "_input",
    "_import",
+   "_library",
    "_local",
    "_product",
    "_work",
