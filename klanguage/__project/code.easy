@@ -20,6 +20,7 @@ int EasyClass1::f (int i)
 {
    int result, temporary;
    result = i;
+   temporary = result;
 
    if (i > 0)
    {

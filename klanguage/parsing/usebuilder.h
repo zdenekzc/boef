@@ -18,13 +18,18 @@ class EasyUseBuilder: public UseBuilderBase
       using UseBuilderBase::newUse;
 
    protected:
-      virtual void visitNode (Node * item);
+      virtual void visitStatement (CmmItem * item);
 
    private:
+      void visitExpression (CmmExpr * item);
+      void visitExpressionList (CmmItemSect * items);
+      void visitInitializer (CmmInitializer * item);
+      void visitInitItem (CmmInitItem * item);
+      void visitName (CmmSimpleName * item);
+
       KDevelop::ReferencedTopDUContext m_top;
 };
 
 } // end of namespace
 
 #endif // USE_BUILDER_H
-

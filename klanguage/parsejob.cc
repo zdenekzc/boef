@@ -128,6 +128,9 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
 
    /* Remove update-flags like 'Recursive' or 'ForceUpdate' */
    newFeatures = static_cast<KDevelop::TopDUContext::Features> (newFeatures & KDevelop::TopDUContext::AllDeclarationsContextsUsesAndAST);
+   #ifdef USE
+   newFeatures = static_cast<KDevelop::TopDUContext::Features> (newFeatures | KDevelop::TopDUContext::AllDeclarationsContextsAndUses);
+   #endif
 
    if (abortRequested())
       return abortJob();
@@ -149,8 +152,16 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
    if (abortRequested())
       return abortJob();
 
-   // EasyUseBuilder se zapne az po implementaci uses; prazdny builder by jen
-   // oznacil kontext jako kompletni, aniz by vytvoril navigacni odkazy.
+   #ifdef USE
+   if (newFeatures & KDevelop::TopDUContext::AllDeclarationsContextsAndUses)
+   {
+      EasyUseBuilder useBuilder (&editor, top);
+      useBuilder.buildUses (programAST);
+   }
+   #endif
+
+   if (abortRequested ())
+      return abortJob ();
 
    // some internal housekeeping work
    {
