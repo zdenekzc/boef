@@ -16,7 +16,7 @@ class EasyParser
 {
    public:
       EasyParser ();
-      Node * parse (const QString &contents);
+      Node * parse (const QString &contents, const KDevelop::IndexedString &document);
 
    public:
       const QList <KDevelop::ProblemPointer> & problems() const;

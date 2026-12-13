@@ -110,7 +110,7 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
       return ;
 
    QString source = /* QString::fromUtf8 () */ contents().contents;
-   Node * programAST = m_parser->parse (source);
+   Node * programAST = m_parser->parse (source, document());
 
    /* Setting up the TopDUContext features */
    KDevelop::ReferencedTopDUContext top;
@@ -121,7 +121,10 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
 
    KDevelop::TopDUContext::Features newFeatures = minimumFeatures();
    if (top)
-        newFeatures = (KDevelop::TopDUContext::Features) (newFeatures | top->features());
+   {
+      translateDUChainToRevision (top.data());
+      newFeatures = (KDevelop::TopDUContext::Features) (newFeatures | top->features());
+   }
 
    /* Remove update-flags like 'Recursive' or 'ForceUpdate' */
    newFeatures = static_cast<KDevelop::TopDUContext::Features> (newFeatures & KDevelop::TopDUContext::AllDeclarationsContextsUsesAndAST);
@@ -136,21 +139,9 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
    top = builder.build (document(), programAST, top);
 
    {
-      KDevelop::ProblemPointer p (new KDevelop::Problem());
-      // p->setSource(KDevelop::ProblemData::Preprocessor);
-      p->setDescription ("Parsing finished");
-      p->setFinalLocation (KDevelop::DocumentRange (document(), KTextEditor::Range(0,0, 1,0)));
-      // p->setLocationStack(parentJob()->includeStack());
-      m_parser->addProblem (p);
-   }
-
-#if 0
-   // Add warnings
-   {
-      KDevelop::DUChainWriteLocker wlock (KDevelop::DUChain::lock());
-      foreach (KDevelop::ProblemPointer p, m_parser->problems ())
-          top->addProblem(p);
-      wlock.unlock ();
+      KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock());
+      // Nahradi i problemy z predchoziho parsovani; uspesny preklad je smaze.
+      top->setProblems (m_parser->problems());
    }
 
    setDuChain (top);
@@ -158,18 +149,8 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
    if (abortRequested())
       return abortJob();
 
-   #ifdef USE
-   if (newFeatures & KDevelop::TopDUContext::AllDeclarationsContextsAndUses)
-   {
-      UseBuilder useBuilder (&editor, top);
-      trace ("Before buildUses");
-      useBuilder.buildUses (programAST);
-      trace ("After buildUses");
-   }
-   #endif
-
-   if (abortRequested ())
-      return abortJob ();
+   // EasyUseBuilder se zapne az po implementaci uses; prazdny builder by jen
+   // oznacil kontext jako kompletni, aniz by vytvoril navigacni odkazy.
 
    // some internal housekeeping work
    {
@@ -177,15 +158,12 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
       top->setFeatures (newFeatures);
 
       KDevelop::ParsingEnvironmentFilePointer file = top->parsingEnvironmentFile();
-      file->setModificationRevision (contents().modification);
-
-      KDevelop::DUChain::self()->updateContextEnvironment (top, file.data());
-      lock.unlock ();
+      if (file)
+      {
+         file->setModificationRevision (contents().modification);
+         KDevelop::DUChain::self()->updateContextEnvironment (top, file.data());
+      }
    }
-
-   // !! !?
-   // delete programAST;
-#endif
 
    highlightDUChain();
 

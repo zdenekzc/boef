@@ -3,6 +3,8 @@
 #include "cmm_ide_parser.h"
 #include "inf.h"
 
+#include <language/editor/documentrange.h>
+
 #include <csetjmp>
 #include <cstring>
 
@@ -28,7 +30,7 @@ void EasyParser::addProblem(const KDevelop::ProblemPointer & problem)
 
 /* --------------------------------------------------------------------- */
 
-Node * EasyParser::parse (const QString& contents)
+Node * EasyParser::parse (const QString& contents, const KDevelop::IndexedString& document)
 {
     note_open ("EasyParser::parse (cmm.g)");
 
@@ -58,11 +60,12 @@ Node * EasyParser::parse (const QString& contents)
    else
    {
       KDevelop::ProblemPointer problem (new KDevelop::Problem ());
-      QString text = QString ("line %1:%2: %3")
-         .arg (last_error_line)
-         .arg (last_error_column)
-         .arg (QString::fromStdString (last_error_msg));
-      problem->setDescription (text);
+      problem->setSource (KDevelop::IProblem::Parser);
+      problem->setSeverity (KDevelop::IProblem::Error);
+      problem->setDescription (QString::fromStdString (last_error_msg));
+      problem->setFinalLocation (KDevelop::DocumentRange (document,
+         KTextEditor::Range (last_error_line, last_error_column,
+                             last_error_line, last_error_column + 1)));
       addProblem (problem);
 
       /* prazdny AST, aby se dal postavit (prazdny) DUContext */
