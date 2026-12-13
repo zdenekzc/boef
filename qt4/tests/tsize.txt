@@ -1,0 +1,8 @@
+transpose 50 100
+keep 40 20
+expand 80 40
+ignore 40 30
+float 0.762 2.000
+bytes 48
+read 7 9 1.50 2.50 3 -4 0.25 8.00
+manhattan 7

@@ -1,0 +1,20 @@
+# qview.script - events for ../qview (cmfb-mem.c): the menu File, a text typed into the editor,
+# the tab Classes of the left panel
+wait 60
+hash
+click 24 47
+wait 30
+hash
+dump @OUT@/qview-menu.ppm
+click 400 300
+wait 20
+click 400 300
+wait 10
+type int main
+wait 30
+hash
+click 16 155
+wait 30
+hash
+dump @OUT@/qview.ppm
+quit

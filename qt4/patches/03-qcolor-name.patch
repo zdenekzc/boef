@@ -1,0 +1,32 @@
+--- a/src/gui/painting/qcolor_p.cpp	2026-12-12 12:44:53.350827983 +0100
++++ b/src/gui/painting/qcolor_p.cpp	2026-12-12 12:44:53.360931702 +0100
+@@ -325,11 +325,12 @@
+     if(len > 255)
+         return false;
+     char name_no_space[256];
+-    for(int o = 0, i = 0; i < len; i++) {
++    int o = 0;
++    for(int i = 0; i < len; i++) {
+         if(name[i] != '\t' && name[i] != ' ')
+             name_no_space[o++] = name[i];
+     }
+-    name_no_space[len] = 0;
++    name_no_space[o] = 0;
+ 
+     return get_named_rgb(name_no_space, rgb);
+ }
+@@ -339,11 +340,12 @@
+     if(len > 255)
+         return false;
+     char name_no_space[256];
+-    for(int o = 0, i = 0; i < len; i++) {
++    int o = 0;
++    for(int i = 0; i < len; i++) {
+         if(name[i] != QLatin1Char('\t') && name[i] != QLatin1Char(' '))
+             name_no_space[o++] = name[i].toLatin1();
+     }
+-    name_no_space[len] = 0;
++    name_no_space[o] = 0;
+ 
+     return get_named_rgb(name_no_space, rgb);
+ }

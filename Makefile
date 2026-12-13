@@ -33,6 +33,16 @@ test-klanguage:
 test-qview:
 	$(MAKE) -C qview test-qview
 
+qt4-classes:
+	sh qt4/build-ref.sh
+	sh qt4/build-cmm-classes.sh
+	sh qt4/build-weak.sh
+
+test-qt4: qt4-classes
+	sh qt4/test-cmm.sh
+	sh qt4/test-mix.sh
+	sh qt4/test-widgets.sh
+
 test: all
 	$(MAKE) test-cmm
 	$(MAKE) test-klanguage
@@ -53,4 +63,4 @@ clean:
 	$(MAKE) -C klanguage clean
 	$(MAKE) -C qview clean
 
-.PHONY: all clean subdirs subdirs-use-qt test-cmm test-klanguage test-qview test
+.PHONY: all clean subdirs subdirs-use-qt test-cmm test-klanguage test-qview qt4-classes test-qt4 test

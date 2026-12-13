@@ -14,4 +14,5 @@ double fabs (double x);
 double floor (double x);
 double ceil (double x);
 double fmod (double x, double y);
+#define HUGE_VAL (1e300 * 1e300)   /* infinity */
 #endif

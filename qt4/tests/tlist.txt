@@ -1,0 +1,6 @@
+empty 1
+empty 0, destroyed 1
+empty 1, destroyed 3
+class QObjectCleanupHandler
+destroyed 4
+destroyed 5

@@ -7,3 +7,5 @@ __pycache__/
 *.o
 *.bin
 
+/_import/
+/qt4-cmm/
