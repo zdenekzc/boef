@@ -9,7 +9,7 @@ with the simplest display backend that a small hobby system could provide.
 
 ## Current boef build
 
-The original Qt tree is unpacked into `../qt4-cmm` and is deliberately ignored by Git:
+The original Qt tree is unpacked into `../_library/qt4-cmm` and is deliberately ignored by Git:
 original Qt sources are not committed. Changes needed by cmm are stored there and also as small
 patches in `patches/` (04: out-of-line `QTextObjectInterface` destructor, 05: direct construction
 of the parent `QModelIndex` in `QTreeViewPrivate::layout`). The compiler sources stay at `47ce919`.

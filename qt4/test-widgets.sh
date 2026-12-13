@@ -9,7 +9,7 @@ WEAK=$TOP/_build/qt4/weak
 CMM=$TOP/_build/qt4/cmm
 MIX=$TOP/_build/qt4/mix
 OUT=$TOP/_build/qt4/widgets
-FONTS=$TOP/qt4-cmm/lib/fonts
+FONTS=$TOP/_library/qt4-cmm/lib/fonts
 mkdir -p "$OUT"
 
 INC="-I $REF/include -I $REF/include/QtCore -I $REF/include/QtGui -I . -I $OUT"
@@ -25,7 +25,7 @@ do
 done
 
 # g++ does not emit QVector <QTreeViewItem>::operator [] const into the fallback object.
-$CXX -fkeep-inline-functions -I $TOP/qt4-cmm/src/gui/itemviews $INC -c tests/qtreeview-support.cpp -o $OUT/qtreeview-support.o >> $OUT/build.log 2>&1 || { tail -20 $OUT/build.log; exit 1; }
+$CXX -fkeep-inline-functions -I $TOP/_library/qt4-cmm/src/gui/itemviews $INC -c tests/qtreeview-support.cpp -o $OUT/qtreeview-support.o >> $OUT/build.log 2>&1 || { tail -20 $OUT/build.log; exit 1; }
 objs="$objs $CMM/qtreeview.o $OUT/qtreeview-support.o"
 
 gcc -w -I $TOP/cminirt -c $TOP/cminirt/cminirt.c -o $OUT/cminirt.o || exit 1

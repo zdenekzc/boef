@@ -8,4 +8,4 @@ __pycache__/
 *.bin
 
 /_import/
-/qt4-cmm/
+/_library/qt4-cmm/

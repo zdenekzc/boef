@@ -5,7 +5,7 @@
 # python3 qt4/qview-classes.py  =>  _output/qt4/qview-classes.md
 import re, os, glob, sys
 TOP = '/abc/boef'
-SRC = TOP + '/qt4-cmm/src'
+SRC = TOP + '/_library/qt4-cmm/src'
 census = {}
 for line in open(TOP + '/_output/qt4/cmm-census.txt'):
     m = re.match(r'(OK|FAIL)\s+(\S+)\s+(.*)', line)

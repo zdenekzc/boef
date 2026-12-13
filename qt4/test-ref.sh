@@ -9,7 +9,7 @@ cd "$(dirname "$0")" || exit 2
 TOP=$(cd .. && pwd)
 REF=$TOP/_build/qt4/ref
 OUT=$TOP/_build/qt4/app
-FONTS=$TOP/qt4-cmm/lib/fonts
+FONTS=$TOP/_library/qt4-cmm/lib/fonts
 [ -f $REF/lib/libQtGui.a ] || { echo "  !!! missing $REF/lib/libQtGui.a (sh qt4/build-ref.sh) - test skipped"; exit 0; }
 mkdir -p $OUT $TOP/_output/qt4
 

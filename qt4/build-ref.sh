@@ -1,7 +1,7 @@
 #!/bin/sh
 # build-ref.sh - reference build of Qt 4.4.3 for Embedded Linux (QWS) by g++
 #
-#   The sources are in ../qt4-cmm (unpacked from
+#   The sources are in ../_library/qt4-cmm (unpacked from
 #   qt-embedded-linux-opensource-src-4.4.3.tar.gz, https://download.qt.io/archive/qt/4.4/);
 #   the X11 package qt-x11-opensource-src-4.4.3 has no frame buffer backend.
 #   Result in ../_build/qt4/ref: bin/moc, lib/libQtCore.a, lib/libQtGui.a (static, shadow build).
@@ -18,7 +18,7 @@
 
 cd "$(dirname "$0")" || exit 2
 TOP=$(cd .. && pwd)
-SRC=$TOP/qt4-cmm
+SRC=$TOP/_library/qt4-cmm
 REF=$TOP/_build/qt4/ref
 BIN=$TOP/_build/qt4/bin
 JOBS=${JOBS:-$(nproc 2> /dev/null || echo 2)}

@@ -9,7 +9,7 @@
 cd "$(dirname "$0")" || exit 2
 TOP=$(cd .. && pwd)
 OUT=$TOP/_build/qview/run
-FONTS=$TOP/qt4-cmm/lib/fonts
+FONTS=$TOP/_library/qt4-cmm/lib/fonts
 BIN=${QVIEW_BIN:-$TOP/qview/qview-qws.bin}
 NAME=${QVIEW_NAME:-qws}
 PICT=${QVIEW_PICT:-$TOP/_output/qview}

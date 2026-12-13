@@ -11,7 +11,7 @@ TOP=$(cd .. && pwd)
 name=$1
 DIR=${BISECT_DIR:-$TOP/_build/qt4/select/$name}   # BISECT_DIR: another directory of a trial build (MIX_OUT of test-mix.sh)
 WEAK=$TOP/_build/qt4/weak
-FONTS=$TOP/qt4-cmm/lib/fonts
+FONTS=$TOP/_library/qt4-cmm/lib/fonts
 obj=$DIR/cmm/$name.o
 [ -f $obj ] || { echo "missing $obj (sh mix-select.sh)"; exit 2; }
 B=$DIR/bisect; rm -rf $B; mkdir -p $B

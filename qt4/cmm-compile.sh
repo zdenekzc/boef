@@ -6,7 +6,7 @@
 # Needs the reference build (sh build-ref.sh) - it holds the generated headers.
 
 TOP=$(cd "$(dirname "$0")/.." && pwd)
-SRC=$TOP/qt4-cmm
+SRC=$TOP/_library/qt4-cmm
 REF=$TOP/_build/qt4/ref
 f=$SRC/src/$1
 out=$2

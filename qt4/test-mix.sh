@@ -17,7 +17,7 @@ TOP=$(cd .. && pwd)
 REF=$TOP/_build/qt4/ref
 WEAK=$TOP/_build/qt4/weak
 OUT=${MIX_OUT:-$TOP/_build/qt4/mix}
-FONTS=$TOP/qt4-cmm/lib/fonts
+FONTS=$TOP/_library/qt4-cmm/lib/fonts
 MIX=${MIX:-cmm-mix.txt}
 APP=${APP:-hello4}
 [ -f $WEAK/gui.objects ] || { echo "  !!! missing $WEAK (sh qt4/build-weak.sh) - test skipped"; exit 0; }

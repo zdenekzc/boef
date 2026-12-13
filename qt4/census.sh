@@ -13,7 +13,7 @@
 
 cd "$(dirname "$0")" || exit 2
 TOP=$(cd .. && pwd)
-SRC=$TOP/qt4-cmm
+SRC=$TOP/_library/qt4-cmm
 REF=$TOP/_build/qt4/ref
 OUT=$TOP/_build/qt4/census
 CMM=${CMM:-$TOP/cmm/cmm.bin}
