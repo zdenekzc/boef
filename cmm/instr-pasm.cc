@@ -42,7 +42,7 @@ OPEN_NAMESPACE
 /* ---------------------------------------------------------------------- */
 
 /* "text" s C escape sekvencemi => bajty (bez koncove nuly) */
-static string pasm_decode (string text)
+string pasm_decode (string text)
 {
    if (text.length () >= 2 && text [0] == '"') text = text.substr (1, text.length () - 2);
    string result = "";
@@ -214,7 +214,7 @@ void PasmModule::program (CmmItemSect * decl_list)
    str_cur = AsmTextLine (&prog, "; retezcove konstanty");
    data_cur = AsmTextLine (&prog, "; promenne");
    AsmDir (&prog, iEnds, label_named ("data"), nullptr);
-   AsmTextLine (&prog, "");
+   init_cur = AsmTextLine (&prog, "");
    AsmDir (&prog, iSegment, label_named ("code"), "use64 para");
    AsmNode * code_end = AsmDir (&prog, iEnds, label_named ("code"), nullptr);
    AsmDir (&prog, iEnd, nullptr, nullptr);
@@ -231,7 +231,7 @@ void PasmModule::program (CmmItemSect * decl_list)
    for (int i = 0; i < named.size (); i++)
    {
       int n = named.get (i);
-      if (! defined.contains (n) && labels.contains (n))
+      if ((! defined.contains (n) || rolled_back.contains (n)) && labels.contains (n))
       {
          AsmDir (&prog, iExtrn, lab (n), ("near '" + names.get (n) + "'").c_str ());
          list_names.undefined.store (string (lab (n)->name), true);
@@ -240,6 +240,7 @@ void PasmModule::program (CmmItemSect * decl_list)
    for (size_t i = 0; i < public_order.size (); i++)
    {
       int n = public_order [i];
+      if (rolled_back.contains (n)) continue;
       AsmDir (&prog, iPublic, lab (n), ("'" + names.get (n) + "'" + (weak.contains (n) ? string (" 'weak'") : string (""))).c_str ());
    }
    AsmSetCursor (&prog, save);
@@ -251,6 +252,33 @@ void PasmModule::store_text (string file_name)
    FILE * f = fopen (file_name.c_str (), "w");
    if (f == nullptr) fail ("Cannot write " + file_name);
    AsmPrint (&prog, f);
+   fclose (f);
+}
+
+/* --lib-uses FILE: what the unit needs from the compiler of the library (g++), for the file
+   of support code made by lib-support.py (one for the whole program):
+      I path      header included by the main file of the unit
+      C class X   class (struct X) defined in the main file itself - not in a header
+      S symbol    function of C++ the unit calls and does not define */
+void PasmModule::lib_uses_write (string file_name)
+{
+   FILE * f = fopen (file_name.c_str (), "w");
+   if (f == nullptr) fail ("Cannot write " + file_name);
+   // the headers included by the main file itself (they include the others)
+   for (int i = 0; i < incl_from_files.size (); i++)
+      if (incl_from_files.get (i) == cmm_lib_main)
+         fprintf (f, "I %s\n", incl_to_files.get (i).c_str ());
+   for (int i = 0; i < lib_main_classes.size (); i++)
+      fprintf (f, "C %s\n", lib_main_classes.get (i).c_str ());
+   for (int i = 0; i < extern_order.size (); i++)
+      fprintf (f, "S %s\n", extern_order.get (i).c_str ());
+   // (functions of headers that could be compiled here and were not: labels without a definition)
+   for (int i = 0; i < named.size (); i++)
+   {
+      int n = named.get (i);
+      if ((! defined.contains (n) || rolled_back.contains (n)) && labels.contains (n) && ! externs.contains (names.get (n)))
+         fprintf (f, "S %s\n", names.get (n).c_str ());
+   }
    fclose (f);
 }
 
@@ -851,6 +879,58 @@ void PasmModule::a_data_q_label (int label)
 void PasmModule::a_data_q_extern (string name)
 { data_item (iDq, AsmOffset (ext (name))); }
 
+void PasmModule::a_data_q_extern_off (string name, long offset)
+{
+   AsmOp o = AsmOffset (ext (name));
+   o.val = offset;
+   data_item (iDq, o);
+}
+
+void PasmModule::a_data_weak (int label)
+{ weak.store (label, true); }
+
+void PasmModule::a_jmp_extern (string name)
+{ ins1 (iJmp, AsmLab (ext (name))); }
+
+bool PasmModule::a_atomic (int op, int bytes)
+{
+   if (bytes != 4 && bytes != 8) return false;
+   AsmOp m = AsmMem (bytes, RDI, 0);
+   if (op == 0 || op == 1)
+   {
+      AsmNode * n = AsmIns1 (&prog, op == 0 ? iInc : iDec, m);   // lock inc dword ptr [rdi]
+      n->prefix = iLock;
+      ins1 (iSetne, AsmReg (AL));
+      ins2 (iMovzx, AsmReg (EAX), AsmReg (AL));
+   }
+   else if (op == 2) ins2 (iMov, AsmReg (bytes == 4 ? EAX : RAX), m);
+   else if (op == 3) ins2 (iMov, m, AsmReg (bytes == 4 ? ESI : RSI));
+   else return false;
+   return true;
+}
+
+void * PasmModule::a_code_mark ()
+{
+   if (cfi_open) { cfi (ASM_CFI_ENDPROC, 0, 0); cfi_open = false; }   // (the previous function ends before the mark)
+   return AsmCursor (&prog);
+}
+
+bool PasmModule::a_code_rollback (void * mark, Sequence <int> & labels)
+{
+   AsmNode * stop = (AsmNode *) mark;
+   AsmNode * cur = AsmCursor (&prog);
+   while (cur != nullptr && cur != stop)
+   {
+      AsmNode * prev = cur->prev;
+      AsmRemove (&prog, cur);
+      cur = prev;
+   }
+   AsmSetCursor (&prog, stop);
+   cfi_open = false;
+   for (int i = 0; i < labels.size (); i ++) rolled_back.store (labels.get (i), true);
+   return true;
+}
+
 void PasmModule::a_data_b (long long v)
 { data_item (iDb, AsmImm (v)); }
 
@@ -859,6 +939,18 @@ void PasmModule::a_data_string (string text)
    AsmNode * code = data_begin (data_cur);
    emit_bytes (pasm_decode (text), true);
    data_cur = data_end (code);
+}
+
+/* INIT_ARRAY segment (pasm: section .init_array, SHT_INIT_ARRAY): the address of a function
+   that the startup code of the program calls before main */
+void PasmModule::a_init_array (int label)
+{
+   AsmNode * code = data_begin (init_cur);
+   AsmDir (&prog, iSegment, label_named ("INIT_ARRAY"), "use64 para");
+   AsmOp item = AsmOffset (lab (label));
+   AsmData (&prog, nullptr, iDq, 1, &item);
+   AsmDir (&prog, iEnds, label_named ("INIT_ARRAY"), nullptr);
+   init_cur = data_end (code);
 }
 
 void PasmModule::a_data_zero (long n)
@@ -892,7 +984,14 @@ void pasm_compile (CmmItemSect * decl_list, string output_file_name, string syst
       base = base.substr (0, base.length () - 4);
    PasmModule inst;
    if (system_dir != "") inst.system_dirs.add (system_dir);
+   // (before the program: the generator takes declarations out of the list)
+   if (cmm_lib_uses != "")
+      for (CmmItem * item = decl_list != nullptr ? decl_list->first : nullptr; item != nullptr; item = item->next)
+         if (CmmClass * cls = item->toClass ())
+            if (cls->item_name != "" && cls->template_decl == nullptr && cls->members != nullptr && ! cmm_lib_file (cls->src_file))
+               inst.lib_main_classes.add (string (cls->style == structStyle ? "struct " : "class ") + cls->item_name);
    inst.program (decl_list);
+   if (cmm_lib_uses != "") inst.lib_uses_write (cmm_lib_uses);
    inst.emit_eh_frame ();
    inst.store_text (base + ".asm");
    inst.assemble (base);

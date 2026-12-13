@@ -81,7 +81,8 @@ bool LifetimeLowering::managed (CmmSimpleDecl * d)
    }
    CmmClass * cls = class_of_type (t);
    if (cls == nullptr) return false;
-   if (is_cpp_class (cls)) return cpp_dtor (complete_class (cls)) != nullptr;   // C++ (Qt): D1 destructor
+   // C++ (Qt): D1 destructor - declared, or (--lib-headers) implicit: QStringList : QList <QString>
+   if (is_cpp_class (cls)) return cpp_dtor (complete_class (cls)) != nullptr || cpp_needs_dtor (complete_class (cls));
    return needs_dtor (cls);
 }
 

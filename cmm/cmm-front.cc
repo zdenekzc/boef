@@ -8,6 +8,7 @@
 #include "inf.h"
 #include "cmm-classes.h"
 #include "cmm-front.h"
+#include "cpp-common.h"
 
 OPEN_NAMESPACE
 
@@ -53,6 +54,9 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       parser->incl_directories.addInclDir (sys_dir + "/cxx", system_incl);
       if (cmm_imacros == "") {
       parser->symbols.defineSymbol ("__GNUC__", "5");
+      // (the name of the function in a message of Qt, qWarning (...): not known to the lexer)
+      parser->symbols.defineSymbol ("__PRETTY_FUNCTION__", "\"\"");
+      parser->symbols.defineSymbol ("__FUNCTION__", "\"\"");
       parser->symbols.defineSymbol ("__GNUC_MINOR__", "0");
       parser->symbols.defineSymbol ("__GNUC_PATCHLEVEL__", "0");
       parser->symbols.defineSymbol ("__x86_64__", "1");
@@ -92,10 +96,13 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
    }
    parser->incl_directories.addInclDir (sys_dir, system_incl);
    parser->opt.tolerateIncludes = true; // nenalezene hlavicky <...> se ignoruji (<string>, <cassert>, ...)
+   parser->opt.macroTokensAtUse = cmm_lib_main != "";   // --lib-headers: Q_GLOBAL_STATIC (T, name) in the source
    parser->opt.tolerateOnlySystemIncludes = ! cmm_tolerant; // nenalezeny "..." je chyba (jako gcc); --uses: only read
 
    // __CPARSER__: ../cmini/ownheaders/containers.h se preskoci (Sequence, Dictionary z lib/cmm-containers.h)
-   parser->symbols.defineSymbol ("__CPARSER__", "1");
+   // (--lib-headers: containers.h of the program is read - a library header, the containers of g++)
+   if (cmm_lib_main == "") parser->symbols.defineSymbol ("__CPARSER__", "1");
+   else parser->symbols.defineSymbol ("__CMM_LIB_CONTAINERS__", "1");
    parser->symbols.defineSymbol ("__CMM__", "1");
    parser->symbols.defineSymbol ("__cplusplus", "201103L");   // C-- je podmnozina C++ (#ifdef __cplusplus v hlavickach)
    parser->symbols.defineSymbolWithParams ("__attribute__", "x", "");   // atributy GNU se vynechaji (Qt 2: qDebug (...) __attribute__ ((format ...)))
@@ -207,6 +214,12 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
       rewritten = true;
       cmm_time ("range-for");
    }
+   // --lib-headers: no exceptions in the code of a library (exc_strip)
+   if (! cmm_tolerant && cmm_lib_main != "" && exc_check (source))
+   {
+      string stripped = exc_strip (source);
+      if (stripped != source) { source = stripped; rewritten = true; }
+   }
    // try / catch / throw => setjmp / longjmp (cmm-classes.cc exc_lower, cminirt.c)
    if (! cmm_tolerant && exc_check (source))
    {
@@ -244,6 +257,7 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
    parser_overloads_reset (sys_dir);   // pretizene funkce v parseru (bod 7.4)
    parser_defaults_reset ();   // implicitni hodnoty v parseru (bod 7.5)
    parser_checks_reset ();     // kontroly typu a operatoru (bod 7.8)
+   if (rewritten) cpp_collect_reset ();   // classes of C++ collected by the auxiliary parsing
    parser->nextToken ();
    CmmDeclSect * decl_list = parser->parse_declaration_list ();
    parser->checkEnd ();
@@ -267,6 +281,8 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
       parser->tpl_parse_lazy ();   // tela pouzitych metod instanci
       parser->tpl_instantiate_functions (decl_list);
       parser->tpl_parse_lazy ();
+      parser->lib_lazy_run ();        // --lib-headers: bodies of inline functions of the headers of the program
+      parser->tpl_parse_lazy ();      // (methods of instances their code uses)
       parser->tpl_extern_finish ();   // extern template - jen deklarace (bod 7.19)
       if (! cmm_ti_emit) tpl_ast_drop_unused (decl_list, parser->tpl_inst_names);   // --instances: tela z pozadavku
    }

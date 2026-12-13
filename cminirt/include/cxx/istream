@@ -1,0 +1,62 @@
+/* istream - replacement of the headers <istream>, <ostream> for library headers (cmm -isystem,
+   --lib-headers): the stream classes of the library (code in the objects of g++). Only the
+   declarations a program needs; the sizes are the sizes of libstdc++ (x86-64). */
+
+#ifndef CMM_CXX_ISTREAM
+#define CMM_CXX_ISTREAM
+
+#include <string>
+
+namespace std
+{
+   class streambuf;
+
+   class istream
+   {
+   public:
+      bool good () const;
+      bool eof () const;
+      bool fail () const;
+      bool bad () const;
+      operator bool () const;
+      bool operator ! () const;
+      streambuf * rdbuf () const;
+      int get ();
+      istream & get (char & c);
+      istream & read (char * s, long n);
+      istream & getline (char * s, long n);
+   private:
+      long _M_istream [35];   // 280 bytes
+   };
+
+   class ostream
+   {
+   public:
+      bool good () const;
+      bool fail () const;
+      operator bool () const;
+      bool operator ! () const;
+      streambuf * rdbuf () const;
+      ostream & put (char c);
+      ostream & write (const char * s, long n);
+      ostream & flush ();
+      ostream & operator << (const char * s);
+      ostream & operator << (const string & s);
+      ostream & operator << (char c);
+      ostream & operator << (int v);
+      ostream & operator << (unsigned int v);
+      ostream & operator << (long v);
+      ostream & operator << (unsigned long v);
+      ostream & operator << (double v);
+      ostream & operator << (bool v);
+      ostream & operator << (const void * p);
+      ostream & operator << (streambuf * sb);
+   private:
+      long _M_ostream [34];   // 272 bytes
+   };
+
+   istream & getline (istream & input, string & line);
+   istream & getline (istream & input, string & line, char delim);
+}
+
+#endif

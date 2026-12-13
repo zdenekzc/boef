@@ -40,6 +40,11 @@ static inline long cm_hash_key (const void * p)
    return (long) (h & 0x3fffffffffffffffUL);
 }
 
+/* --lib-headers (the source is compiled together with code of g++): Sequence and Dictionary are
+   the classes of the headers of the program (utils/containers.h: over std::deque and std::map),
+   with the layout and the symbols of g++ - not these templates */
+#ifndef __CMM_LIB_CONTAINERS__
+
 template <class T>
 class Seq_node
 {
@@ -300,5 +305,7 @@ public:
 
    bool empty () { return count == 0; }
 };
+
+#endif /* __CMM_LIB_CONTAINERS__ */
 
 #endif

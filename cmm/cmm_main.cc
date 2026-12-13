@@ -123,6 +123,11 @@ static void usage ()
    err_putln ("                              the library itself: its headers are in the same directories)");
    err_putln ("  -imacros FILENAME           file with #define lines read before the program: predefined macros of the");
    err_putln ("                              host compiler (g++ -std=c++11 -dM -E -x c++ /dev/null), for the real libstdc++");
+   err_putln ("  --lib-inline                with --lib-headers and --pasm: also the inline functions of the library headers (not only of");
+   err_putln ("                              the headers of the program) are compiled by cmm when it can, others stay calls of the library");
+   err_putln ("  --lib-uses FILENAME         with --lib-headers and --pasm: what the unit needs from g++ - files, called functions");
+   err_putln ("                              of C++; lib-support.py makes one file of support code for g++ from the files of all");
+   err_putln ("                              units (inline functions of the headers, instances of templates)");
    err_putln ("  --lib-symbols FILENAME      symbols (Itanium C++ ABI) of the functions declared in the library headers:");
    err_putln ("                              symbol, name, flags (inline virtual static), header:line");
    err_putln ("  --lib-classes FILENAME      layout of the classes of the library headers (Itanium C++ ABI):");
@@ -250,6 +255,7 @@ static int cmm_run (int argc, char * argv [])
             string dir = next_option (i, argc, argv);
             if (dir.length () > 0 && dir [dir.length () - 1] != '/') dir = dir + "/";
             cmm_lib_dirs.add (dir);
+            cmm_lib_user_dirs ++;
             cmm_import_classes = true;   // the classes of the library headers are C++ classes
          }
 
@@ -258,6 +264,12 @@ static int cmm_run (int argc, char * argv [])
 
          else if (txt == "-imacros")
             cmm_imacros = next_option (i, argc, argv);   // macros of the host compiler (real libstdc++)
+
+         else if (txt == "--lib-inline")
+            cmm_lib_inline_all = true;
+
+         else if (txt == "--lib-uses")
+            cmm_lib_uses = next_option (i, argc, argv);
 
          else if (txt == "--lib-symbols")
             lib_symbols_name = next_option (i, argc, argv);
@@ -355,6 +367,10 @@ static int cmm_run (int argc, char * argv [])
       {
          // every included file is a library header (the source of a library is compiled)
          cmm_lib_main = inp_name;
+         // the alternative tokens of C++ (if (a >= 1 and a <= n)): keywords there, names in C--
+         defines.add ("and=&&"); defines.add ("or=||"); defines.add ("not=!"); defines.add ("not_eq=!=");
+         defines.add ("bitand=&"); defines.add ("bitor=|"); defines.add ("xor=^"); defines.add ("compl=~");
+         defines.add ("and_eq=&="); defines.add ("or_eq=|="); defines.add ("xor_eq=^=");
          if (cmm_lib_dirs.size () == 0) cmm_lib_dirs.add ("//");   // (library mode on; no directory matches)
          cmm_import_classes = true;
       }

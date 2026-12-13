@@ -181,15 +181,29 @@ protected:
     virtual void a_call_label (int label) = 0;            // funkce programu
     virtual void a_call_extern (string name) = 0;         // funkce z libc
     virtual void a_call_r (int r) = 0;
+    virtual bool a_variadic_real_gp () { return false; }  // double after ... in a general register (instr-riscv64.cc)
+    virtual void a_call_args (int nstack) { }             // before a call: number of arguments on the stack (instr-arm64.cc)
     virtual void a_lea_extern (int r, string name) = 0;   // adresa funkce z libc
     /* data */
     virtual void a_data_begin (int label, bool global) = 0;
     virtual void a_data_q (long long v) = 0;
     virtual void a_data_q_label (int label) = 0;
     virtual void a_data_q_extern (string name) = 0;          // adresa funkce z knihovny (puts)
+    virtual void a_data_q_extern_off (string name, long offset) { fail ("Address of a symbol with an offset in data: not in this backend"); }
+    virtual void a_data_weak (int label) { }                 // the data label is a weak symbol
+    virtual void a_jmp_extern (string name) { fail ("Jump to a function of a library: not in this backend"); }
+    /* code of a function that cannot be made is taken back: the place in the code before it, and
+       the return to it (the labels of the function are not defined in the unit any more) */
+    /* the code of a function (this in the first register) with one atomic operation on an integer
+       of the given size: 0 increment, 1 decrement (result: not zero), 2 load, 3 store (the value in
+       the second register); false: not in this backend */
+    virtual bool a_atomic (int op, int bytes) { return false; }
+    virtual void * a_code_mark () { return nullptr; }
+    virtual bool a_code_rollback (void * mark, Sequence <int> & labels) { return false; }
     virtual void a_data_b (long long v) = 0;
     virtual void a_data_string (string text) = 0;          // "..." vcetne nuly
     virtual void a_data_zero (long n) = 0;
+    virtual void a_init_array (int label) = 0;            // the function is called when the program starts (.init_array)
     virtual void a_string_const (int label, string text) = 0; // retezcova konstanta
     /* plovouci carka: double jako 64bitovy obraz v obecnem registru */
     virtual void a_fop (AsmFOp op, int d, int s) = 0;        // d = d op s (xmm0, xmm1)
@@ -207,6 +221,7 @@ protected:
     /* pole pred metodami, ktere je pouzivaji uz ve svem tele uvnitr tridy:
        cmm nepozna clena deklarovaneho az za metodou (samopreklad, searchScope) */
     int lab_cnt;
+    string cur_func_name;                     // function being compiled (func_prologue), for messages
     bool wide_int;                            // --wide-int: 64bitove mezivysledky
     Dictionary <string, int> func_labels;
 
@@ -256,7 +271,15 @@ protected:
     void cpp_exec (CppNode * n, int avail);
     void cpp_call_node (CppNode * n, long self_temp, int avail);
     void cpp_push_value (CppNode * n, int avail, Sequence <int> & kinds);
-    int cpp_eightbytes (CmmClass * cls, bool & real);
+    /* trivial object by value (ABI): number of its eightbytes passed in registers (1, 2) and their
+       kinds (0 integer register, 1 xmm); 0 = in memory (larger than 16 bytes) */
+    int cpp_classify (CmmClass * cls, int kinds [2]);
+    void cpp_classify_fields (CmmClass * cls, long base, bool has_int [2], bool has_real [2], int depth);
+    /* parameters of the compiled function that are trivial objects by value in registers:
+       parameter, eightbyte, register (0..5, 100 + xmm) */
+    Sequence <CmmSimpleDecl *> abi_obj_param;
+    Sequence <int> abi_obj_part;
+    Sequence <int> abi_obj_reg;
     void cpp_local (CmmSimpleDecl * decl);
     Dictionary <CmmClass *, int> cpp_vt_labels;     // kopie vtable baze C++ (trida C-- odvozena od Qt)
     Dictionary <CmmClass *, int> cpp_vt_done;
@@ -271,9 +294,15 @@ protected:
     bool cpp_return (CmmExpr * e, CmmItemSect * cleanup);   // cleanup: CmmReturnCleanStat
     void cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, int r, int avail);
     void cpp_global (CmmSimpleDecl * decl, ObjLoc loc);
+    long cpp_self_ptr = 0;             // cpp_call_node: the frame slot with the address of the object (placement new)
+    ObjLoc * cpp_self_loc = nullptr;   // cpp_call_node: the object of a constructor called for a global object
     void cpp_dtor_at (CmmClass * cls, int addr_reg);
     bool cpp_new (CmmNewExpr * n, int t, int avail);
     bool cpp_delete (CmmDeleteExpr * d, int t, int avail);
+    // objects of classes of C++ with constructors taken by value (--lib-headers): the callee works
+    // with the temporary of the caller - its bytes are moved to the frame and back at the end
+    Sequence <CmmSimpleDecl *> inplace_params;
+    Sequence <long> inplace_slot;   // place in the frame with the address of the temporary
     Sequence <int> param_src; // zdroj parametru: 0..5 registr, 100+k xmm k, -1 zasobnik,
                               // -(16 + 8 k) objekt hodnotou na zasobniku (adresa v [rbp + 16 + 8 k])
     bool enum_value (CmmEnumItem * item, long long & v);
@@ -304,6 +333,7 @@ protected:
     void gen_binary (CmmBinaryExpr * b, int t, int avail);
     Memory lvalue (CmmExpr * e, int & areg, int avail, int prefer);
     void gen_assign (CmmBinaryExpr * b, int t, int avail);
+    bool lib_scalar_swap (CmmCallExpr * call, int t, int avail, bool emit);   // swap (a, b) of two pointers or integers
     void gen_inc_dec (CmmExpr * e, int t, int avail);
     void gen_call (CmmCallExpr * call, int t, int avail);
     void gen_cond (CmmExpr * e, bool jump_if, int label, int avail);
@@ -311,6 +341,7 @@ protected:
     void emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpleDecl * fdecl,
                     CallTarget & target, int avail, SelfArg * ret = nullptr);
     bool returns_object (CmmSimpleDecl * d);
+    bool returns_trivial_object (CmmSimpleDecl * d);   // QSize f (): the object in registers (ABI)
     long cpp_alloc_bytes (long size);
     bool cpp_abi_params;        // parameters of the compiled function follow the ABI of the library (method of a library class)
     bool flags_result;          // the compiled method returns QFlags <E> of Qt 4: int stored to [ret_var]
@@ -367,13 +398,111 @@ protected:
     bool is_object_type (CmmType * type);       // trida hodnotou (ne ukazatel)
     bool is_aggregate (CmmType * type);         // pole nebo objekt: hodnota = adresa
     int method_label (CmmClass * cls, CmmSimpleDecl * decl);
-    void code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym);   // constructor of a library class (C1, C2)
-    void code_lib_dtor (CmmClass * cls, CmmSimpleDecl * defn, string sym);   // destructor (D2, D1, D0)
+    /* bit fields of library classes: e is a bit field (o.f, p->f, f in a method); the address of
+       such an expression (gen_addr) is the address of its unit */
+    CmmSimpleDecl * bit_field_of (CmmExpr * e);
+    void load_bits (int t, Memory m, CmmSimpleDecl * field);     // value of the bit field at m (its unit)
+    void store_bits (Memory m, int r, CmmSimpleDecl * field);    // changes r10, r11
+    void load_lv (int t, Memory m, CmmType * type, CmmExpr * e);    // load, or load_bits when e is a bit field
+    void store_lv (Memory m, int r, CmmType * type, CmmExpr * e);
+    /* an object of a library class where a number, a pointer or a condition is expected: the
+       call of its conversion operator (target nullptr: condition) / of its operator ! -
+       a new expression, nullptr = e is not such an object */
+    CmmExpr * cpp_object_value (CmmExpr * e, CmmType * target);
+    CmmExpr * cpp_object_not (CmmExpr * e);
+    CmmExpr * cpp_method_call (CmmExpr * obj, CmmSimpleDecl * f);
+    void count_truth (CmmExpr * c);              // an object as a condition: a call
+    CmmExpr * cpp_delete_object (CmmExpr * e);   // delete obj: the conversion of the object to a pointer
+    void gen_arg (CmmExpr * e, int r, int avail, long adj);   // argument: a pointer moved to a base
+    void cpp_static_local (CmmSimpleDecl * decl);   // static T x; in a function (--lib-headers)
+    CmmExpr * cpp_pointer_object (CmmExpr * e, string what);
+    CmmExpr * index_base (CmmIndexExpr * ix);    // obj [i]: the pointer of the object
+    Dictionary <CmmExpr *, CmmExpr *> cpp_index_bases;
+    Dictionary <CmmExpr *, CmmExpr *> cpp_object_calls;      // made once for an expression
+    Dictionary <CmmExpr *, CmmExpr *> cpp_object_nots;
+    void code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym, bool weak = false);   // constructor of a library class (C1, C2)
+    void code_lib_dtor (CmmClass * cls, CmmSimpleDecl * defn, string sym, bool weak = false);   // destructor (D2, D1, D0)
     void lib_store_vptrs (CmmClass * cls);                                   // this->vptr of a library class
-    void lib_init_args (CmmCtorInitializer * init, string name, Sequence <CmmExpr *> & args, bool & found);
+    void lib_init_args (CmmCtorInitializer * init, string name, Sequence <CmmExpr *> & args, bool & found, string tpl_name = "");
+    string lib_tpl_name (CmmClass * cls);
+    bool lib_placement_new (CmmCallExpr * call, int t, int avail);
     void code_lib_methods (bool labels_only);   // methods of library classes defined in the main file
     Dictionary <string, int> lib_symbol_labels;  // symbol of C++ => label of the code compiled in this unit
+    CmmSimpleDecl * unit_init_decl = nullptr;           // --lib-headers, a unit without main: the function that constructs its global objects
+    Sequence <CmmSimpleDecl *> global_arrays;           // global arrays of objects of C++ classes with a list of values
+    Dictionary <CmmSimpleDecl *, bool> dynamic_data;    // their data are zeros, the values are made at the start
+    void init_global_arrays ();
+    long global_arrays_bytes ();
+    void code_unit_init ();
+    Sequence <CmmClass *> implicit_copy_pending;        // implicit copy constructors to make (code_implicit_copies)
+    Dictionary <string, bool> implicit_copy_refused;    // symbols of those that cannot be made here
+    bool implicit_copy_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <string> & symbols);
+    void code_implicit_copies ();
+    Sequence <CmmClass *> implicit_assign_pending;      // implicit copy assignment operators to make (code_implicit_assigns)
+    int implicit_assign_done = 0;
+    Dictionary <string, bool> implicit_assign_refused;
+    bool implicit_assign_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <long> & sizes, Sequence <string> & symbols);
+    void code_implicit_assigns ();
     void cpp_call_symbol (string symbol);        // call of a C++ function: here (label) or extern
+    /* virtual tables, type information, thunks and implicit destructors of classes of the headers
+       written by this unit (instr-asm-cpp.inc) */
+    Dictionary <CmmClass *, int> lib_tables_state;      // 0 another object, 1 here (key function), 2 here weak, 3 only type information (weak)
+    Dictionary <CmmClass *, int> lib_vt_labels;
+    Dictionary <CmmClass *, int> lib_ti_labels;
+    Sequence <CmmClass *> lib_tables_pending;
+    int lib_tables_of (CmmClass * cls);
+    void lib_lea_vtable (int r, CmmClass * cls);
+    void lib_lea_typeinfo (int r, CmmClass * cls);
+    void lib_data_typeinfo (CmmClass * cls);
+    void code_lib_thunks (Sequence <LibThunk> & thunks);
+    void code_lib_tables ();
+    Sequence <CmmClass *> implicit_dtor_pending;
+    Dictionary <CmmClass *, bool> implicit_dtor_refused;
+    bool implicit_dtor_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <string> & symbols, Sequence <CmmClass *> & classes);
+    void lib_implicit_dtor (CmmClass * cls);     // the class has no declared destructor: this unit makes it (weak)
+    void code_implicit_dtors ();
+    Sequence <CmmClass *> implicit_ctor_pending;
+    Dictionary <CmmClass *, bool> implicit_ctor_refused;
+    bool implicit_ctor_parts (CmmClass * cls, Sequence <long> & base_offsets, Sequence <string> & base_symbols,
+                              Sequence <long> & offsets, Sequence <string> & symbols);
+    bool implicit_ctor_args (CppNode * plan, string & text);
+    void implicit_ctor_load (string text);
+    void lib_implicit_ctor (CmmClass * cls);     // the class declares no constructor: this unit makes the default one (weak)
+    void code_implicit_ctors ();
+    /* methods, constructors and destructors of classes of the headers of the program whose bodies
+       were read on demand (comp.cc lib_lazy_run): compiled when the unit uses their symbols */
+    Dictionary <string, CmmSimpleDecl *> lib_lazy_decls;   // symbol (also C2, D2, D0) => declaration with the body
+    Dictionary <CmmSimpleDecl *, CmmClass *> lib_lazy_class;      // the class of the definition (none: a function)
+    Dictionary <CmmSimpleDecl *, CmmSimpleDecl *> lib_lazy_decl_of;   // definition => the declaration in the class
+    void lib_lazy_register (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl * defn);
+    bool lib_local_class_symbol (string symbol);
+    Dictionary <CmmSimpleDecl *, string> lib_lazy_by_decl;        // declaration of a method in its class => its symbol
+    Dictionary <CmmSimpleDecl *, bool> lib_lazy_used;
+    Sequence <CmmSimpleDecl *> lib_lazy_pending;
+    int lib_lazy_done = 0;
+    int late_coded = 0;                                    // cpp_late_functions with code
+    Dictionary <CmmSimpleDecl *, bool> late_coded_set;
+    Sequence <CmmSimpleDecl *> late_coded_now;             // those made since the last mark of code_lib_lazy (taken back with it)
+    CmmSimpleDecl * late_current = nullptr;                // the one whose code is made now
+    Dictionary <string, bool> lib_failed_symbols;          // functions of headers without a symbol in the library that cannot be compiled
+    bool lib_lazy_coding = false;                          // code_lib_lazy makes the code of a function of a header
+    int lib_lazy_failed = 0;                               // functions whose code could not be made (taken back)
+    /* the atomic integer of Qt (QBasicAtomicInteger <T>, QBasicAtomicPointer <T>: std::atomic in
+       templates cmm does not read): its methods are made by the generator itself */
+    Sequence <string> lib_atomic_pending;
+    int lib_atomic_done = 0;
+    bool lib_atomic_op (string symbol, int & op, int & bytes);
+    void code_lib_atomics ();
+    void lib_lazy_use (string symbol);
+    void code_lib_lazy ();
+    void code_late_functions ();
+    int implicit_ctor_done = 0, implicit_dtor_done = 0, lib_tables_done = 0;   // items of the lists already written
+    void lib_store_vptrs_at (CmmClass * cls, int r);
+    CmmSimpleDecl * lib_anon_field (CmmClass * cls, string name);
+    long lib_member_shift (CmmClass * obj, CmmSimpleDecl * field);   // offset of the base with the member in an object of obj
+    int late_done = 0;                           // cpp_late_functions with a label
+    Dictionary <CmmSimpleDecl *, bool> late_own; // ... whose code is made at the end (not a function of the program already)
+    void late_labels ();
     int ctor_label (CmmClass * cls, int inx);
     int dtor_label (CmmClass * cls);
     int vtable_label (CmmClass * cls);
@@ -471,6 +600,7 @@ protected:
     Sequence <DtorVar> pending_objects;
     Sequence <int> guard_labels;              // staticke lokalni objekty: priznak konstrukce
     Dictionary <CmmSimpleDecl *, CmmExpr *> static_field_inits;  // int T::x = 1;
+    Dictionary <CmmSimpleDecl *, CmmInitItem *> static_field_lists;   // const QMetaObject T::staticMetaObject = { { ... } };
     string unique_name (string name);
     int named_label (string name, bool function);
 };

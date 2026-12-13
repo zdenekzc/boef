@@ -1,0 +1,47 @@
+/* vector - replacement of the header <vector> for library headers (cmm -isystem, --lib-headers):
+   std::vector <T> as a class of the library (the code is in the objects of g++). Only the
+   declarations a program needs; the layout is the layout of libstdc++ (three pointers). */
+
+#ifndef CMM_CXX_VECTOR
+#define CMM_CXX_VECTOR
+
+namespace std
+{
+   template <class T>
+   class vector
+   {
+   public:
+      typedef T value_type;
+      typedef unsigned long size_type;
+      typedef T * iterator;
+      typedef const T * const_iterator;
+
+      vector ();
+      vector (const vector <T> & other);
+      ~vector ();
+      vector <T> & operator = (const vector <T> & other);
+
+      size_type size () const;
+      bool empty () const;
+      void push_back (const T & value);
+      void pop_back ();
+      void clear ();
+      void resize (size_type n);
+      void reserve (size_type n);
+      T & operator [] (size_type inx);
+      const T & operator [] (size_type inx) const;
+      T & at (size_type inx);
+      T & front ();
+      T & back ();
+      T * data ();
+      iterator begin ();
+      iterator end ();
+
+   private:
+      T * _M_start;
+      T * _M_finish;
+      T * _M_end_of_storage;
+   };
+}
+
+#endif

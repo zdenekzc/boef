@@ -576,6 +576,7 @@ static void Operand (TEXT * t, const AsmOp * o)
       case AO_OFFSET:
          TextAdd (t, "offset ");
          TextAdd (t, o->label->name);
+         if (o->val != 0) Disp (t, o->val, false);   /* dq offset table + 16 */
          break;
 
       case AO_STR:

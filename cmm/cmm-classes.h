@@ -5,6 +5,7 @@
 #ifndef CMM_CLASSES_H
 #define CMM_CLASSES_H
 
+#include <cstring>   // memcpy (CMM_LIB_TRY)
 #include "comp.h"
 
 OPEN_NAMESPACE
@@ -17,6 +18,8 @@ bool decl_has_pointer (CmmSimpleDecl * decl);
 CmmClass * class_of_type (CmmType * type);
 CmmClass * class_of_ptr (CmmType * type);
 CmmClass * class_of_array (CmmType * type, CmmExpr * & lim);
+bool c_const_int (CmmExpr * e, long long & v);   // constant expression with sizeof
+CmmClass * cpp_array_class (CmmType * type, long long & count);   // T a [n] [m] of a class of C++
 bool is_ctor_decl (CmmSimpleDecl * decl);
 bool is_conversion_decl (CmmSimpleDecl * decl);
 bool is_dtor_decl (CmmSimpleDecl * decl);
@@ -209,11 +212,37 @@ extern bool cmm_mangle_itanium;   // --mangle=itanium (cmm-classes.cc)
    function bodies are skipped, a declaration the parser cannot read is skipped with a warning */
 extern Sequence <string> cmm_lib_dirs;
 extern string cmm_lib_main;             // --lib-headers: every file except this one is a library header
+extern string cmm_lib_uses;            // --lib-uses FILE: what the unit needs from g++ (instr-pasm.cc lib_uses_write)
 extern string cmm_imacros;             // -imacros FILE: predefined macros of the host compiler (g++ -dM -E)
 extern int cmm_lib_skipped;            // number of skipped declarations
 extern int cmm_lib_declarations;       // number of declarations read from the library headers
 extern int cmm_lib_stray;              // groups of tokens between declarations that start no declaration
-bool cmm_lib_file (int file_inx);      // the file is in one of cmm_lib_dirs
+extern int cmm_lib_user_dirs;          // number of -isystem directories given by the user
+bool cmm_lib_own_file (int file_inx);  // --lib-headers with -isystem: a header of the program itself (not of a -isystem directory)
+extern bool cmm_lib_inline_all;        // --lib-inline: also the inline functions of the library headers are compiled by cmm
+bool cmm_lib_lazy_file (int file_inx); // a header whose inline functions are read on demand
+bool cmm_lib_file (int file_inx);
+/* A check of the whole program that finds an error in the body of a function of a header read
+   on demand: the body is dropped (the function stays a call of the library), no error.
+   CMM_LIB_TRY (d, statement): statement visits the body of d */
+extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_lazy_read;   // functions with bodies read on demand (comp.cc)
+void cmm_lib_drop_body (CmmSimpleDecl * d);
+#define CMM_LIB_TRY(d, statement) \
+   if (cmm_lib_lazy_read.contains (d)) \
+   { \
+      jmp_buf cm_try_jump; \
+      memcpy (cm_try_jump, error_jump, sizeof (jmp_buf)); \
+      bool cm_try_ready = error_jump_ready; \
+      disable_error_messages (); \
+      error_jump_ready = true; \
+      bool cm_try_ok = false; \
+      if (setjmp (error_jump) == 0) { statement; cm_try_ok = true; } \
+      memcpy (error_jump, cm_try_jump, sizeof (jmp_buf)); \
+      error_jump_ready = cm_try_ready; \
+      enable_error_messages (); \
+      if (! cm_try_ok) cmm_lib_drop_body (d); \
+   } \
+   else { statement; }      // the file is in one of cmm_lib_dirs
 void cmm_lib_report ();                // summary of the skipped declarations
 /* --uses FILE (comp.cc): the sources of a program are only read, tolerantly like the library
    headers (a declaration or a statement that cannot be read is skipped), and the declarations
@@ -227,6 +256,7 @@ extern bool cmm_rc_string;      // --rc-string: trida nad cm_string (lib/cmm-str
 
 /* vyjimky (cmm-classes.cc): try / catch / throw => setjmp / longjmp (cminirt.c) */
 bool exc_check (string text);
+string exc_strip (string text);   // --lib-headers: try / catch as with -fno-exceptions
 void range_for_list (CmmItemSect * list, string main_file, Sequence <string> & keys, Sequence <string> & values);
 bool range_check (string text);
 string range_lower (string text, TplParser * parser, string & err, int & err_line, int & err_col);

@@ -1,0 +1,9 @@
+/* iostream - replacement of the header <iostream> for library headers (cmm -isystem,
+   --lib-headers): the stream classes; cout << x of a program is printf (lower_streams) */
+
+#ifndef CMM_CXX_IOSTREAM
+#define CMM_CXX_IOSTREAM
+
+#include <istream>
+
+#endif

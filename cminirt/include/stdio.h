@@ -18,6 +18,7 @@ int getchar ();
 FILE * fopen (const char * name, const char * mode);
 int fclose (FILE * f);
 FILE * popen (const char * command, const char * mode);
+long getline (char ** lineptr, size_t * n, FILE * stream);   /* POSIX (ssize_t) */
 int pclose (FILE * f);
 int fgetc (FILE * f);
 int getc (FILE * f);

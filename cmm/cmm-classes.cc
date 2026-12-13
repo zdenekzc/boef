@@ -104,6 +104,12 @@ bool decl_has_pointer (CmmSimpleDecl * decl)
 CmmClass * class_of_type (CmmType * type)
 {
    type = strip_ref (type);
+   // (const T: static_cast <const T *> (p)->x)
+   for (int guard = 0; type != nullptr && guard < 10; guard ++)
+   {
+      if (CmmConstSpecifier * c = type->toConstSpecifier ()) type = strip_ref (c->type_spec);
+      else break;
+   }
    return type == nullptr ? nullptr : complete_class (type->toClass ());
 }
 
@@ -135,6 +141,36 @@ CmmClass * class_of_array (CmmType * type, CmmExpr * & lim)
          return class_of_type (arr->type_from);
       }
    return nullptr;
+}
+
+static ConstSizes * c_sizes ();
+
+/* value of a constant expression with the sizes of the types (sizeof (qint64)) - for the layouts
+   of library classes (cpp-lib.cc) */
+bool c_const_int (CmmExpr * e, long long & v)
+{
+   return const_int_value (e, v, c_sizes ());
+}
+
+/* T a [n] [m] ... of a class of C++ (library header): the class and the number of all elements;
+   nullptr = another type */
+CmmClass * cpp_array_class (CmmType * type, long long & count)
+{
+   count = 1;
+   type = strip_ref (type);
+   bool array = false;
+   while (type != nullptr && type->toArrayDeclarator () != nullptr)
+   {
+      CmmArrayDeclarator * arr = type->toArrayDeclarator ();
+      long long n = 0;
+      if (arr->lim == nullptr || ! const_int_value (arr->lim, n, c_sizes ())) return nullptr;
+      count = count * n;
+      array = true;
+      type = strip_ref (arr->type_from);
+   }
+   if (! array || type == nullptr) return nullptr;
+   CmmClass * cls = class_of_type (type);
+   return cls != nullptr && is_cpp_class (cls) ? cls : nullptr;
 }
 
 /* definice staticke metody mimo tridu (int A::twice (int x) { ... } - static jen v deklaraci ve
@@ -333,6 +369,28 @@ bool is_lvalue_expr (CmmExpr * expr)
           k == indexExpr || k == derefExpr || k == thisExpr;
 }
 
+/* hodnota vyrazu je ulozena jinde (l-hodnota, vysledek reference) - kopie objektu
+   s retezci ji musi zkopirovat (cm_copy); jinak je to docasna hodnota, ktera se presune */
+bool aliases_storage (CmmExpr * expr)
+{
+   if (expr == nullptr) return false;
+   if (is_lvalue_expr (expr)) return true;
+   if (CmmSubexprExpr * sub = expr->toSubexprExpr ()) return aliases_storage (sub->param);
+   if (expr->kind == condExpr)
+   {
+      CmmBinaryExpr * c = expr->toBinaryExpr ();
+      CmmAssignmentExpr * ce = expr->toAssignmentExpr ();
+      if (ce != nullptr && ce->middle != nullptr)
+         return aliases_storage (ce->middle) || aliases_storage (c->right);
+   }
+   if (CmmCallExpr * call = expr->toCallExpr ())
+   {
+      CmmSimpleDecl * d = called_decl (call);
+      if (d != nullptr && returns_ref (d)) return true;
+   }
+   return false;
+}
+
 bool member_needs (CmmClass * cls, bool ctor)
 {
    if (cls->members != nullptr)
@@ -344,6 +402,8 @@ bool member_needs (CmmClass * cls, bool ctor)
                CmmExpr * lim = nullptr;
                CmmClass * c = class_of_type (decl->item_type);
                if (c == nullptr) c = class_of_array (decl->item_type, lim);
+               long long count = 0;
+               if (c == nullptr) c = cpp_array_class (decl->item_type, count);   // QBrush br [3] [20]
                if (c != nullptr && (ctor ? needs_ctor (c) : needs_dtor (c)))
                   return true;
             }
@@ -573,6 +633,12 @@ int find_ctor (CmmClass * cls, int args, Sequence <CmmExpr *> * values)
    }
    Sequence <CmmSimpleDecl *> list;
    constructors (cls, list);
+   // (class X; in a header, the class itself in the source: new X (...) names the declaration)
+   if (list.size () == 0 && complete_class (cls) != nullptr && complete_class (cls) != cls)
+   {
+      cls = complete_class (cls);
+      constructors (cls, list);
+   }
    int best = -1;
    int best_score = -1;
    for (int i = 0; i < list.size (); i++)
@@ -836,6 +902,11 @@ string cm_ctor_symbol (CmmClass * cls, int inx, string plain)
    if (! cmm_mangle_itanium || cls == nullptr) return plain;
    Sequence <CmmSimpleDecl *> list;
    constructors (cls, list);
+   if (cmm_lib_main != "" && inx < list.size ())
+   {
+      string lib = cpp_lib_symbol (list.get (inx));
+      if (lib != "") return lib;
+   }
    string params = inx < list.size () ? sem_itanium_params (list.get (inx)) : string ("v");
    return "_ZN" + IntToStr ((int) cls->item_name.length ()) + cls->item_name + "C1E" + params;
 }
@@ -867,6 +938,16 @@ string cm_method_symbol (CmmClass * cls, CmmSimpleDecl * d)
          name = name.substr (0, name.length () - sig.length () - 2);
       else if (sig != "_" && name.length () > sig.length () && name.substr (name.length () - sig.length ()) == sig)
          name = name.substr (0, name.length () - sig.length ());
+      // --lib-headers: a class of the compiled source uses types of the library - the symbol of
+      // C++ with all its rules (QMetaObject::Call, substitutions, operators)
+      if (cmm_lib_main != "")
+      {
+         string saved = d->item_name;
+         d->item_name = name;
+         string lib = cpp_lib_symbol (d);
+         d->item_name = saved;
+         if (lib != "") return lib;
+      }
       return "_ZN" + string (k ? "K" : "") + IntToStr ((int) cls->item_name.length ()) + cls->item_name +
              IntToStr ((int) name.length ()) + name + "E" + sem_itanium_params (d);
    }
@@ -1213,6 +1294,10 @@ void param_list (CmmSimpleDecl * d, Sequence <CmmSimpleDecl *> & result, bool & 
 /* typ ze specifikace (new T, (T) x, sizeof (T)): jmeno tridy => trida, typedef => typ */
 CmmType * spec_type (CmmType * spec)
 {
+   // typename QVector <T>::const_iterator it (outside of a template pattern: the named type)
+   if (spec != nullptr)
+      if (CmmTypename * tn = spec->toTypename ())
+         if (tn->qual_name != nullptr) return spec_type (tn->qual_name);
    if (spec != nullptr)
       if (CmmName * n = spec->toName ())
       {
@@ -1227,6 +1312,14 @@ CmmType * spec_type (CmmType * spec)
 CmmSimpleDecl * called_decl (CmmCallExpr * call)
 {
    CmmExpr * left = call->left;
+   // (*p) (x), (*T::p) (x): the variable with the pointer to the function (its type gives the
+   // parameters and the result - an object result needs a place in the caller)
+   for (int guard = 0; left != nullptr && guard < 10 && (left->kind == subexprExpr || left->kind == derefExpr); guard ++)
+   {
+      CmmExpr * inner = left->kind == subexprExpr ? left->toSubexprExpr ()->param : left->toDerefExpr ()->param;
+      if (inner == nullptr) break;
+      left = inner;
+   }
    CmmDecl * decl = left->item_decl;
    if (CmmAccessExpr * access = left->toAccessExpr ())
    {
@@ -1459,11 +1552,21 @@ bool enum_item_value (CmmEnumItem * item, long long & v, ConstSizes * sizes)
    return true;
 }
 
+int cpp_lib_typeinfo (CmmExpr * e, long long & value);   // cpp-common.cc
+
 bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
 {
    if (expr == nullptr) return false;
    if (is_real_type (expr->item_type)) return false;   // plovouci carka - za behu
    CmmKind kind = expr->kind;
+   // --lib-headers: QTypeInfo <T>::isLarge ... of Qt by its rules (cpp-common.cc), not by the
+   // enum of an instance that can be made from the wrong pattern
+   if (kind == compoundName && cmm_lib_main != "")
+   {
+      int tk = cpp_lib_typeinfo (expr, v);
+      if (tk == 1) return true;
+      if (tk == 2) return false;
+   }
    if (kind == intValue) { v = int_literal (expr->toIntValue ()->value); return true; }
    if (kind == charValue) { v = char_literal (expr->toCharValue ()->value); return true; }
    if (kind == sizeofExpr)
@@ -1514,6 +1617,17 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
                }
       return true;
    }
+   // c ? a : b with a constant condition: the value of the branch selected
+   // (Q_DECLARE_TYPEINFO (QColor, QT_VERSION >= ... ? Q_MOVABLE_TYPE : Q_RELOCATABLE_TYPE))
+   if (kind == condExpr)
+      if (CmmAssignmentExpr * c = expr->toAssignmentExpr ())
+      {
+         long long cond;
+         if (c->left == nullptr || c->middle == nullptr || c->right == nullptr || ! const_int_value (c->left, cond, sizes)) return false;
+         CmmExpr * branch = cond != 0 ? c->middle : c->right;
+         if (is_real_type (branch->item_type)) return false;
+         return const_int_value (branch, v, sizes);
+      }
    if (CmmBinaryExpr * b = expr->toBinaryExpr ())
    {
       if (kind >= assignExpr && kind <= orAssignExpr) return false;
@@ -1696,6 +1810,11 @@ void c_class_layout (CmmClass * cls)
    cls->layout_align = 8;
    cls->layout_vptr = -1;
    cpp_lib_require_layout (cls);   // class of a library header: its layout must be known
+   // --lib-headers: a class of the compiled source with more bases (QObject and QCache <K, T>):
+   // only the first base would be in the object
+   if (cmm_lib_main != "" && ! cmm_lib_file (cls->src_file) && cls->base_list != nullptr &&
+       cls->base_list->first != nullptr && cls->base_list->first->next != nullptr)
+      error ("Class " + cls->item_name + " of the compiled source has more base classes (not supported)");
    if (is_cpp_class (cls))
    {
       cls->layout_size = attr_long (cls, "size", 8);
@@ -1718,17 +1837,25 @@ void c_class_layout (CmmClass * cls)
       off += 8;
       align = 8;
    }
+   // union: every member at the start, the size of the largest one (the members were laid
+   // one after another as in a struct: u.d = 1.0 did not change u.bits)
+   bool is_union = cls->style == unionStyle;
+   long union_start = off;
+   long union_end = off;
    if (cls->members != nullptr)
       for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
          if (CmmSimpleDecl * decl = item->toSimpleDecl ())
             if (is_field (decl))
             {
                long a = c_decl_align (decl);
+               if (is_union) off = union_start;
                off = round_up (off, a);
                decl->layout_offset = off;
                off += c_decl_size (decl);
+               if (off > union_end) union_end = off;
                if (a > align) align = a;
             }
+   if (is_union) off = union_end;
    cls->layout_align = align;
    cls->layout_size = off > 0 ? round_up (off, align) : 1;
    cls->layout_state = 2;
@@ -1748,6 +1875,9 @@ long c_field_offset (CmmSimpleDecl * field)
       if (cmm_lib_dirs.size () > 0 && cmm_lib_file (fc->src_file))
       {
          long off = cpp_lib_field_offset (field);
+         long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+         if (off < 0 && cpp_lib_bit_field (field, unit_off, unit_size, shift, width))
+            return unit_off;   // bit field: the unit it is read and written through (generator)
          if (off < 0)
             error ("Member " + field->item_name + " of the class " + fc->item_name +
                    " of a library header: its place in the object is not known (bit field or class without a layout)");
@@ -1869,6 +1999,38 @@ static string tpl_type_text (CmmType * t, bool top)
    }
    if (t->kind == simpleName || t->kind == compoundName)
       return get_name (t->toExpr ()->toName ());
+   // --lib-headers: the text is read again in the global scope - with the namespaces and the
+   // classes of the type (Qt::DropAction, QInputMethodEvent::Attribute)
+   if (cmm_lib_main != "" && (t->toClass () != nullptr || t->toEnum () != nullptr))
+   {
+      CmmDecl * d = t->toClass () != nullptr ? (CmmDecl *) t->toClass () : (CmmDecl *) t->toEnum ();
+      string text = d->item_name;
+      if (CmmClass * c = t->toClass ())
+         if (c->name != "" && c->item_context != nullptr && c->item_context->toClass () != nullptr &&
+             c->item_name == c->item_context->toClass ()->item_name + "_" + c->name)
+            text = c->name;   // nested class renamed to Outer_Inner
+      CmmScope * sc = d->item_context;
+      for (int guard = 0; sc != nullptr && guard < 20; guard ++)
+      {
+         if (CmmClass * oc = sc->toClass ())
+         {
+            if (oc->template_decl != nullptr || oc->item_name == "") break;
+            string on = oc->item_name;
+            if (oc->name != "" && oc->item_context != nullptr && oc->item_context->toClass () != nullptr &&
+                oc->item_name == oc->item_context->toClass ()->item_name + "_" + oc->name)
+               on = oc->name;
+            text = on + "::" + text;
+         }
+         else if (CmmNamespace * ns = sc->toNamespace ())
+         {
+            if (ns->item_name == "") break;
+            text = ns->item_name + "::" + text;
+         }
+         else break;
+         sc = sc->item_context;
+      }
+      return text;
+   }
    if (CmmClass * cls = t->toClass ()) return cls->item_name;
    if (CmmEnum * en = t->toEnum ()) return en->item_name;
    return "";
@@ -2189,6 +2351,9 @@ void tpl_ast_drop_unused (CmmItemSect * list, Sequence <string> & classes)
                if (d->is_constructor || d->is_destructor || is_ctor_decl (d) || is_dtor_decl (d)) continue;
                if (d->virtual_method || d->is_virtual || d->item_name == "") continue;
                if (d->item_name.substr (0, 8) == "operator" || d->toConstructorDecl () != nullptr) continue;
+               // a body of a header read on demand: something asked for it (detach () of
+               // QList <T> in its operator [] defined outside of the class - not in this list)
+               if (cmm_lib_lazy_read.contains (d)) continue;
                d->body = nullptr;
             }
    }
@@ -2936,9 +3101,20 @@ void range_for_list (CmmItemSect * list, string main_file, Sequence <string> & k
 /* true => text obsahuje for (... : ...) */
 bool range_check (string text)
 {
-   if (text.find ("for") == string::npos) return false;
+   if (text.find ("for") == string::npos && text.find ("Q_FOREACH") == string::npos && text.find ("extern") == string::npos &&
+       text.find ("struct") == string::npos && text.find ("union") == string::npos && text.find ("enum") == string::npos &&
+       text.find ("namespace") == string::npos) return false;
    Sequence <TplTok *> toks;
    tpl_lex (text, toks, true);
+   // --lib-headers: foreach (T x, container) of Qt, for (int a = 0, b = 0; ...), namespace { },
+   // extern declarations in functions (range_lower)
+   if (cmm_lib_main != "")
+      for (int i = 0; i + 1 < toks.size (); i ++)
+         if (toks.get (i)->kind == 0 && (toks.get (i)->text == "foreach" || toks.get (i)->text == "Q_FOREACH" ||
+                                         toks.get (i)->text == "for" || toks.get (i)->text == "extern" ||
+                                         toks.get (i)->text == "struct" || toks.get (i)->text == "union" || toks.get (i)->text == "enum" ||
+                                         toks.get (i)->text == "namespace"))
+            return true;
    for (int i = 0; i + 1 < toks.size (); i ++)
       if (toks.get (i)->kind == 0 && toks.get (i)->text == "for" && toks.get (i + 1)->text == "(")
       {
@@ -2975,8 +3151,102 @@ string range_lower (string text, TplParser * parser, string & err, int & err_lin
          continue;
       }
       int line = line_raw > 0 ? line_base + (t->line - line_raw - 1) : t->line;
+      if (cmm_lib_main != "" && t->kind == 0 && (t->text == "foreach" || t->text == "Q_FOREACH") && x.is (i + 1, "("))
+      {
+         // foreach (T x, container) body  =>  a loop over a copy of the container (as the macro
+         // of Qt: the container is evaluated once), elements by at (i):
+         //    { const __cm_auto cm_rN = container ; for (__cm_auto cm_iN = cm_rN.begin (); cm_iN != cm_rN.end (); ++ cm_iN) { T x = * cm_iN; body } }
+         int fclose = x.match (i + 1, "(", ")");
+         int comma = -1;
+         int fdepth = 0;
+         for (int k = i + 1; k < fclose; k ++)
+         {
+            TplTok * u = x.toks.get (k);
+            if (u->kind != 3) continue;
+            if (u->text == "(" || u->text == "[" || u->text == "{") fdepth ++;
+            else if (u->text == ")" || u->text == "]" || u->text == "}") fdepth --;
+            else if (u->text == "," && fdepth == 1) comma = k;   // the last one: QMap <K, V> x, container
+         }
+         if (comma < 0) continue;
+         int fbody_end = x.stmt_end (fclose + 1);
+         serial ++;
+         string fr = "cm_r" + IntToStr (serial);
+         string fn = "cm_i" + IntToStr (serial);
+         string fdecl = text.substr (x.toks.get (i + 2)->pos, x.toks.get (comma - 1)->end - x.toks.get (i + 2)->pos);
+         string fexpr = text.substr (x.toks.get (comma + 1)->pos, x.toks.get (fclose - 1)->end - x.toks.get (comma + 1)->pos);
+         // (with the const iterators of the copy, as the macro of Qt: the functions it calls are in
+         // the object that g++ makes of the same source; any container with begin () and end ())
+         x.edit (t->pos, x.toks.get (fclose)->end,
+                 "{ const __cm_auto " + fr + " = " + fexpr + " ; for ( __cm_auto " + fn + " = " + fr + " . begin ( ) ; " +
+                 fn + " != " + fr + " . end ( ) ; ++ " + fn + " ) { " + fdecl + " = * " + fn + " ;");
+         TplTok * fbe = x.toks.get (fbody_end);
+         x.edit (fbe->end, fbe->end, " } }");
+         continue;
+      }
+      if (cmm_lib_main != "" && t->kind == 0 && t->text == "struct" && i > 0 &&
+          (x.toks.get (i - 1)->text == "static" || x.toks.get (i - 1)->text == "const"))
+      {
+         // static const struct [X] { ... } table [] = { ... };
+         //    =>  struct X { ... } ; static const X table [] = { ... };
+         // (a class and its variable in one declaration: the parser reads the variable as a statement)
+         int open = x.is (i + 1, "{") ? i + 1 : (i + 2 < x.toks.size () && x.toks.get (i + 1)->kind == 0 && x.is (i + 2, "{")) ? i + 2 : -1;
+         int first = i;
+         while (first > 0 && x.toks.get (first - 1)->kind == 0 &&
+                (x.toks.get (first - 1)->text == "static" || x.toks.get (first - 1)->text == "const")) first --;
+         int sclose = open >= 0 ? x.match (open, "{", "}") : -1;
+         bool has_var = sclose > 0 && sclose + 1 < x.toks.size () &&
+                        (x.toks.get (sclose + 1)->kind == 0 || x.is (sclose + 1, "*"));
+         if (has_var && ! (first > 0 && x.toks.get (first - 1)->text == "typedef"))
+         {
+            string sname = open == i + 2 ? x.toks.get (i + 1)->text : string ("");
+            string prefix = text.substr (x.toks.get (first)->pos, t->pos - x.toks.get (first)->pos);
+            x.edit (x.toks.get (first)->pos, t->pos, "");
+            if (sname == "")
+            {
+               serial ++;
+               sname = "__cm_table_" + IntToStr (serial);
+               x.edit (t->end, t->end, " " + sname);
+            }
+            x.edit (x.toks.get (sclose)->end, x.toks.get (sclose)->end, " ; " + prefix + " " + sname + " ");
+         }
+         continue;
+      }
+      if (cmm_lib_main != "" && t->kind == 0 && t->text == "namespace" && x.is (i + 1, "{"))
+      {
+         // namespace { ... } of a source: its declarations (they are not made local to the file)
+         int nclose = x.match (i + 1, "{", "}");
+         x.edit (t->pos, x.toks.get (i + 1)->end, "");
+         x.edit (x.toks.get (nclose)->pos, x.toks.get (nclose)->end, "");
+         continue;
+      }
       if (t->kind != 0 || t->text != "for" || ! x.is (i + 1, "(")) continue;
       int close = x.match (i + 1, "(", ")");
+      if (cmm_lib_main != "")
+      {
+         // for (int i = 0, n = f (); c; s) body  =>  { int i = 0, n = f () ; for ( ; c; s) body }
+         int semi = -1, assign = -1, sep = -1;
+         int hdepth = 0;
+         for (int k = i + 1; k < close && semi < 0; k ++)
+         {
+            TplTok * u = x.toks.get (k);
+            if (u->kind != 3) continue;
+            if (u->text == "(" || u->text == "[" || u->text == "{") hdepth ++;
+            else if (u->text == ")" || u->text == "]" || u->text == "}") hdepth --;
+            else if (hdepth != 1) continue;
+            else if (u->text == ";") semi = k;
+            else if (u->text == "=" && assign < 0) assign = k;
+            else if (u->text == "," && assign >= 0) sep = k;
+         }
+         if (semi > i + 2 && sep >= 0)
+         {
+            int hbody_end = x.stmt_end (close + 1);
+            string init = text.substr (x.toks.get (i + 2)->pos, x.toks.get (semi - 1)->end - x.toks.get (i + 2)->pos);
+            x.edit (t->pos, x.toks.get (semi)->end, "{ " + init + " ; for ( ;");
+            TplTok * hbe = x.toks.get (hbody_end);
+            x.edit (hbe->end, hbe->end, " }");
+            continue;
+         }
+      }
       int colon = -1;
       int depth = 0;
       for (int k = i + 1; k < close && colon < 0; k ++)
@@ -3003,6 +3273,76 @@ string range_lower (string text, TplParser * parser, string & err, int & err_lin
       TplTok * be = x.toks.get (body_end);
       x.edit (be->end, be->end, " } }");
    }
+   if (cmm_lib_main != "")
+   {
+      // extern T f (...); extern T v; in a function: the declaration is moved before the function
+      // (a declaration of the file)
+      Sequence <bool> braces;      // true: the brace opens a function body or a statement
+      int in_code = 0;
+      int top_pos = x.toks.size () > 0 ? x.toks.get (0)->pos : 0;
+      for (int i = 0; i < x.toks.size (); i ++)
+      {
+         TplTok * t = x.toks.get (i);
+         if (t->kind == 3 && t->text == "{")
+         {
+            bool code = in_code > 0;
+            if (i > 0)
+            {
+               TplTok * prev = x.toks.get (i - 1);
+               if (prev->text == ")" || prev->text == "const" || prev->text == "else" || prev->text == "do" || prev->text == "try") code = true;
+            }
+            braces.add (code);
+            if (code) in_code ++;
+         }
+         else if (t->kind == 3 && t->text == "}")
+         {
+            if (braces.size () > 0)
+            {
+               if (braces.get (braces.size () - 1)) in_code --;
+               braces.pop ();
+            }
+            if (braces.size () == 0 && i + 1 < x.toks.size ()) top_pos = x.toks.get (i + 1)->pos;
+         }
+         else if (t->kind == 3 && t->text == ";" && braces.size () == 0)
+         {
+            if (i + 1 < x.toks.size ()) top_pos = x.toks.get (i + 1)->pos;
+         }
+         else if (t->kind == 0 && (t->text == "struct" || t->text == "union" || t->text == "enum") && in_code > 0 && i > 0 &&
+                  (x.toks.get (i - 1)->text == ";" || x.toks.get (i - 1)->text == "{" || x.toks.get (i - 1)->text == "}"))
+         {
+            // union { ... } u;  enum { A, B } mode = A;  struct X { ... } x; in a function:
+            //    =>  union N { ... } ; N u;   (the type, then its variable)
+            int open = x.is (i + 1, "{") ? i + 1 : (i + 2 < x.toks.size () && x.toks.get (i + 1)->kind == 0 && x.is (i + 2, "{")) ? i + 2 : -1;
+            int sclose = open >= 0 ? x.match (open, "{", "}") : -1;
+            bool has_var = sclose > 0 && sclose + 1 < x.toks.size () &&
+                           (x.toks.get (sclose + 1)->kind == 0 || x.is (sclose + 1, "*"));
+            if (has_var)
+            {
+               string sname = open == i + 2 ? x.toks.get (i + 1)->text : string ("");
+               if (sname == "")
+               {
+                  serial ++;
+                  sname = "__cm_local_" + IntToStr (serial);
+                  x.edit (t->end, t->end, " " + sname);
+               }
+               x.edit (x.toks.get (sclose)->end, x.toks.get (sclose)->end, " ; " + sname + " ");
+            }
+            // union { ... } ; u ; - the same in the text of an instance (printed from the tree of
+            // the parser, where the variable is a statement after the type)
+            else if (open == i + 1 && sclose > 0 && sclose + 3 < x.toks.size () && x.is (sclose + 1, ";") &&
+                     x.toks.get (sclose + 2)->kind == 0 && x.is (sclose + 3, ";"))
+            {
+               serial ++;
+               string sname = "__cm_local_" + IntToStr (serial);
+               x.edit (t->end, t->end, " " + sname);
+               x.edit (x.toks.get (sclose + 2)->pos, x.toks.get (sclose + 2)->pos, sname + " ");
+            }
+         }
+         // (extern T f (); in a function: read by the parser in the global scope - comp.cc
+         // parse_stat. It was moved in the text before the function, also into a part of the
+         // source left out by #if ... #endif: the function was then called by its plain name.)
+      }
+   }
    err = "";
    err_line = 0;
    err_col = 0;
@@ -3018,6 +3358,63 @@ bool exc_check (string text)
    for (int i = 0; i < toks.size (); i ++)
       if (toks.get (i)->kind == 0 && (toks.get (i)->text == "try" || toks.get (i)->text == "throw")) return true;
    return false;
+}
+
+/* --lib-headers (a source of a library compiled together with objects of g++): exceptions of
+   C++ cannot pass through the code of cmm, and its own exceptions (setjmp / longjmp of
+   cminirt) are not the exceptions of the library. The source is compiled as with
+   g++ -fno-exceptions would be: try { A } catch (...) { B } is the block { A }, the handlers
+   are left out (blanked - the lines keep their numbers). A throw outside of a handler stays
+   and is lowered as before. */
+string exc_strip (string text)
+{
+   Sequence <TplTok *> toks;
+   tpl_lex (text, toks, true);
+   string out = text;
+   bool changed = false;
+   int n = toks.size ();
+   for (int i = 0; i + 1 < n; i ++)
+   {
+      TplTok * t = toks.get (i);
+      if (t->kind != 0) continue;
+      int from = -1;
+      int to = -1;
+      if (t->text == "try" && toks.get (i + 1)->text == "{")
+      {
+         from = t->pos;
+         to = t->end;
+      }
+      else if (t->text == "catch" && toks.get (i + 1)->text == "(")
+      {
+         int k = i + 1;
+         int depth = 0;
+         for ( ; k < n; k ++)   // ( ... )
+         {
+            if (toks.get (k)->text == "(") depth ++;
+            else if (toks.get (k)->text == ")") { depth --; if (depth == 0) break; }
+         }
+         if (k + 1 >= n || toks.get (k + 1)->text != "{") continue;
+         k ++;
+         depth = 0;
+         for ( ; k < n; k ++)   // { ... }
+         {
+            if (toks.get (k)->kind != 3) continue;
+            if (toks.get (k)->text == "{") depth ++;
+            else if (toks.get (k)->text == "}") { depth --; if (depth == 0) break; }
+         }
+         if (k >= n) continue;
+         from = t->pos;
+         to = toks.get (k)->end;
+         i = k;
+      }
+      if (from < 0) continue;
+      string blank = "";
+      for (int p = from; p < to; p ++)
+         blank = blank + (text [p] == '\n' ? "\n" : " ");
+      out = out.substr (0, from) + blank + out.substr (to);
+      changed = true;
+   }
+   return changed ? out : text;
 }
 
 string exc_lower (string text, TplParser * parser, string & err, int & err_line, int & err_col)
@@ -5529,30 +5926,3 @@ string cls_lower (string text, TplParser * parser, string & err, int & err_line,
 CLOSE_NAMESPACE
 
 /* kate: indent-width 1; show-tabs true; replace-tabs true; remove-trailing-spaces all */
-
-OPEN_NAMESPACE
-
-/* the value of the expression is stored elsewhere (l-value, result of a reference) - a copy
-   of an object must copy it; otherwise it is a temporary value, which is moved
-   (moved here from c2c.cc when the C backend was removed) */
-bool aliases_storage (CmmExpr * expr)
-{
-   if (expr == nullptr) return false;
-   if (is_lvalue_expr (expr)) return true;
-   if (CmmSubexprExpr * sub = expr->toSubexprExpr ()) return aliases_storage (sub->param);
-   if (expr->kind == condExpr)
-   {
-      CmmBinaryExpr * c = expr->toBinaryExpr ();
-      CmmAssignmentExpr * ce = expr->toAssignmentExpr ();
-      if (ce != nullptr && ce->middle != nullptr)
-         return aliases_storage (ce->middle) || aliases_storage (c->right);
-   }
-   if (CmmCallExpr * call = expr->toCallExpr ())
-   {
-      CmmSimpleDecl * d = called_decl (call);
-      if (d != nullptr && returns_ref (d)) return true;
-   }
-   return false;
-}
-
-CLOSE_NAMESPACE

@@ -1239,6 +1239,7 @@ stat <select CmmItem>:
    class_declaration | // local class or union: union U { double d; quint64 u; };
    enum_declaration | // cecko: lokalni vycet a typedef
    typedef_declaration |
+   extern_declaration | // --lib-headers: extern T f (); in a block from a macro (comp.cc parse_stat)
    using_declaration ; // cecko: using std::swap; using namespace N; ve funkci
 
 nested_stat <return CmmItem>: /* statement with different output indentation */

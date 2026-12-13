@@ -40,6 +40,8 @@ public:
    ~PasmModule ();
    void program (CmmItemSect * decl_list);
    void store_text (string file_name);
+   void lib_uses_write (string file_name);
+   Sequence <string> lib_main_classes;   // classes defined in the main file: "class Name" (--lib-uses)
    void assemble (string base);
 
 private:   void cfi (int kind, int reg, long long value);
@@ -130,7 +132,16 @@ protected:   void a_symbol (int label, string name, bool function) override;
    void a_data_begin (int label, bool global) override;
    void a_data_q (long long v) override;   void a_data_q_label (int label) override;   void a_data_q_extern (string name) override;   void a_data_b (long long v) override;
    void a_data_string (string text) override;
+   void a_data_q_extern_off (string name, long offset) override;
+   void a_data_weak (int label) override;
+   void a_jmp_extern (string name) override;
+   bool a_atomic (int op, int bytes) override;
+   void * a_code_mark () override;
+   bool a_code_rollback (void * mark, Sequence <int> & labels) override;
+   Dictionary <int, bool> rolled_back;              // labels of functions whose code was taken back
    void a_data_zero (long n) override;
+   void a_init_array (int label) override;
+   AsmNode * init_cur = nullptr;   // after the data segment: the segment INIT_ARRAY
    void a_string_const (int label, string text) override;
 };
 

@@ -872,7 +872,7 @@ void CondLevels::insCondLevel (CondLevel * item)
 /* ---------------------------------------------------------------------- */
 
 const int cond_level_max = 128; // only for loop detection
-const int sub_level_max = 32; // only for loop detection
+const int sub_level_max = 200; // only for loop detection (the forwarding headers of Qt 4 double the depth of includes)
 
 void CondLevels::addCondLevel (bool value)
 {
@@ -1477,6 +1477,9 @@ string EnvInput::translatePath (string name)
 
 /* ---------------------------------------------------------------------- */
 
+Sequence <string> incl_from_files;   // every #include that was opened: the including file
+Sequence <string> incl_to_files;     //    and the included file
+
 void EnvInput::openInclude (string file_name, string orig_name)
 {
    SubInput * item = new SubInput ();
@@ -1572,7 +1575,9 @@ CondSymbol * EnvInput::localSearchSymbol (const string name)
 {
    CondSymbol * symbol = NULL;
 
-   if (input != NULL)
+   // (not when the text of the macro already has its arguments: an argument named as another
+   // parameter - Q_MAX_3 (r, g, b) with the parameters a, b, c - would be replaced again)
+   if (input != NULL && ! input->local_done)
       symbol = input->local_symbols.searchSymbol (name);
 
    if (symbol == NULL)
@@ -1943,6 +1948,7 @@ void EnvInput::expandAgain (CondSymbol * symbol, StrSubInput * macro_input) // @
    // NO getSimpleToken (); // keep finalToken
 
    macro_input->value = expanded_stream.to_string (); // store pre-expanded text
+   macro_input->local_done = true;
 }
 
 void EnvInput::expandSymbol (CondSymbol * symbol) // @@
@@ -1966,6 +1972,18 @@ void EnvInput::expandSymbol (CondSymbol * symbol) // @@
    macro_input->tokenLinePos = symbol->linePos;
    macro_input->tokenColPos  = symbol->colPos;
    macro_input->tokenCharPos = symbol->charPos;
+
+   // (cmm --lib-headers: a macro of a header used in the compiled source makes declarations of
+   // the source, not of the header)
+   if (opt.macroTokensAtUse && real_input != NULL)
+   {
+      macro_input->fileInx = real_input->tokenFileInx;
+      macro_input->linePos = real_input->tokenLinePos;
+      macro_input->colPos  = real_input->tokenColPos;
+      macro_input->tokenFileInx = real_input->tokenFileInx;
+      macro_input->tokenLinePos = real_input->tokenLinePos;
+      macro_input->tokenColPos  = real_input->tokenColPos;
+   }
 
    // without parameters, leave macro name as current token
    // with parameters, leave right parenthesis as current token
@@ -2043,7 +2061,7 @@ void EnvInput::resolveSymbol () // @@
             // first_input - original source file_name
             // input - possible macro in another file
          else if (symbol_name == "__LINE__")
-            setStringToken (IntToStr (real_input->tokenLinePos));
+            setNumberToken (IntToStr (real_input->tokenLinePos));   // (a number: qt_assert ("...", __FILE__, __LINE__))
          else
             symbol = localSearchSymbol (symbol_name);
       }
@@ -3182,6 +3200,9 @@ void EnvInput::includeDirective (bool include_next) // @@
          {
             if (opt.showIncludes)
                explain ("include_directive", "opening", symbolic_name);
+            // (who includes what: cmm --lib-uses writes the headers included by the main file)
+            incl_from_files.add (real_input != NULL ? real_input->getFileName () : string (""));
+            incl_to_files.add (name);
             openInclude (name, orig_name);
          }
       }
