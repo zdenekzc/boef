@@ -17,8 +17,12 @@ test-cmm:
 	sh tests/01-cmm-pasm.sh
 	$(MAKE) -C cmm test-self
 
+test-klanguage:
+	$(MAKE) -C klanguage test-parser
+
 test: all
 	$(MAKE) test-cmm
+	$(MAKE) test-klanguage
 
 # CLEAN
 
@@ -35,4 +39,4 @@ clean:
 	$(MAKE) -C llvm-tools clean
 	$(MAKE) -C klanguage clean
 
-.PHONY: all clean subdirs test-cmm test
+.PHONY: all clean subdirs test-cmm test-klanguage test
