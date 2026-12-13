@@ -1,0 +1,24 @@
+/* sstream - replacement of the header <sstream> for library headers (cmm -isystem, --lib-headers):
+   std::stringstream as a class of the library; size of libstdc++ (x86-64) */
+
+#ifndef CMM_CXX_SSTREAM
+#define CMM_CXX_SSTREAM
+
+#include <istream>
+
+namespace std
+{
+   class stringstream : public ostream
+   {
+   public:
+      stringstream ();
+      stringstream (const string & text);
+      ~stringstream ();
+      string str () const;
+      void str (const string & text);
+   private:
+      long _M_stringstream [15];   // 392 bytes with ostream
+   };
+}
+
+#endif

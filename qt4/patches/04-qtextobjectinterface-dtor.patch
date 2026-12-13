@@ -1,0 +1,23 @@
+--- a/src/gui/text/qabstracttextdocumentlayout.h
++++ b/src/gui/text/qabstracttextdocumentlayout.h
+@@ -131,7 +131,7 @@
+ class Q_GUI_EXPORT QTextObjectInterface
+ {
+ public:
+-    virtual ~QTextObjectInterface() {}
++    virtual ~QTextObjectInterface();
+     virtual QSizeF intrinsicSize(QTextDocument *doc, int posInDocument, const QTextFormat &format) = 0;
+     virtual void drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc, int posInDocument, const QTextFormat &format) = 0;
+ };
+--- a/src/gui/text/qtextimagehandler.cpp
++++ b/src/gui/text/qtextimagehandler.cpp
+@@ -49,6 +49,9 @@
+ 
+ QT_BEGIN_NAMESPACE
+ 
++// Out-of-line definition: the mixed cmm / g++ build needs this symbol in the fallback object.
++QTextObjectInterface::~QTextObjectInterface() {}
++
+ // set by the mime source factory in Qt3Compat
+ QTextImageHandler::ExternalImageLoaderFunction QTextImageHandler::externalLoader = 0;
+ 

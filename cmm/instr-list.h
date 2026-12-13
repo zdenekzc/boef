@@ -38,6 +38,9 @@ public:
    virtual ~AsmListPrinter () { }
 };
 
+/* "text" with the escape sequences of C => bytes, without the final zero (instr-pasm.cc) */
+string pasm_decode (string text);
+
 /* preklad do seznamu a predani printeru (instr-pasm.cc) */
 void list_compile (CmmItemSect * decl_list, string system_dir, AsmListPrinter * printer);
 

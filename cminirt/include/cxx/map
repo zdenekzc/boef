@@ -1,0 +1,29 @@
+/* map - replacement of the header <map> for library headers (cmm --lib-headers):
+   std::map <K, V> as a class of the library (code in the objects of g++), size of libstdc++
+   (x86-64: 48 bytes). Only what a member of another class needs (Dictionary of utils/containers.h). */
+
+#ifndef CMM_CXX_MAP
+#define CMM_CXX_MAP
+
+namespace std
+{
+   template <class K, class V>
+   class map
+   {
+   public:
+      typedef void * iterator;
+      typedef const void * const_iterator;
+      map ();
+      map (const map <K, V> & other);
+      ~map ();
+      map <K, V> & operator = (const map <K, V> & other);
+      unsigned long size () const;
+      bool empty () const;
+      void clear ();
+      V & operator [] (const K & key);
+   private:
+      long _M_t [6];   // 48 bytes
+   };
+}
+
+#endif

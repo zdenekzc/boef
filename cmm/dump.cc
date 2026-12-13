@@ -6,6 +6,7 @@
 #include "textio.h"   // recallFileName
 #include "inf.h"      // error
 #include "c2cpp.h"    // ToCpp (--dump-lowered)
+#include "cpp-lib.h"  // cmm_lib_tpl_bodies
 
 OPEN_NAMESPACE
 
@@ -740,6 +741,9 @@ public:
          }
          send (")");
       }
+      // int n = 0, m = 1; - the other declarators (they were lost in the text of an instance)
+      if (var->continue_block != nullptr && var->continue_block->first != nullptr)
+         send_continue_list (var->continue_block);
       send (";");
    }
 
@@ -844,6 +848,199 @@ public:
    Dictionary <string, string> subst;
    string tpl_name;
    string alias;
+   bool func_pattern = false;   // pattern of a function: only its own name (the first one) is the
+   bool name_done = false;      // instance; f (...) in its body is a call of any overload of f
+
+   /* T low = a, high = b; with T = int *: the text int * low = a, high = b declares high as an
+      int - every declarator gets its own declaration */
+   void custom_variable (CmmSimpleDecl * var) override
+   {
+      bool split = false;
+      if (var->continue_block != nullptr && var->continue_block->first != nullptr)
+      {
+         CmmItem * ts = var->type_spec;
+         for (int guard = 0; ts != nullptr && guard < 10; guard ++)
+         {
+            if (CmmConstSpecifier * cs = ts->toConstSpecifier ()) ts = cs->type_spec;
+            else if (CmmDeclSpec * ds = ts->toDeclSpec ()) ts = ds->type_spec;
+            else break;
+         }
+         CmmExpr * te = ts != nullptr ? ts->toExpr () : nullptr;
+         if (te != nullptr && te->kind == simpleName && subst.contains (te->toSimpleName ()->id))
+         {
+            string a = subst.get (te->toSimpleName ()->id);
+            while (a.length () > 0 && a [a.length () - 1] == ' ') a = a.substr (0, a.length () - 1);
+            split = a.length () > 0 && (a [a.length () - 1] == '*' || a [a.length () - 1] == '&');
+         }
+      }
+      if (! split)
+      {
+         ToLowered::custom_variable (var);
+         return;
+      }
+      CmmDeclSect * rest = var->continue_block;
+      var->continue_block = nullptr;
+      ToLowered::custom_variable (var);
+      var->continue_block = rest;
+      for (CmmItem * c = rest->first; c != nullptr; c = c->next)
+         if (CmmSimpleDecl * cd = c->toSimpleDecl ())
+         {
+            style_new_line ();
+            send_expr (var->type_spec);
+            send_continue_declaration (cd);
+            send (";");
+         }
+   }
+
+   /* --lib-headers: a method of a class template of a header has no body in the pattern, only
+      its tokens (comp.cc cmm_lib_tpl_bodies): written after the declaration, the arguments in
+      place of the parameters; the name of the template alone is the instance */
+   /* the argument of a template is a type without a constructor and a destructor (int, a pointer) */
+   static bool scalar_arg (string a)
+   {
+      if (a == "") return false;
+      if (a [a.length () - 1] == '*') return true;
+      string first = a;
+      size_t sp = first.find (' ');
+      if (sp != string::npos) first = first.substr (0, sp);
+      return first == "int" || first == "unsigned" || first == "signed" || first == "long" || first == "short" ||
+             first == "char" || first == "bool" || first == "double" || first == "float";
+   }
+
+   static int matching_paren (Sequence <string> & t, int open)
+   {
+      int depth = 0;
+      for (int k = open; k < t.size (); k ++)
+      {
+         if (t.get (k) == "(") depth ++;
+         else if (t.get (k) == ")") { depth --; if (depth == 0) return k; }
+      }
+      return -1;
+   }
+
+   /* Two forms that have a meaning only for classes, written for a parameter T that is a scalar
+      type in this instance (QList <int>, QList <Item *>):
+         p->~T ()            nothing is called: the expression p alone
+         new (p) T (x)       no constructor: * reinterpret_cast <T *> (p) = (x) */
+   void scalar_forms (Sequence <string> & in, Sequence <string> & out)
+   {
+      for (int k = 0; k < in.size (); k ++)
+      {
+         string t = in.get (k);
+         if ((t == "->" || t == ".") && k + 4 < in.size () && in.get (k + 1) == "~" && subst.contains (in.get (k + 2)) &&
+             scalar_arg (subst.get (in.get (k + 2))) && in.get (k + 3) == "(" && in.get (k + 4) == ")")
+         {
+            k += 4;
+            continue;
+         }
+         // T () with a scalar type (createNode (h, akey, T (), node) of QHash <K, V> with a pointer:
+         // int * () cannot be read): the zero of the type
+         if (subst.contains (t) && scalar_arg (subst.get (t)) && k + 2 < in.size () && in.get (k + 1) == "(" && in.get (k + 2) == ")" &&
+             ! (k > 0 && in.get (k - 1) == "operator"))
+         {
+            out.add ("("); out.add ("("); out.add (t); out.add (")"); out.add ("0"); out.add (")");
+            k += 2;
+            continue;
+         }
+         // p->~T () with a class: the parser has no such form - written as the call of a member
+         // with a reserved name, the generator calls the destructor of the class of p
+         if ((t == "->" || t == ".") && k + 4 < in.size () && in.get (k + 1) == "~" && in.get (k + 3) == "(" && in.get (k + 4) == ")")
+         {
+            out.add (t); out.add ("__cm_destroy"); out.add ("("); out.add (")");
+            k += 4;
+            continue;
+         }
+         if (t == "new" && k + 1 < in.size () && in.get (k + 1) == "(")
+         {
+            int close = matching_paren (in, k + 1);
+            if (close > 0 && close + 2 < in.size () && subst.contains (in.get (close + 1)) &&
+                scalar_arg (subst.get (in.get (close + 1))) && in.get (close + 2) == "(")
+            {
+               int close2 = matching_paren (in, close + 2);
+               if (close2 > 0)
+               {
+                  string arg = subst.get (in.get (close + 1));
+                  Sequence <string> place, value, place_out, value_out;
+                  for (int i = k + 2; i < close; i ++) place.add (in.get (i));
+                  for (int i = close + 3; i < close2; i ++) value.add (in.get (i));
+                  scalar_forms (place, place_out);
+                  scalar_forms (value, value_out);
+                  out.add ("("); out.add ("*"); out.add ("reinterpret_cast"); out.add ("<"); out.add (arg + " *"); out.add (">"); out.add ("(");
+                  for (int i = 0; i < place_out.size (); i ++) out.add (place_out.get (i));
+                  out.add (")"); out.add ("=");
+                  if (value_out.size () == 0) out.add ("0");
+                  else
+                  {
+                     out.add ("(");
+                     for (int i = 0; i < value_out.size (); i ++) out.add (value_out.get (i));
+                     out.add (")");
+                  }
+                  out.add (")");
+                  k = close2;
+                  continue;
+               }
+            }
+            // new (p) C (x) with a class: the parser reads new (type); written as the call of a
+            // member with a reserved name on the place - the generator calls the constructor there
+            else if (close > 0 && close + 2 < in.size () && in.get (close + 2) == "(" && in.get (close + 1).length () > 0 &&
+                     (isalpha ((unsigned char) in.get (close + 1) [0]) || in.get (close + 1) [0] == '_'))
+            {
+               int close2 = matching_paren (in, close + 2);
+               if (close2 > 0)
+               {
+                  Sequence <string> place, value, place_out, value_out;
+                  for (int i = k + 2; i < close; i ++) place.add (in.get (i));
+                  for (int i = close + 3; i < close2; i ++) value.add (in.get (i));
+                  scalar_forms (place, place_out);
+                  scalar_forms (value, value_out);
+                  out.add ("("); out.add ("("); out.add (in.get (close + 1)); out.add ("*"); out.add (")"); out.add ("(");
+                  for (int i = 0; i < place_out.size (); i ++) out.add (place_out.get (i));
+                  out.add (")"); out.add (")"); out.add ("->"); out.add ("__cm_construct"); out.add ("(");
+                  for (int i = 0; i < value_out.size (); i ++) out.add (value_out.get (i));
+                  out.add (")");
+                  k = close2;
+                  continue;
+               }
+            }
+         }
+         out.add (t);
+      }
+   }
+
+   void send_raw_body (CmmSimpleDecl * decl)
+   {
+      Sequence <string> * source = cmm_lib_tpl_bodies.get (decl);
+      Sequence <string> rewritten;
+      scalar_forms (* source, rewritten);
+      Sequence <string> * tokens = & rewritten;
+      style_new_line ();
+      for (int k = 0; k < tokens->size (); k ++)
+      {
+         string t = tokens->get (k);
+         if (subst.contains (t)) send (subst.get (t));
+         else if (t == tpl_name && ! (k + 1 < tokens->size () && tokens->get (k + 1) == "<")) send (alias);
+         else send (t);
+         if (t == ";" || t == "{" || t == "}") style_new_line ();
+      }
+   }
+
+   void custom_function (CmmSimpleDecl * func) override
+   {
+      if (func == nullptr || func->body != nullptr || ! cmm_lib_tpl_bodies.contains (func)) { ToLowered::custom_function (func); return; }
+      send_expr (func->type_spec);
+      simple_item_declarator (func);
+      send_raw_body (func);
+   }
+
+   void send_constructor_declaration (CmmConstructorDecl * param) override
+   {
+      if (param == nullptr || ! cmm_lib_tpl_bodies.contains (param)) { ToLowered::send_constructor_declaration (param); return; }
+      bool save = param->a_deferred;
+      param->a_deferred = true;
+      ToLowered::send_constructor_declaration (param);
+      param->a_deferred = save;
+      send_raw_body (param);
+   }
 
    void send_expr (CmmExpr * expr) override
    {
@@ -864,7 +1061,7 @@ public:
       {
          string id = expr->toSimpleName ()->id;
          if (subst.contains (id)) { send (subst.get (id)); return; }
-         if (id == tpl_name) { send (alias); return; }
+         if (id == tpl_name && ! (func_pattern && name_done)) { name_done = true; send (alias); return; }
       }
       if (CmmTemplateName * tn = expr != nullptr ? expr->toTemplateName () : nullptr)
          if (get_simple_name (tn->left) == tpl_name)
@@ -884,6 +1081,8 @@ string tpl_instance_text (CmmDecl * inner, string tpl_name, string alias, Sequen
    for (int k = 0; k < params.size () && k < args.size (); k ++)
       out.subst.store (params.get (k), args.get (k));
    CmmClass * cls = inner->toClass ();
+   // (--lib-headers: qDeleteAll (const Container & c) { qDeleteAll (c.begin (), c.end ()); })
+   out.func_pattern = cls == nullptr && cmm_lib_main != "" && inner->toSimpleDecl () != nullptr;
    string save_name = cls != nullptr ? cls->name : string ("");
    string save_item = cls != nullptr ? cls->item_name : string ("");
    if (cls != nullptr) { cls->name = alias; cls->item_name = alias; }

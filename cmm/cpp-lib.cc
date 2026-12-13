@@ -22,6 +22,12 @@ Dictionary <CmmSimpleDecl *, bool> cmm_lib_friend;      // friend function decla
 Dictionary <string, bool> cmm_lib_star_names;           // struct { ... } * p; - place of p
 Dictionary <CmmClass *, bool> cmm_lib_alignas;          // class with alignas (...) inside
 
+/* instance of a class template of a library header (QList_int) => the name that made it
+   (QList <int>: the template and its arguments); arguments taken from the defaults as texts */
+Dictionary <CmmClass *, bool> cmm_lib_named_member;   // class of struct { ... } name; in a class
+Dictionary <CmmClass *, CmmTemplateName *> cmm_lib_inst_name;
+Dictionary <CmmClass *, string> cmm_lib_inst_defaults;   // "\t" between them
+
 /* friend bool operator== (...) declared in a class is a function of the enclosing namespace */
 static bool m_is_friend (CmmSimpleDecl * f)
 {
@@ -178,6 +184,11 @@ public:
    string name (MNode * n, bool & nested)
    {
       if (n->kind == M_STD) return "St";
+      // std::string: the standard abbreviation Ss (not a candidate of a substitution) - the name
+      // g++ writes with the old ABI of the library (-D_GLIBCXX_USE_CXX11_ABI=0), where
+      // std::string is one pointer as in cmm (qview/build-cmm.sh)
+      if (n->kind == M_NAME && ! n->has_args && n->text == "string" && n->prefix != nullptr && n->prefix->kind == M_STD)
+         return "Ss";
       string k = m_key (n, false);
       int inx = find (k);
       if (inx >= 0) return code (inx);
@@ -264,6 +275,9 @@ public:
    ====================================================================== */
 
 static MNode * m_type (CmmItem * spec, CmmDeclarator * declarator, int depth);
+static CmmDecl * m_name_decl (CmmExpr * e);
+static MNode * m_instance_name (CmmDecl * decl);
+static string m_class_text (CmmClass * cls);
 
 /* scope of a declaration (namespace, class) as a name; ok = false: cannot be written */
 static MNode * m_scope (CmmScope * scope, bool & ok)
@@ -281,6 +295,12 @@ static MNode * m_scope (CmmScope * scope, bool & ok)
    }
    if (CmmClass * cls = scope->toClass ())
    {
+      if (cmm_lib_inst_name.contains (cls))
+      {
+         MNode * in = m_instance_name (cls);
+         if (in == nullptr) ok = false;
+         return in;
+      }
       // a class template (no arguments known here) and a hidden specialization have no name
       if (cls->template_decl != nullptr || cls->item_name == "" ||
           (int) cls->item_name.find ("__cm_lib_spec_") >= 0)
@@ -289,7 +309,7 @@ static MNode * m_scope (CmmScope * scope, bool & ok)
          return nullptr;
       }
       MNode * n = m_new (M_NAME, nullptr);
-      n->text = cls->item_name;
+      n->text = m_class_text (cls);
       n->prefix = m_scope (cls->item_context, ok);
       return n;
    }
@@ -297,13 +317,40 @@ static MNode * m_scope (CmmScope * scope, bool & ok)
    return nullptr;
 }
 
+static MNode * m_template_name (CmmClass * cls, CmmTemplateName * tpl, string defaults, int depth);
+
+/* an instance of a class template of a library header: QList <int> in place of QList_int */
+static MNode * m_instance_name (CmmDecl * decl)
+{
+   CmmClass * cls = decl != nullptr ? decl->toClass () : nullptr;
+   if (cls == nullptr || ! cmm_lib_inst_name.contains (cls)) return nullptr;
+   CmmTemplateName * tpl = cmm_lib_inst_name.get (cls);
+   CmmClass * pattern = tpl->left != nullptr ? complete_class (convClass (m_name_decl (tpl->left))) : nullptr;
+   if (pattern == nullptr) return nullptr;
+   return m_template_name (pattern, tpl, cmm_lib_inst_defaults.contains (cls) ? cmm_lib_inst_defaults.get (cls) : string (""), 0);
+}
+
+/* name of a class in a symbol: a nested class is renamed later (Outer_Inner, lowering of nested
+   classes) - its name in the source */
+static string m_class_text (CmmClass * cls)
+{
+   if (cls->name != "" && cls->name != cls->item_name && cls->item_context != nullptr)
+      if (CmmClass * outer = cls->item_context->toClass ())
+         if (cls->item_name == outer->item_name + "_" + cls->name) return cls->name;
+   return cls->item_name;
+}
+
 static MNode * m_decl_name (CmmDecl * decl)
 {
+   if (decl != nullptr && decl->toClass () != nullptr && cmm_lib_inst_name.contains (decl->toClass ()))
+      return m_instance_name (decl);
    bool ok = true;
    MNode * n = m_new (M_NAME, nullptr);
-   n->text = decl->item_name;
+   n->text = decl->toClass () != nullptr ? m_class_text (decl->toClass ()) : decl->item_name;
    n->prefix = m_scope (decl->item_context, ok);
    if (! ok || n->text == "") return nullptr;
+   // FILE of the built-in stdio.h: in glibc typedef struct _IO_FILE FILE (QFile::open (FILE *, ...))
+   if (n->text == "FILE" && n->prefix == nullptr && decl->toClass () != nullptr) n->text = "_IO_FILE";
    return n;
 }
 
@@ -326,6 +373,10 @@ static MNode * m_simple (CmmSimpleType * t)
    return n;
 }
 
+/* class of the function whose symbol is written: a definition outside of the class names the
+   types of the class without the class (QDirIterator::QDirIterator (..., IteratorFlags flags)) */
+static CmmClass * m_member_scope = nullptr;
+
 static CmmDecl * m_name_decl (CmmExpr * e)
 {
    if (e == nullptr) return nullptr;
@@ -334,6 +385,18 @@ static CmmDecl * m_name_decl (CmmExpr * e)
       if (cn->right != nullptr) return cn->right->item_decl;
    if (CmmGlobalName * gn = e->toGlobalName ())
       if (gn->inner_name != nullptr) return gn->inner_name->item_decl;
+   if (CmmSimpleName * sn = e->toSimpleName ())
+   {
+      CmmClass * cls = complete_class (m_member_scope);
+      for (int depth = 0; cls != nullptr && cls->members != nullptr && depth < 20; depth ++)
+      {
+         for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+            if (CmmDecl * d = item->toDecl ())
+               if (d->item_name == sn->id && (d->toTypedef () != nullptr || d->toClass () != nullptr || d->toEnum () != nullptr))
+                  return d;
+         cls = complete_class (base_class (cls));
+      }
+   }
    return nullptr;
 }
 
@@ -394,31 +457,51 @@ static MNode * m_spec (CmmItem * spec, int depth)
       {
          // template instance: the name of the template and its arguments
          if (cls->template_decl == nullptr) return nullptr;
-         bool ok = true;
-         MNode * n = m_new (M_NAME, nullptr);
-         n->text = cls->item_name;
-         n->prefix = m_scope (cls->item_context, ok);
-         if (! ok) return nullptr;
-         n->has_args = true;
-         for (CmmTemplateArg * a = tpl->template_args != nullptr ? tpl->template_args->first : nullptr; a != nullptr; a = a->next)
-         {
-            MNode * arg = nullptr;
-            if (a->const_value != nullptr && a->const_value->toIntValue () != nullptr)
-            {
-               arg = m_new (M_VALUE, nullptr);
-               arg->text = "Li" + a->const_value->toIntValue ()->value + "E";
-            }
-            else if (CmmSimpleDecl * sd = a->value != nullptr ? a->value->toSimpleDecl () : nullptr)
-               arg = m_type (sd->type_spec, sd->declarator, depth + 1);
-            if (arg == nullptr) return nullptr;
-            n->kids.add (arg);
-         }
-         return n;
+         return m_template_name (cls, tpl, "", depth);
       }
       return m_decl_name (cls);   // (a class template without arguments: m_scope refuses it)
    }
    if (CmmEnum * en = d->toEnum ()) return m_decl_name (en);
    return nullptr;
+}
+
+/* QList <int>: the name of the template cls with the arguments of tpl (and the texts of the
+   arguments taken from the defaults: only numbers can be written) */
+static MNode * m_template_name (CmmClass * cls, CmmTemplateName * tpl, string defaults, int depth)
+{
+   if (depth > 40) return nullptr;
+   bool ok = true;
+   MNode * n = m_new (M_NAME, nullptr);
+   n->text = cls->item_name;
+   n->prefix = m_scope (cls->item_context, ok);
+   if (! ok) return nullptr;
+   n->has_args = true;
+   for (CmmTemplateArg * a = tpl->template_args != nullptr ? tpl->template_args->first : nullptr; a != nullptr; a = a->next)
+   {
+      MNode * arg = nullptr;
+      if (a->const_value != nullptr && a->const_value->toIntValue () != nullptr)
+      {
+         arg = m_new (M_VALUE, nullptr);
+         arg->text = "Li" + a->const_value->toIntValue ()->value + "E";
+      }
+      else if (CmmSimpleDecl * sd = a->value != nullptr ? a->value->toSimpleDecl () : nullptr)
+         arg = m_type (sd->type_spec, sd->declarator, depth + 1);
+      if (arg == nullptr) return nullptr;
+      n->kids.add (arg);
+   }
+   while (defaults != "")
+   {
+      int tab = (int) defaults.find ("\t");
+      string one = tab >= 0 ? defaults.substr (0, tab) : defaults;
+      defaults = tab >= 0 ? defaults.substr (tab + 1) : string ("");
+      if (one == "") return nullptr;
+      for (int i = 0; i < (int) one.length (); i ++)
+         if (one [i] < '0' || one [i] > '9') return nullptr;
+      MNode * arg = m_new (M_VALUE, nullptr);
+      arg->text = "Li" + one + "E";
+      n->kids.add (arg);
+   }
+   return n;
 }
 
 static MNode * m_param (CmmItem * item, int depth);
@@ -617,7 +700,21 @@ static CmmItemSect * m_parameters (CmmSimpleDecl * f, bool & is_const, string & 
 
 /* symbol of a function, method, constructor (C1) or destructor (D1) of a library header;
    "" = no symbol can be written */
+static string cpp_lib_symbol_text (CmmSimpleDecl * f);
+
 string cpp_lib_symbol (CmmSimpleDecl * f)
+{
+   if (f == nullptr) return "";
+   // the class of the function, for the names of its types in the parameters
+   CmmClass * saved = m_member_scope;
+   CmmScope * scope = f->item_origin != nullptr ? f->item_origin : f->item_context;
+   m_member_scope = scope != nullptr ? scope->toClass () : nullptr;
+   string result = cpp_lib_symbol_text (f);
+   m_member_scope = saved;
+   return result;
+}
+
+static string cpp_lib_symbol_text (CmmSimpleDecl * f)
 {
    if (f == nullptr) return "";
    bool dtor = f->is_destructor || is_dtor_decl (f);
@@ -653,7 +750,16 @@ string cpp_lib_symbol (CmmSimpleDecl * f)
 
    // unqualified name
    string id = "";
-   if (ctor) id = "C1";
+   MNode * conv_type = nullptr;   // operator T () (read as T operator_conv_... ()): cv and the type
+   if (f->item_name.substr (0, 14) == "operator_conv_")
+   {
+      if (cls == nullptr) return "";
+      conv_type = m_type (f->type_spec, f->declarator, 0);
+      if (conv_type != nullptr && conv_type->kind == M_FUNC) conv_type = conv_type->child;
+      if (conv_type == nullptr) return "";
+      id = "cv";
+   }
+   else if (ctor) id = "C1";
    else if (dtor) id = "D1";
    else if (CmmSpecialFuction * op = m_operator (f))
    {
@@ -664,7 +770,7 @@ string cpp_lib_symbol (CmmSimpleDecl * f)
    }
    else
    {
-      if (f->item_name == "" || f->item_name.substr (0, 14) == "operator_conv_") return "";
+      if (f->item_name == "") return "";
       string lowered = f->item_name.substr (0, 9) == "operator_" ? m_lowered_operator (f->item_name.substr (9)) : string ("");
       id = lowered != "" ? lowered : m_source_name (f->item_name);
    }
@@ -677,6 +783,7 @@ string cpp_lib_symbol (CmmSimpleDecl * f)
    {
       bool nested = false;
       string p = m.name (prefix, nested);
+      if (conv_type != nullptr) id = id + m.type (conv_type);
       r = r + "N" + (is_const && cls != nullptr ? string ("K") : string ("")) + (cls != nullptr ? ref : string ("")) + p + id + "E";
    }
    return r + m.params (params);
@@ -830,6 +937,14 @@ static bool ll_const (CmmExpr * e, long & value, int depth)
       return ok;
    }
    if (CmmSubexprExpr * sub = e->toSubexprExpr ()) return ll_const (sub->param, value, depth + 1);
+   if (e->kind == sizeofExpr)
+   {
+      // char array [sizeof (qint64) * ((Prealloc * sizeof (T)) / sizeof (qint64) + 1)];
+      long long sv = 0;
+      if (! c_const_int (e, sv)) return false;
+      value = (long) sv;
+      return true;
+   }
    if (CmmBinaryExpr * b = e->toBinaryExpr ())
    {
       long x = 0;
@@ -863,6 +978,23 @@ static bool ll_const (CmmExpr * e, long & value, int depth)
    if (CmmEnumItem * item = d != nullptr ? d->toEnumItem () : nullptr)
    {
       if (item->init_value != nullptr) return ll_const (item->init_value, value, depth + 1);
+      // the items of the enum from the first one (the links to the previous items are not
+      // reliable: enum { A, B, C, N }; T a [N]; gave 1)
+      if (CmmEnum * en = item->item_context != nullptr ? item->item_context->toEnum () : nullptr)
+         if (en->enum_items != nullptr)
+         {
+            long cur = -1;
+            for (CmmEnumItem * it = en->enum_items->first; it != nullptr; it = it->next)
+            {
+               if (it->init_value != nullptr)
+               {
+                  if (it == item) break;
+                  if (! ll_const (it->init_value, cur, depth + 1)) return false;
+               }
+               else cur = cur + 1;
+               if (it == item) { value = cur; return true; }
+            }
+         }
       if (item->prev == nullptr) { value = 0; return true; }
       long before = 0;
       CmmEnumItem * p = item->prev;
@@ -877,6 +1009,11 @@ static bool ll_const (CmmExpr * e, long & value, int depth)
       value = before + steps;
       return true;
    }
+   // constant with a value: static const size_t bufSize = 4 * 1024; unsigned char buf [bufSize];
+   if (CmmSimpleDecl * sd = d != nullptr ? d->toSimpleDecl () : nullptr)
+      if (! sd->is_function)
+         if (CmmExpr * init = simple_init (sd))
+            return ll_const (init, value, depth + 1);
    return false;
 }
 
@@ -926,6 +1063,22 @@ static bool ll_spec (CmmItem * spec, LibField & f, int depth)
    else if (CmmExpr * e = spec->toExpr ())
    {
       CmmTemplateName * tpl = e->toTemplateName ();
+      // (--lib-headers: QPair <int, int> x; - the instance, with the types of its members)
+      if (tpl != nullptr)
+         if (CmmClass * inst = tpl->item_decl != nullptr ? tpl->item_decl->toClass () : nullptr)
+            if (inst->template_decl == nullptr && cmm_lib_inst_name.contains (inst))
+            {
+               LibLayout * il = cpp_lib_layout (complete_class (inst));
+               if (il != nullptr && il->state == LL_OK)
+               {
+                  f.size = il->size;
+                  f.align = il->align;
+                  f.pod = il->pod;
+                  f.nontrivial = il->nontrivial;
+                  f.empty = il->empty;
+                  return true;
+               }
+            }
       d = tpl != nullptr ? m_name_decl (tpl->left) : m_name_decl (e);
    }
    if (d == nullptr) return false;
@@ -969,6 +1122,19 @@ long cpp_lib_field_offset (CmmSimpleDecl * field)
    LibLayout * l = cpp_lib_layout (field->item_context->toClass ());
    if (l == nullptr || l->state != LL_OK || ! l->field_offsets.contains (field)) return -1;
    return l->field_offsets.get (field);
+}
+
+bool cpp_lib_bit_field (CmmSimpleDecl * field, long & unit_offset, long & unit_size, long & shift, long & width)
+{
+   if (field == nullptr || field->item_context == nullptr) return false;
+   LibLayout * l = cpp_lib_layout (field->item_context->toClass ());
+   if (l == nullptr || l->state != LL_OK || ! l->bit_starts.contains (field)) return false;
+   long start = l->bit_starts.get (field);
+   width = l->bit_widths.get (field);
+   unit_size = l->bit_units.get (field);
+   unit_offset = start / (unit_size * 8) * unit_size;
+   shift = start - unit_offset * 8;
+   return true;
 }
 
 /* size (and alignment) of every instance of a class template of the table (QFlags <E>: 4), -1 = no */
@@ -1018,6 +1184,18 @@ static bool ll_declarator (CmmDeclarator * d, LibField & f, int depth)
       f.size = 8;
       f.align = 8;
       f.pod = ! ref;
+      // T * a [n]: an array of pointers (the array is the inner declarator; a pointer to an
+      // array - T (* p) [n] - has a nested declarator between them)
+      for (CmmDeclarator * in = d->inner_declarator; in != nullptr; in = in->inner_declarator)
+      {
+         if (in->toNestedDeclarator () != nullptr) break;
+         if (CmmArrayDeclarator * ia = in->toArrayDeclarator ())
+         {
+            long n = 0;
+            if (ia->lim == nullptr || ! ll_const (ia->lim, n, 0) || n < 0) return false;
+            f.size = f.size * n;
+         }
+      }
       return true;
    }
    if (CmmArrayDeclarator * a = d->toArrayDeclarator ())
@@ -1094,6 +1272,10 @@ static CmmClass * ll_base_class (CmmBaseItem * b)
    if (b == nullptr || b->from_cls == nullptr) return nullptr;
    CmmExpr * e = b->from_cls;
    CmmTemplateName * tpl = e->toTemplateName ();
+   // (--lib-headers: class QStringList : public QList <QString> - the instance, with its members)
+   if (tpl != nullptr)
+      if (CmmClass * inst = tpl->item_decl != nullptr ? tpl->item_decl->toClass () : nullptr)
+         if (inst->template_decl == nullptr && cmm_lib_inst_name.contains (inst)) return complete_class (inst);
    CmmDecl * d = tpl != nullptr ? m_name_decl (tpl->left) : m_name_decl (e);
    for (int guard = 0; d != nullptr && guard < 20; guard ++)
    {
@@ -1115,6 +1297,7 @@ public:
    long dsize;        // data size so far (bytes)
    long bits;         // open bit field: bit offset from the start of the object, -1 = none
    bool fail;
+   bool incomplete = false;   // a base is only declared yet
    string why;
 
    void field (CmmSimpleDecl * owner, CmmItem * spec, CmmDeclarator * declarator, CmmExpr * width, bool is_public)
@@ -1137,6 +1320,9 @@ public:
          long unit = f.size * 8;
          if (w == 0) { bits = ll_round (bits, f.align * 8); return; }
          if (bits / unit != (bits + w - 1) / unit) bits = ll_round (bits, f.align * 8);
+         l->bit_starts.store (owner, bits);
+         l->bit_widths.store (owner, w);
+         l->bit_units.store (owner, f.size);
          bits = bits + w;
          dsize = (bits + 7) / 8;
          if (f.align > l->align) l->align = f.align;
@@ -1187,7 +1373,13 @@ public:
             if (b->a_virtual || bl == nullptr || bl->state != LL_OK)
             {
                fail = true;
-               why = b->a_virtual ? string ("virtual base") : "base " + get_simple_name (b->from_cls);
+               string bname = get_simple_name (b->from_cls);
+               // (a base that is only declared: template <> struct QListSpecialMethods <QString>;
+               // defined after the first use of QList <QString> - the layout is computed again)
+               if (! b->a_virtual && (bl == nullptr || bl->incomplete)) incomplete = true;
+               if (bname == "" && bc != nullptr) bname = bc->item_name;   // base written with template arguments
+               why = b->a_virtual ? string ("virtual base") : "base " + bname;
+               if (! b->a_virtual && bl != nullptr && bl->why != "") why = why + ": " + bl->why;
                return;
             }
             if (primary == nullptr && bl->polymorphic) { primary = bc; primary_layout = bl; }
@@ -1225,6 +1417,9 @@ public:
             LibLayout * bl = base_layouts.get (base_inx);
             base_inx ++;
             if (bc == primary) continue;
+            // (a class derived from a class with a destructor or a copy constructor has them
+            // too: QStringList : QList <QString>)
+            if (bl->nontrivial) l->nontrivial = true;
             long offset = 0;
             if (! bl->empty)
             {
@@ -1282,11 +1477,13 @@ public:
             if (CmmClass * inner = item->toClass ())
             {
                // anonymous union or struct is a member
-               if (inner->item_name == "" && inner->members != nullptr)
+               // (not the class of struct { ... } name; - the member name follows, comp.cc)
+               if (inner->item_name == "" && inner->members != nullptr && ! cmm_lib_named_member.contains (inner))
                {
                   LibLayout * il = cpp_lib_layout (inner);
                   if (il == nullptr || il->state != LL_OK) { fail = true; why = "anonymous member"; break; }
                   bits = -1;
+                  l->anon_offsets.store (inner, l->is_union ? 0 : ll_round (dsize, il->align));
                   if (l->is_union) { if (il->size > dsize) dsize = il->size; }
                   else dsize = ll_round (dsize, il->align) + il->size;
                   if (il->align > l->align) l->align = il->align;
@@ -1348,7 +1545,7 @@ LibLayout * cpp_lib_layout (CmmClass * cls)
 {
    cls = complete_class (cls);
    if (cls == nullptr || cls->members == nullptr) return nullptr;
-   if (lib_layouts.contains (cls)) return lib_layouts.get (cls);
+   if (lib_layouts.contains (cls) && lib_layouts.get (cls) != nullptr) return lib_layouts.get (cls);
    LibLayout * l = new LibLayout;
    lib_layouts.store (cls, l);
    l->state = LL_FAILED;   // (a class that contains itself)
@@ -1357,6 +1554,11 @@ LibLayout * cpp_lib_layout (CmmClass * cls)
    b.run (cls);
    l->state = b.fail ? LL_FAILED : LL_OK;
    l->why = b.why;
+   if (b.fail && b.incomplete)
+   {
+      l->incomplete = true;
+      lib_layouts.store (cls, nullptr);   // not kept: asked again when the base is defined
+   }
    return l;
 }
 
@@ -1592,9 +1794,176 @@ string cpp_lib_vtable_symbol (CmmClass * cls)
    return "_ZTV" + m.type (n);
 }
 
+/* The anonymous union or struct anon is a member of the class cls, of one of its anonymous
+   members or of one of its bases: its offset in an object of cls (an anonymous class has no
+   context and no name to find it by) */
+static bool ll_anon_offset (CmmClass * cls, CmmClass * anon, long & offset, int depth)
+{
+   LibLayout * l = cls != nullptr ? cpp_lib_layout (cls) : nullptr;
+   if (l == nullptr || l->state != LL_OK || cls->members == nullptr || depth > 20) return false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmClass * inner = item->toClass ())
+         if (inner->item_name == "" && l->anon_offsets.contains (inner))
+         {
+            long sub = 0;
+            if (inner == anon) { offset = l->anon_offsets.get (inner); return true; }
+            if (ll_anon_offset (inner, anon, sub, depth + 1)) { offset = l->anon_offsets.get (inner) + sub; return true; }
+         }
+   for (int i = 0; i < l->bases.size (); i ++)
+   {
+      long sub = 0;
+      if (ll_anon_offset (complete_class (l->bases.get (i)), anon, sub, depth + 1)) { offset = l->base_offsets.get (i) + sub; return true; }
+   }
+   return false;
+}
+
+bool cpp_lib_anon_offset (CmmClass * obj, CmmClass * anon, long & offset)
+{
+   offset = 0;
+   return ll_anon_offset (complete_class (obj), anon, offset, 0);
+}
+
+/* ---- the group of virtual tables of a class as data (the generator writes it itself) ---- */
+
+string cpp_special_symbol (CmmClass * cls, string code);   // cpp-common.cc
+
+/* the method with the signature key in the class c (at the offset c_off of the object) or in its
+   bases - only in classes that contain the subobject at the offset target */
+static bool ll_overrider (CmmClass * c, long c_off, string key, long target, CmmSimpleDecl * & decl, long & decl_off, CmmClass * & decl_cls, int depth)
+{
+   c = complete_class (c);
+   LibLayout * l = cpp_lib_layout (c);
+   if (c == nullptr || l == nullptr || l->state != LL_OK || depth > 30) return false;
+   if (target < c_off || target >= c_off + (l->size > 0 ? l->size : 1)) return false;
+   if (c->members != nullptr)
+      for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * m = item->toSimpleDecl ())
+            if (m->is_function && m->template_decl == nullptr && ! is_static_decl (m) && cpp_lib_signature (m) == key)
+            {
+               decl = m;
+               decl_off = c_off;
+               decl_cls = c;
+               return true;
+            }
+   for (int i = 0; i < l->bases.size (); i ++)
+      if (ll_overrider (l->bases.get (i), c_off + l->base_offsets.get (i), key, target, decl, decl_off, decl_cls, depth + 1)) return true;
+   return false;
+}
+
+static bool ll_declares_dtor (CmmClass * cls)
+{
+   if (cls->members != nullptr)
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * m = item->toSimpleDecl ())
+            if (cpp_lib_signature (m) == "~") return true;
+   return false;
+}
+
+/* Items of the group of virtual tables of cls (Itanium C++ ABI, no virtual bases): the primary
+   table (offset to top, type information, slots) and the tables of the other polymorphic bases,
+   whose slots of methods overridden in a class at another offset are thunks (_ZThn16_...).
+   thunks: those whose method belongs to cls itself (written with the tables).
+   implicit_dtor: the tables name the destructor of cls and the class does not declare it. */
+bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequence <LibThunk> & thunks, bool & implicit_dtor)
+{
+   cls = complete_class (cls);
+   LibVtable * vt = ll_vtable (cls);
+   if (cls == nullptr || vt == nullptr || ! vt->ok) return false;
+   implicit_dtor = false;
+   LibVtItem it;
+   it.kind = LV_NUMBER; it.value = 0; it.symbol = "";
+   items.add (it);
+   it.kind = LV_TYPEINFO;
+   items.add (it);
+   for (int k = 0; k < vt->slots.size (); k ++)
+   {
+      CmmSimpleDecl * m = vt->slots.get (k);
+      it.kind = LV_SYMBOL;
+      it.value = 0;
+      if (vt->keys.get (k) == "~")
+      {
+         bool second = k > 0 && vt->keys.get (k - 1) == "~";
+         it.symbol = cpp_special_symbol (cls, second ? "D0Ev" : "D1Ev");
+         if (! ll_declares_dtor (cls)) implicit_dtor = true;
+      }
+      else if (is_pure (m) || cpp_lib_special (m) == 3) it.symbol = "__cxa_pure_virtual";
+      else it.symbol = cpp_lib_symbol (m);
+      if (it.symbol == "") return false;
+      items.add (it);
+   }
+   Sequence <CmmClass *> sc;
+   Sequence <long> so;
+   ll_secondary (cls, 0, sc, so, 0);
+   for (int i = 0; i < sc.size (); i ++)
+   {
+      LibVtable * bt = ll_vtable (sc.get (i));
+      long off = so.get (i);
+      if (bt == nullptr || ! bt->ok) return false;
+      it.kind = LV_NUMBER; it.value = - off; it.symbol = "";
+      items.add (it);
+      it.kind = LV_TYPEINFO; it.value = 0;
+      items.add (it);
+      for (int k = 0; k < bt->slots.size (); k ++)
+      {
+         string key = bt->keys.get (k);
+         string target = "";
+         long delta = 0;
+         bool own = false;
+         CmmSimpleDecl * own_decl = nullptr;   // (nullptr: the destructor)
+         if (key == "~")
+         {
+            bool second = k > 0 && bt->keys.get (k - 1) == "~";
+            target = cpp_special_symbol (cls, second ? "D0Ev" : "D1Ev");
+            delta = off;
+            own = true;
+            if (! ll_declares_dtor (cls)) implicit_dtor = true;
+         }
+         else
+         {
+            CmmSimpleDecl * decl = nullptr;
+            long decl_off = 0;
+            CmmClass * decl_cls = nullptr;
+            if (! ll_overrider (cls, 0, key, off, decl, decl_off, decl_cls, 0)) decl = bt->slots.get (k), decl_off = off;
+            if (is_pure (decl) || cpp_lib_special (decl) == 3) target = "__cxa_pure_virtual";
+            else
+            {
+               target = cpp_lib_symbol (decl);
+               delta = off - decl_off;
+               own = decl_cls == cls;
+               own_decl = decl;
+            }
+         }
+         if (target == "" || delta < 0) return false;
+         it.kind = LV_SYMBOL;
+         it.value = 0;
+         it.symbol = target;
+         if (delta > 0)
+         {
+            it.symbol = "_ZThn" + IntToStr ((int) delta) + "_" + target.substr (2);
+            if (own)
+            {
+               LibThunk th;
+               th.symbol = it.symbol;
+               th.target = target;
+               th.delta = delta;
+               th.decl = own_decl;
+               thunks.add (th);
+            }
+         }
+         items.add (it);
+      }
+   }
+   return true;
+}
+
 /* symbol of the copy constructor (assign = false: _ZN6QColorC1ERKS_) or of the copy assignment
    operator (assign = true: _ZN6QColoraSERKS_) of a class; when the class declares it, the symbol
    of the declaration, otherwise the symbol of the implicit one; "" = deleted or no name */
+/* symbols of implicit copy constructors (no declaration in the class) => the class: the
+   generator makes the constructor itself, a C++ compiler emits it only where it is used */
+Dictionary <string, CmmClass *> cpp_lib_implicit_copy;
+Dictionary <string, CmmClass *> cpp_lib_implicit_assign;   // the same for implicit copy assignment operators
+
 string cpp_lib_copy_symbol (CmmClass * cls, bool assign)
 {
    cls = complete_class (cls);
@@ -1634,7 +2003,10 @@ string cpp_lib_copy_symbol (CmmClass * cls, bool assign)
    Mangler mg;
    bool nested = false;
    string name = mg.name (n, nested);
-   return "_ZN" + name + (assign ? "aS" : "C1") + "ERKS" + (nested ? IntToStr (mg.subs.size () - 2) : string ("")) + "_";
+   string result = "_ZN" + name + (assign ? "aS" : "C1") + "ERKS" + (nested ? IntToStr (mg.subs.size () - 2) : string ("")) + "_";
+   if (! assign && ! cpp_lib_implicit_copy.contains (result)) cpp_lib_implicit_copy.store (result, cls);
+   if (assign && ! cpp_lib_implicit_assign.contains (result)) cpp_lib_implicit_assign.store (result, cls);
+   return result;
 }
 
 /* --lib-classes FILE: classes of the library headers with their layout */

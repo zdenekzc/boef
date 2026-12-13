@@ -1266,6 +1266,7 @@ static void NodeOperand (const AsmOp * o, ExprRec * e)
       case AO_OFFSET:
          IdentValue (NodeLabel (o->label), &t);
          UnaryCalc (e, OffsetOp, t);
+         if (o->val != 0) NodeDisp (e, o->val);
          break;
 
       case AO_MEM:

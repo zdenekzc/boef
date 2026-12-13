@@ -128,6 +128,7 @@ class CProduct (CodeOutput) :
    # -----------------------------------------------------------------------
 
    def conditionFromAlternative (self, grammar, alt) :
+       nested = [ ]
        for item in alt.items :
            if isinstance (item, Nonterminal) :
               if item.variable != "" :
@@ -142,6 +143,10 @@ class CProduct (CodeOutput) :
               cond = self.conditionFromExpression (grammar, item.expr)
               if cond == "inx < cnt" :
                  return cond
+              # An optional group can contain several nested groups with flags
+              # (declaration specifiers): all of them decide whether it is present.
+              if cond not in ("", "false", "unknown") and cond not in nested :
+                 nested.append (cond)
            elif isinstance (item, Assign) :
               value = item.value
               if value == "True" :
@@ -150,6 +155,10 @@ class CProduct (CodeOutput) :
                  return self.log_not + " " + "param" + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable)
               else :
                  return self.actual_object + self.arrow + self.fieldItem (grammar, self.lastOwner (), item.variable) + self.equal + self.enumItem (grammar, value)
+       if len (nested) > 0 :
+          if len (nested) > 1 :
+             nested = [ self.pascal_paren (c) for c in nested ]
+          return self.log_or.join (nested)
        # return "unknown"
        return "false"
        # grammar.error ("Cannot find condition")
@@ -229,7 +238,7 @@ class CProduct (CodeOutput) :
              self.productFromExpression (grammar, rule, rule.expr)
           self.put_func_end ()
 
-   def productFromExpression (self, grammar, rule, expr) :
+   def productFromExpression (self, grammar, rule, expr, independent = False) :
        cnt = len (expr.alternatives)
        inx = 0
        for alt in expr.alternatives :
@@ -237,7 +246,7 @@ class CProduct (CodeOutput) :
               cond = self.conditionFromAlternative (grammar, alt)
               # posledni alternativa bez podminky = tail (gram): plain else
               # (napr. for (init; cond; step) - druha forma cyklu for)
-              if inx == len (expr.alternatives) - 1 and cond in ("", "false", "unknown") :
+              if inx == len (expr.alternatives) - 1 and cond in ("", "false", "unknown") and not independent :
                  self.send ("else")
                  cond = ""
                  self.put_begin ()
@@ -251,7 +260,7 @@ class CProduct (CodeOutput) :
                  else :
                     self.send ("else")
               else :
-                 if inx != 0 :
+                 if inx != 0 and not independent :
                     self.send ("else")
                  self.put_if ()
                  self.send (cond)
@@ -284,6 +293,7 @@ class CProduct (CodeOutput) :
    def productFromEbnf (self, grammar, rule, ebnf) :
        grammar.updatePosition (ebnf)
        block = False
+       independent = False
 
        cond = self.conditionFromExpression (grammar, ebnf.expr)
        if self.old_lists and self.cpp and cond == "inx < cnt" :
@@ -301,6 +311,9 @@ class CProduct (CodeOutput) :
              self.send (cond)
              self.put_do ()
           else :
+             # Repeated flags (inline virtual static ...): every stored flag
+             # needs its own output, not an exclusive else-if chain.
+             independent = True
              self.put_if ()
              self.send (cond)
              self.put_then ()
@@ -309,7 +322,7 @@ class CProduct (CodeOutput) :
        if block :
           self.put_begin ()
 
-       self.productFromExpression (grammar, rule, ebnf.expr)
+       self.productFromExpression (grammar, rule, ebnf.expr, independent)
 
        if block :
           self.put_end ()

@@ -1,0 +1,60 @@
+--- a/src/corelib/kernel/qcoreapplication.cpp
++++ b/src/corelib/kernel/qcoreapplication.cpp
+@@ -131,32 +131,42 @@
+ {
+ }
+ 
+-typedef QList<QtCleanUpFunction> QVFuncList;
+-Q_GLOBAL_STATIC(QVFuncList, postRList)
++struct QVFuncNode {
++    QtCleanUpFunction function;
++    QVFuncNode *next;
++};
++static QVFuncNode *postRList = nullptr;
+ 
+ void qAddPostRoutine(QtCleanUpFunction p)
+ {
+-    QVFuncList *list = postRList();
+-    if (!list)
+-        return;
+-    list->prepend(p);
++    QVFuncNode *node = new QVFuncNode;
++    node->function = p;
++    node->next = postRList;
++    postRList = node;
+ }
+ 
+ void qRemovePostRoutine(QtCleanUpFunction p)
+ {
+-    QVFuncList *list = postRList();
+-    if (!list)
+-        return;
+-    list->removeAll(p);
++    QVFuncNode **link = &postRList;
++    while (*link) {
++        if ((*link)->function == p) {
++            QVFuncNode *node = *link;
++            *link = node->next;
++            delete node;
++        } else {
++            link = &(*link)->next;
++        }
++    }
+ }
+ 
+ void Q_CORE_EXPORT qt_call_post_routines()
+ {
+-    QVFuncList *list = postRList();
+-    if (!list)
+-        return;
+-    while (!list->isEmpty())
+-        (list->takeFirst())();
++    while (postRList) {
++        QVFuncNode *node = postRList;
++        postRList = node->next;
++        (node->function)();
++        delete node;
++    }
+ }
+ 
+ 

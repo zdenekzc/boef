@@ -1967,7 +1967,17 @@ public:
       if (CmmIndexExpr * ix = e->toIndexExpr ()) ops.add (ix->left);
       else if (e->kind == postIncExpr || e->kind == postDecExpr) ops.add (e->toPostfixExpr ()->left);
       else if (CmmUnaryExpr * u = e->toUnaryExpr ()) ops.add (u->param);
-      else if (CmmBinaryExpr * be = e->toBinaryExpr ()) { ops.add (be->left); ops.add (be->right); }
+      else if (CmmBinaryExpr * be = e->toBinaryExpr ())
+      {
+         // --lib-headers: list << entry, list += entry with a list of a library class and an
+         // object of a class of the source - the operator of the library class (cpp_resolve)
+         if (cmm_lib_main != "" && be->left != nullptr)
+         {
+            CmmClass * lc = class_of_type (be->left->item_type);
+            if (lc != nullptr && is_cpp_class (lc)) return;
+         }
+         ops.add (be->left); ops.add (be->right);
+      }
       for (int i = 0; i < ops.size (); i++)
          if (CmmClass * cls = type_name (ops.get (i)) ? nullptr : op_class (ops.get (i)))
          {
@@ -1990,7 +2000,7 @@ public:
             return;
       b->subitems (this);
       if (CmmSimpleDecl * d = b->toSimpleDecl ())
-         if (d->body != nullptr) visit (d->body);
+         if (d->body != nullptr) { CMM_LIB_TRY (d, visit (d->body)) }
       if (CmmExpr * e = b->toExpr ()) check (e);
    }
 };
@@ -2266,7 +2276,7 @@ public:
          {
             CmmSimpleDecl * save = cur_func;
             cur_func = d;
-            visit (d->body);
+            CMM_LIB_TRY (d, visit (d->body))
             cur_func = save;
          }
       check (b);
@@ -2394,7 +2404,9 @@ static CmmExpr * stream_item (CmmExpr * right, bool err, CmmExpr * acc)
 
    /* objekt tridy C-- s metodou c_str () (string jako trida, lib/cmm-string.h): %s, x.c_str () */
    CmmClass * oc = class_of_type (right->item_type);
-   if (oc != nullptr && ! is_cpp_class (oc) && ! is_pointer_type (right->item_type) && oc->members != nullptr)
+   // (--lib-headers: std::string is a class of the library - also the result of a call,
+   // cout << name.toStdString (): the address of the temporary object was printed)
+   if (oc != nullptr && (! is_cpp_class (oc) || cmm_lib_main != "") && ! is_pointer_type (right->item_type) && oc->members != nullptr)
       for (CmmItem * item = oc->members->first; item != nullptr; item = item->next)
          if (CmmSimpleDecl * m = item->toSimpleDecl ())
             if (m->item_name == "c_str" && (m->is_function || is_func_decl (m)) && op_param_count (m) == 0)
@@ -2509,11 +2521,15 @@ void parser_checks_finish ()
       CmmBasic * b = parser_check_nodes->get (i);
       CmmSimpleDecl * func = parser_check_funcs->get (i);
       if (func != nullptr && func->body == nullptr) continue;   // telo zahozene (nepouzita metoda instance)
-      if (CmmExpr * e = b->toExpr ())
-         if (stream_root (e) == "")   // cout << x - az lower_streams
-            ops.check (e);
-      types.cur_func = func;
-      types.check (b);
+      // (a function of a header read on demand: an error drops its body, cmm-classes.h)
+      CMM_LIB_TRY (func,
+      {
+         if (CmmExpr * e = b->toExpr ())
+            if (stream_root (e) == "")   // cout << x - az lower_streams
+               ops.check (e);
+         types.cur_func = func;
+         types.check (b);
+      })
    }
 }
 

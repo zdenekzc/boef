@@ -34,7 +34,15 @@ void AsmModule::gen_cond (CmmExpr * e, bool jump_if, int label, int avail)
       return;
    }
    if (kind == subexprExpr) { gen_cond (e->toSubexprExpr ()->param, jump_if, label, avail); return; }
-   if (kind == logNotExpr) { gen_cond (e->toUnaryExpr ()->param, ! jump_if, label, avail); return; }
+   if (kind == logNotExpr)
+   {
+      // ! object of a library class: its operator ! (otherwise its conversion, below)
+      if (CmmExpr * n = cpp_object_not (e->toUnaryExpr ()->param)) { gen_cond (n, jump_if, label, avail); return; }
+      gen_cond (e->toUnaryExpr ()->param, ! jump_if, label, avail);
+      return;
+   }
+   // an object of a library class as a condition: its conversion operator
+   if (CmmExpr * v = cpp_object_value (e, nullptr)) { gen_cond (v, jump_if, label, avail); return; }
    if (cpp_classes.size () > 0 && cpp_is_cpp_expr (e))
    {
       // operator / metoda C++ s vysledkem bool (a == b, s.isEmpty ())
@@ -71,6 +79,30 @@ void AsmModule::gen_cond (CmmExpr * e, bool jump_if, int label, int avail)
    {
       gen_real_cond (e->toBinaryExpr (), jump_if, label, avail);
       return;
+   }
+   // if (d->currentAction == action) with a QPointer <QAction>: an object of a library class
+   // compared in a condition - its value by the conversion operator (gen), as in an expression.
+   // (The address of the object was compared with the pointer: never equal.)
+   if (is_compare (kind) && cmm_lib_main != "" && cpp_classes.size () > 0)
+   {
+      CmmBinaryExpr * cb = e->toBinaryExpr ();
+      bool object = false;
+      for (int side = 0; side < 2; side ++)
+      {
+         CmmExpr * op = side == 0 ? cb->left : cb->right;
+         CmmType * ot = op != nullptr ? op->item_type : nullptr;
+         if (ot == nullptr || is_pointer_type (ot) || is_array_type (ot)) continue;
+         CmmClass * oc = class_of_type (ot);
+         if (oc != nullptr && is_cpp_class (oc) && cpp_arg (op).kind == A_OBJ) object = true;
+      }
+      if (object)
+      {
+         int vt = pick (avail);
+         gen (e, vt, avail);
+         a_test_rr (vt, vt);
+         a_jcc (jump_if ? C_NE : C_E, label);
+         return;
+      }
    }
    if (is_compare (kind))
    {
@@ -228,7 +260,11 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
    }
    if (v->global)
    {
-      if (lazy_static (decl))
+      CmmClass * sc = class_of_type (decl->item_type);
+      if (cmm_lib_main != "" && sc != nullptr && is_cpp_class (sc) && decl->item_type->toPointerDeclarator () == nullptr &&
+          ! v->is_ref && ! v->is_array)
+         cpp_static_local (decl);   // static QString result; in a function of a library source
+      else if (lazy_static (decl))
          static_object (decl);   // inicializace pri prvnim pruchodu (cmm-classes.cc lazy_static, R8)
       return;
    }
@@ -328,6 +364,7 @@ void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
          if (v->is_ref) gen_addr (value, rax, ALL_REGS);
          else
          {
+            if (CmmExpr * ov = cpp_object_value (value, decl->item_type)) value = ov;   // T * p = atomicPointer;
             gen (value, rax, ALL_REGS);
             convert (rax, value->item_type, decl->item_type);
          }
@@ -362,7 +399,18 @@ void AsmModule::init_local (Memory m, CmmType * type, CmmInitItem * init)
                   if (is_field (f))
                   {
                      Memory e = m; e.offset += field_offset (f);
-                     init_local (e, f->item_type, it);
+                     long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+                     CmmInitSimple * bs = it->toInitSimple ();
+                     if (cmm_lib_main != "" && cmm_lib_file (cls->src_file) && bs != nullptr && bs->inner_expr != nullptr &&
+                         cpp_lib_bit_field (f, unit_off, unit_size, shift, width))
+                     {
+                        // bit field of a class of a library header (uint connectionType : 3)
+                        count_expr (bs->inner_expr);
+                        gen (bs->inner_expr, rax, ALL_REGS);
+                        store_bits (e, rax, f);
+                     }
+                     else
+                        init_local (e, f->item_type, it);
                      it = it->next;
                   }
       }
@@ -442,6 +490,7 @@ void AsmModule::code_return (CmmExpr * expr, CmmItemSect * cleanup)
       }
       else
       {
+         if (CmmExpr * ov = cpp_object_value (expr, cur_result)) expr = ov;   // return atomicPointer;
          code_expr (expr);
          convert (rax, expr->item_type, cur_result);
          if (flags_result && ret_var != nullptr)
@@ -595,6 +644,18 @@ void AsmModule::code_stat (CmmItem * stat)
    {
       // local class or union without methods - only its layout is used
    }
+   else if (kind == tryStat && cmm_lib_main != "" && stat->toTryStat () != nullptr && stat->toTryStat ()->body != nullptr)
+   {
+      // --lib-headers: try { A } catch (...) { B } in a function of a header (QT_TRY of QList <T>) is
+      // the block A, as in the source itself (exc_strip) and in a Qt built without exceptions
+      // (QT_TRY is if (true), QT_CATCH else): an exception of C++ passes through the code of cmm
+      // without its handlers
+      code_stat (stat->toTryStat ()->body);
+   }
+   else if (kind == usingDecl && cmm_lib_main != "")
+   {
+      // using std::swap; in a function of a header (qSwap <T>): the names were found by the parser
+   }
    else
    {
       fail ("Unsupported statement: " + kind_to_str (kind));
@@ -704,6 +765,7 @@ void AsmModule::scan_locals (CmmItem * stat, long & offset, long & min_offset)
       offset = save;
    }
    else if (CmmDoStat * s = stat->toDoStat ()) scan_locals (s->body, offset, min_offset);
+   else if (CmmTryStat * s = stat->toTryStat ()) scan_locals (s->body, offset, min_offset);   // (--lib-headers: the block alone)
    else if (CmmSwitchStat * s = stat->toSwitchStat ())
    {
       long save = offset;
@@ -736,12 +798,16 @@ bool AsmModule::is_extern_var (CmmDecl * decl)
    CmmSimpleDecl * d = convSimpleDecl (decl);
    if (d == nullptr || d->is_function || is_func_decl (d) || is_field (decl) || is_static_field (decl)) return false;
    if (var_of (decl) != nullptr) return false;
+   // (--lib-headers: a variable declared in a header - extern QScreen * qt_screen;)
+   // (a static const variable of a header with a value is a constant: gen)
+   if (cmm_lib_main != "" && cmm_lib_file (d->src_file) && member_class (d) == nullptr && simple_init (d) == nullptr) return true;
    return extern_vars.contains (d) || from_system (d);
 }
 
 void AsmModule::func_prologue (int label, string name)
 {
    goto_labels.clear ();
+   cur_func_name = name;
    a_func_begin (label, name);
    a_push (rbp);
    a_mov_rr (rbp, rsp);
@@ -756,6 +822,20 @@ void AsmModule::func_prologue (int label, string name)
 
 void AsmModule::func_epilogue ()
 {
+   // objects taken by value: their bytes back to the temporaries of the caller (frame_of)
+   for (int q = 0; q < inplace_params.size (); q ++)
+   {
+      CmmSimpleDecl * p = inplace_params.get (q);
+      Memory sm = mem_reg (rbp);
+      sm.offset = inplace_slot.get (q);
+      sm.size = 8;
+      a_load (rdi, sm);
+      Memory pm = var_mem (var_of (p));
+      a_lea (rsi, pm);
+      copy_object (rdi, rsi, class_size (class_of_type (p->item_type)), r11);
+   }
+   inplace_params.clear ();
+   inplace_slot.clear ();
    if (cur_result != nullptr && is_real_type (cur_result))
       a_movq_xr (0, rax);   // vysledek double v xmm0
    Memory m = mem_reg (rbp);
@@ -794,6 +874,9 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
    }
    // parametry: cela cisla a ukazatele rdi, rsi, ... (6), double xmm0 .. xmm7, dalsi na zasobniku
    param_src.clear ();
+   abi_obj_param.clear ();
+   abi_obj_part.clear ();
+   abi_obj_reg.clear ();
    int ngp = (ret_var != nullptr ? 1 : 0) + (with_this ? 1 : 0), nxmm = 0, nstack = 0;
    CmmItemSect * plist = params_of (pdecl);
    if (plist != nullptr)
@@ -802,6 +885,36 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
          {
             if (s->item_name == "" || is_void_param (s)) continue; // f (void)
             bool ref = is_ref_decl (s);
+            // method of a library class: a trivial object by value comes in registers (eightbytes
+            // by their kinds) or, larger than 16 bytes or without free registers, on the stack
+            CmmClass * vc = cpp_abi_params && ! ref ? class_of_type (s->item_type) : nullptr;
+            if (vc != nullptr && is_cpp_class (vc) && ! cpp_nontrivial (vc))
+            {
+               int ek [2];
+               int nb = cpp_classify (vc, ek);
+               int need_gp = 0, need_x = 0;
+               for (int k = 0; k < nb; k ++) { if (ek [k] == 1) need_x ++; else need_gp ++; }
+               if (nb > 0 && ngp + need_gp <= 6 && nxmm + need_x <= 8)
+               {
+                  alloc_local (s, offset);
+                  for (int k = 0; k < nb; k ++)
+                  {
+                     abi_obj_param.add (s);
+                     abi_obj_part.add (k);
+                     abi_obj_reg.add (ek [k] == 1 ? 100 + nxmm ++ : ngp ++);
+                  }
+               }
+               else
+               {
+                  AsmVar * v = new AsmVar;   // the object itself is in the frame of the caller
+                  v->offset = 16 + 8 * nstack;
+                  s->addr = v;
+                  nstack += (int) (cpp_class_bytes (complete_class (vc)) / 8);
+               }
+               params.add (s);
+               param_src.add (-1);
+               continue;
+            }
             bool real = is_real_type (s->item_type) && ! ref;
             int src;
             if (real ? nxmm < 8 : ngp < 6) src = real ? 100 + nxmm ++ : ngp ++;
@@ -838,12 +951,47 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
             params.add (s);
             param_src.add (src);
          }
+   // void repaintDecoration (QRegion r, bool post) { r &= ...; } - the parameter is the temporary
+   // that the caller made by the copy constructor and destroys after the call. The callee moved
+   // its bytes to the frame and changed the copy: the caller then destroyed the old state (a
+   // QString or QRegion shared with the variable of the caller lost its data). The bytes are
+   // moved back before the return (func_epilogue).
+   inplace_params.clear ();
+   inplace_slot.clear ();
+   if (cmm_lib_main != "")
+      for (int i = 0; i < params.size (); i ++)
+      {
+         CmmSimpleDecl * s = params.get (i);
+         CmmClass * pc = class_of_type (s->item_type);
+         if (param_src [i] != -1 && is_value_type (s->item_type) && ! is_ref_decl (s) && pc != nullptr &&
+             is_cpp_class (pc) && cpp_nontrivial (complete_class (pc)))
+         {
+            offset -= 8;
+            inplace_params.add (s);
+            inplace_slot.add (offset);
+         }
+      }
    long min_offset = offset;
    scan_locals (body, offset, min_offset);
 
    // mista pro vysledky volani vracejicich objekt (kazde volani sve)
    Sequence <CmmCallExpr *> calls;
    obj_calls_stat (body, calls);
+   // the function that constructs the global objects (main, or the init function of a unit of
+   // a library): calls in their values
+   if (pdecl != nullptr && (pdecl->item_name == "main" || pdecl == unit_init_decl) && cmm_lib_main != "")
+   {
+      for (size_t i = 0; i < global_objects.size (); i++)
+      {
+         obj_calls_expr (simple_init (global_objects [i]), calls);
+         for (int k = 0; k < global_objects [i]->construction_list.size (); k++)
+            obj_calls_expr (global_objects [i]->construction_list.get (k), calls);
+      }
+      for (int i = 0; i < global_arrays.size (); i++)
+         if (CmmInitList * list = global_arrays.get (i)->init->value->toInitList ())
+            for (CmmInitItem * it = list->first; it != nullptr; it = it->next)
+               if (CmmInitSimple * one = it->toInitSimple ()) obj_calls_expr (one->inner_expr, calls);
+   }
    // konstruktor: argumenty v inicializatorech (: s (a + b)) a hodnoty polozek ve tride
    if (ctor_init != nullptr)
       for (CmmMemberInitializer * m = ctor_init->first; m != nullptr; m = m->next)
@@ -873,9 +1021,12 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
       if (rc != nullptr && is_cpp_class (rc)) cpp_stat_result = complete_class (rc);
    }
    cpp_temp_size = cpp_stat_bytes (body);
-   if (pdecl != nullptr && pdecl->item_name == "main")
+   if (pdecl != nullptr && (pdecl->item_name == "main" || pdecl == unit_init_decl))
+   {
       for (size_t i = 0; i < global_objects.size (); i++)
          cpp_temp_size += cpp_stat_bytes (global_objects [i]);   // globalni objekty trid C++
+      cpp_temp_size += global_arrays_bytes ();
+   }
    // priznaky podminenych docasnych objektu nad nimi (konstruktor posouva cpp_temp_base niz)
    cpp_flag_size = 8 * cpp_cond_nodes (body, false);
    min_offset -= cpp_flag_size;
@@ -929,6 +1080,16 @@ void AsmModule::store_params (Sequence <CmmSimpleDecl *> & params, bool with_thi
       else
          store (m, PARAM_REGS [src], p->item_type);   // skalar: na typ parametru (bool, int) jako v C
    }
+   // trivial objects by value in registers (method of a library class): their eightbytes
+   for (int i = 0; i < abi_obj_param.size (); i ++)
+   {
+      Memory m = var_mem (var_of (abi_obj_param.get (i)));
+      m.offset += 8 * abi_obj_part.get (i);
+      m.size = 8;
+      int r = abi_obj_reg.get (i);
+      if (r >= 100) { a_movq_rx (rax, r - 100); a_store (m, rax); }
+      else a_store (m, PARAM_REGS [r]);
+   }
    // objekty hodnotou: vlastni kopie (az po ulozeni vsech parametru - volani)
    for (int i = 0; i < params.size (); i++)
    {
@@ -945,6 +1106,14 @@ void AsmModule::store_params (Sequence <CmmSimpleDecl *> & params, bool with_thi
       }
       else
          a_load (r12, m);
+      for (int q = 0; q < inplace_params.size (); q ++)
+         if (inplace_params.get (q) == p)
+         {
+            Memory sm = mem_reg (rbp);
+            sm.offset = inplace_slot.get (q);
+            sm.size = 8;
+            a_store (sm, r12);   // the address of the temporary of the caller
+         }
       a_lea (rbx, m);
       copy_value (rbx, r12, p->item_type, rax);
       // kopii rusi CmmDestroyStat na konci tela a pred return (lower-lifetime.cc, managed_param);
@@ -957,20 +1126,24 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
 {
    Sequence <CmmSimpleDecl *> params;
    cpp_current_class = nullptr;
-   cpp_abi_params = false;
+   // --lib-headers: a function too takes trivial objects by value as C++ does (int area (QSize s):
+   // in registers) - its callers, of g++ and of cmm, pass them so
+   cpp_abi_params = cmm_lib_main != "";
    frame_size = frame_of (decl, decl->body, false, params);
    cur_result = result_type (decl);
    cur_ref = returns_ref (decl);
    bool is_main = decl->item_name == "main";
+   bool unit_init = decl == unit_init_decl;   // --lib-headers: the global objects of a unit without main
 
    func_local = is_static_decl (decl) || is_inline_decl (decl);   // static void usage (), inline - v kazdem souboru zvlast
    func_weak = cm_weak_decl (decl);   // instance funkcni sablony (--weak-instances)
    if (cm_local_instance (decl)) func_local = true;   // jinak jen v souboru
+   if (unit_init) func_local = true;
    func_prologue (func_label (decl->item_name), decl->item_name);
    store_params (params, false);
    ret_label = new_label ();
 
-   if (is_main)
+   if (is_main || unit_init)
    {
       // globalni objekty: konstruktory pred telem main, destruktory (cm_global_fini) na konci
       Sequence <DtorVar> fini;
@@ -994,7 +1167,21 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
             fini.add (dv);
          }
       }
-      if (fini.size () > 0)
+      init_global_arrays ();
+      if (fini.size () > 0 && unit_init)
+      {
+         // the destructors at the end of the program: __cxa_atexit (function, 0, 0)
+         int ufini = named_label ("cm_unit_fini", true);
+         add_pending_fini (ufini, fini);
+         Memory f; f.base = NO_REG; f.label = ufini;
+         a_lea (rdi, f);
+         a_mov_ri (rsi, 0);
+         a_mov_ri (rdx, 0);
+         a_op_ri (OP_SUB, rsp, 8);   // (five registers are saved: the stack is aligned for the call)
+         a_call_extern ("__cxa_atexit");
+         a_op_ri (OP_ADD, rsp, 8);
+      }
+      else if (fini.size () > 0)
       {
          global_fini = named_label ("cm_global_fini", true);
          add_pending_fini (global_fini, fini);

@@ -17,9 +17,29 @@ extern Dictionary <CmmClass *, bool> cmm_lib_alignas;           // class with al
 /* --lib-headers: functions of the headers that have no symbol in any library (static inline
    functions, function templates) keep their bodies and are compiled where they are used */
 extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_kept;       // header function with its body (comp.cc)
+extern Sequence <CmmSimpleDecl *> cpp_late_functions;         // kept header functions found needed while the code is generated (cpp-common.cc)
+extern Dictionary <string, CmmClass *> cpp_lib_implicit_ctor;   // symbol of an implicit default constructor => class (cpp-common.cc)
+extern Sequence <CmmSimpleDecl *> cmm_lib_lazy_functions;       // functions of namespaces of headers with bodies read on demand (comp.cc)
+extern Sequence <CmmSimpleDecl *> cmm_lib_wanted;               // functions of headers selected by calls and operators of code (comp.cc)
+extern Dictionary <CmmSimpleDecl *, Sequence <string> *> cmm_lib_tpl_bodies;   // method of a class template => tokens of its body (comp.cc)
+extern Dictionary <string, CmmClass *> cmm_lib_typeinfo_specs;   // "QString" => template <> class QTypeInfo <QString> (comp.cc)
+extern Dictionary <CmmClass *, string> cmm_lib_typeinfo_arg;     // the specialization => "QString"
+int cpp_lib_typeinfo (CmmExpr * e, long long & value);   // QTypeInfo <T>::name: 0 not such a name, 1 the value, 2 not known (cpp-common.cc)
+extern Sequence <CmmClass *> cmm_lib_inst_classes;   // instances of class templates of headers (comp.cc)
+CmmSimpleDecl * cpp_lib_key_function (CmmClass * cls);    // first virtual method that is not inline and not pure (nullptr: none)
+CmmSimpleDecl * cmm_lib_optional_function (string symbol);   // instance of a function template not compiled yet (comp.cc)
+void cmm_lib_force (CmmSimpleDecl * f);                       // a kept header function is used by code (operators have no name)
+bool cmm_lib_instance (CmmSimpleDecl * f);                    // instance of a function template of a header (made for a call)
 bool cmm_lib_needed (CmmSimpleDecl * f);                      // kept and used from the main file (directly or not)
 extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_c_linkage;
 extern string cmm_sys_include;   // directory of the built-in headers (stdio.h, string.h): functions of C   // declared in extern "C" (comp.cc)
+
+/* instance of a class template of a library header => the name with the arguments that made it */
+extern Dictionary <CmmClass *, bool> cmm_lib_named_member;   // class of a member struct { ... } name;
+extern Dictionary <CmmClass *, CmmTemplateName *> cmm_lib_inst_name;
+extern Dictionary <string, CmmClass *> cpp_lib_implicit_copy;   // symbol of an implicit copy constructor => class
+extern Dictionary <string, CmmClass *> cpp_lib_implicit_assign; // symbol of an implicit copy assignment operator => class
+extern Dictionary <CmmClass *, string> cmm_lib_inst_defaults;   // arguments from the defaults (texts, "\t")
 
 string cpp_lib_known_typedef (string name);   // quintptr => "y" (code of the builtin type), "" = not known
 int cpp_lib_special (CmmSimpleDecl * f);    // = delete (1), = default (2), = 0 (3), 0 = none
@@ -32,6 +52,7 @@ class LibLayout
 public:
    LibLayoutState state;
    string why;                // LL_FAILED: what could not be computed
+   bool incomplete = false;   // LL_FAILED because a base is only declared yet (computed again later)
    long size;                 // sizeof
    long align;
    long dsize;                // data size (without tail padding; a derived class continues here)
@@ -43,6 +64,10 @@ public:
    Sequence <CmmClass *> bases;
    Sequence <long> base_offsets;
    Dictionary <CmmSimpleDecl *, long> field_offsets;   // members (a bit field: -1)
+   Dictionary <CmmClass *, long> anon_offsets;         // anonymous unions and structs that are members
+   Dictionary <CmmSimpleDecl *, long> bit_starts;      // bit fields: first bit (from the start of the object)
+   Dictionary <CmmSimpleDecl *, long> bit_widths;      // bit fields: number of bits
+   Dictionary <CmmSimpleDecl *, long> bit_units;       // bit fields: size of the declared type (bytes)
    LibLayout () : state (LL_FAILED), why (""), size (0), align (1), dsize (0), polymorphic (false), pod (true),
                   nontrivial (false), empty (true), is_union (false) { }
 };
@@ -54,7 +79,15 @@ long cpp_lib_dtor_vindex (CmmClass * cls);           // index of the destructor 
 long cpp_lib_vtable_size (CmmClass * cls);           // number of slots of the primary table, -1 = not known
 long cpp_lib_vtable_bytes (CmmClass * cls);          // size of the group of virtual tables, -1 = not known
 string cpp_lib_vtable_symbol (CmmClass * cls);       // _ZTV7QWidget
+bool cpp_lib_anon_offset (CmmClass * obj, CmmClass * anon, long & offset);   // offset of an anonymous union in an object of obj
+enum LibVtKind { LV_NUMBER, LV_SYMBOL, LV_TYPEINFO };
+class LibVtItem { public: int kind; long value; string symbol; };       // item of a group of virtual tables
+class LibThunk { public: string symbol; string target; long delta; CmmSimpleDecl * decl; };   // this -= delta; jump to target
+bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequence <LibThunk> & thunks, bool & implicit_dtor);
 void cpp_lib_secondary_vptrs (CmmClass * cls, Sequence <CmmClass *> & classes, Sequence <int> & offsets, Sequence <int> & points);
+/* bit field of a library class: offset and size (1, 2, 4, 8) of the unit it is read and written
+   through, its first bit in the unit and its width; false = not a bit field */
+bool cpp_lib_bit_field (CmmSimpleDecl * field, long & unit_offset, long & unit_size, long & shift, long & width);
 long cpp_lib_field_offset (CmmSimpleDecl * field);   // offset of a member in its class, -1 = not known (bit field)
 long cpp_lib_known_size (CmmClass * cls);   // QFlags <E>: 4 (every instance), -1 = not such a template
 string cpp_lib_copy_symbol (CmmClass * cls, bool assign);   // copy constructor / copy assignment operator

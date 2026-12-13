@@ -7,6 +7,7 @@
 #define __ENVIO_H__
 
 #include "textio.h"
+#include "sequence.h"   // incl_from_files
 
 OPEN_NAMESPACE
 
@@ -275,6 +276,7 @@ struct EnvOptions
    bool showInclNext; // true => print information about include_next
    bool showIncludes; // true => print inform when include file is opened and close
    bool showDefinitions; // true => print information when define directives are encountered
+   bool macroTokensAtUse = false; // true => tokens of a macro have the position of its use (not of its definition)
    bool showMacroExpansion; // true => inform when macro is expanded
    bool showExpansionDetails; // true => inform when macro is expanded
    bool showOtherDirectives; // true => print information about other directives
@@ -289,6 +291,7 @@ class SubInput : public CharInput
 {
    public:
       CondSymbols local_symbols; // macro parameters
+      bool local_done = false;   // the parameters are already replaced in the text (expandAgain)
 
       SubInput * prev;
       SubInput * next;
@@ -497,6 +500,9 @@ class EnvInput : public TextInput
 class EnvOutput : public TextOutput
 {
 };
+
+extern Sequence <string> incl_from_files;   // every #include that was opened: the including file
+extern Sequence <string> incl_to_files;     //    and the included file (envio.cc includeDirective)
 
 CLOSE_NAMESPACE
 

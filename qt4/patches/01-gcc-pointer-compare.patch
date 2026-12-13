@@ -1,0 +1,11 @@
+--- a/src/gui/painting/qpathclipper_p.h
++++ b/src/gui/painting/qpathclipper_p.h
+@@ -341,7 +341,7 @@
+ 
+ inline bool QPathEdge::isBezier() const
+ {
+-    return bezier >= 0;
++    return bezier != 0;
+ }
+ 
+ inline QPathVertex::QPathVertex(const QPointF &p, int e)

@@ -1,0 +1,20 @@
+{
+    "KPlugin": {
+        "Category": "Language Support",
+        "Description": "Easy Language Support",
+        "Icon": "weather-clear",
+        "Id": "easylanguagesupport",
+        "Name": "A Easy Language Support",
+        "ServiceTypes": [ "KDevelop/Plugin" ]
+    },
+    "X-KDevelop-Interfaces": [ "ILanguageSupport" ],
+    "X-KDevelop-Languages": [ "Easy" ],
+
+    "X-KDevelop-Category": "Global",
+    "X-KDevelop-Mode": "GUI",
+    "X-KDevelop-LoadMode": "AlwaysOn",
+
+    "X-KDevelop-SupportedMimeTypes": [
+        "text/x-easy"
+    ]
+}

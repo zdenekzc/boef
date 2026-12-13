@@ -1,0 +1,8 @@
+# Sources of Qt 4.4.3 compiled by cmm (path under src/), one per line.
+# test-cmm.sh compiles them, compares their symbols with the objects of g++ and links them
+# in place of those objects.
+corelib/tools/qsize.cpp
+corelib/tools/qpoint.cpp
+corelib/tools/qbytearraymatcher.cpp
+gui/widgets/qvalidator.cpp
+corelib/kernel/qobjectcleanuphandler.cpp

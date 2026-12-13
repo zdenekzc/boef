@@ -2,6 +2,10 @@
 
 top_srcdir = .
 
+ifeq ($(origin USE_QT),undefined)
+   USE_QT := $(shell pkg-config --exists Qt5Widgets Qt5UiTools && echo 1)
+endif
+
 all: subdirs
 
 subdirs:
@@ -11,13 +15,37 @@ subdirs:
 	$(MAKE) -C grm
 	$(MAKE) -C code
 	$(MAKE) -C llvm-tools
+	$(MAKE) -C klanguage
+
+ifdef USE_QT
+all: subdirs-use-qt
+endif
+subdirs-use-qt: subdirs
+	$(MAKE) -C qview
 
 test-cmm:
 	sh tests/01-cmm-pasm.sh
 	$(MAKE) -C cmm test-self
 
+test-klanguage:
+	$(MAKE) -C klanguage test-parser
+
+test-qview:
+	$(MAKE) -C qview test-qview
+
+qt4-classes:
+	sh qt4/build-ref.sh
+	sh qt4/build-cmm-classes.sh
+	sh qt4/build-weak.sh
+
+test-qt4: qt4-classes
+	sh qt4/test-cmm.sh
+	sh qt4/test-mix.sh
+	sh qt4/test-widgets.sh
+
 test: all
 	$(MAKE) test-cmm
+	$(MAKE) test-klanguage
 
 # CLEAN
 
@@ -32,5 +60,7 @@ clean:
 	$(MAKE) -C grm clean
 	$(MAKE) -C code clean
 	$(MAKE) -C llvm-tools clean
+	$(MAKE) -C klanguage clean
+	$(MAKE) -C qview clean
 
-.PHONY: all clean subdirs test-cmm test
+.PHONY: all clean subdirs subdirs-use-qt test-cmm test-klanguage test-qview qt4-classes test-qt4 test

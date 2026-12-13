@@ -1,0 +1,13 @@
+rect: area 20
+id 107, mark 42, label no
+~Rect 20
+~Named
+~Shape
+rect: area 1006
+id 107, mark 42, label label
+~Text label
+~Rect 6
+~Named
+~Shape
+mark 42
+result 298

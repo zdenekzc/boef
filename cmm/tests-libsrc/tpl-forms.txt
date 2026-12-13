@@ -1,0 +1,6 @@
+Str 1
+copy 101
+in slot 101
+~Str 101
+int 7 key 5
+~Str 1

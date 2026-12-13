@@ -2,7 +2,7 @@
 #ifndef CMM_UNISTD_H
 #define CMM_UNISTD_H
 #include <stddef.h>
-enum { _SC_PAGESIZE = 30 };   /* jako glibc */
+enum { _SC_PAGESIZE = 30, _SC_NPROCESSORS_CONF = 83, _SC_NPROCESSORS_ONLN = 84 };   /* jako glibc */
 long sysconf (int name);
 int unlink (const char * name);
 int access (const char * name, int mode);

@@ -1,0 +1,40 @@
+/* fstream - replacement of the header <fstream> for library headers (cmm -isystem, --lib-headers):
+   std::ifstream, std::ofstream as classes of the library; sizes of libstdc++ (x86-64) */
+
+#ifndef CMM_CXX_FSTREAM
+#define CMM_CXX_FSTREAM
+
+#include <istream>
+
+namespace std
+{
+   class ifstream : public istream
+   {
+   public:
+      ifstream ();
+      ifstream (const char * file_name);
+      ifstream (const string & file_name);
+      ~ifstream ();
+      void open (const char * file_name);
+      bool is_open () const;
+      void close ();
+   private:
+      long _M_ifstream [30];   // 520 bytes with istream
+   };
+
+   class ofstream : public ostream
+   {
+   public:
+      ofstream ();
+      ofstream (const char * file_name);
+      ofstream (const string & file_name);
+      ~ofstream ();
+      void open (const char * file_name);
+      bool is_open () const;
+      void close ();
+   private:
+      long _M_ofstream [30];   // 512 bytes with ostream
+   };
+}
+
+#endif

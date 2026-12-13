@@ -1,0 +1,12 @@
+empty 0
+two 4 14
+copy 14 two
+three 8, two still 4
+assigned 8 three
+heap 0 18
+QIntValidator: 2 1 0 0 0
+QDoubleValidator: 1 1 1 2 0
+range 10 99, -1.50 1.50 2
+destroyed 1, children 1
+destroyed 1
+local 1

@@ -1,0 +1,5 @@
+5: apple1 apple3 fig2 kiwi4 pear0
+ pear0 kiwi4 fig2 apple1 apple3
+1 10
+8103
+1293

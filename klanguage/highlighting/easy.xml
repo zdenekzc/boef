@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<language name="Easy"
+          version="2"
+          style="easy"
+          indenter="cstyle"
+          kateversion="5.0"
+          section="Sources"
+          extensions="*.easy"
+          mimetype="text/x-easy"
+          casesensitive="1"
+          author="boef"
+          license="GPL-2.0-or-later">
+
+  <highlighting>
+    <list name="keywords">
+      <item> auto </item>
+      <item> break </item>
+      <item> case </item>
+      <item> catch </item>
+      <item> class </item>
+      <item> const </item>
+      <item> constexpr </item>
+      <item> continue </item>
+      <item> default </item>
+      <item> delete </item>
+      <item> do </item>
+      <item> else </item>
+      <item> enum </item>
+      <item> explicit </item>
+      <item> extern </item>
+      <item> false </item>
+      <item> for </item>
+      <item> friend </item>
+      <item> goto </item>
+      <item> if </item>
+      <item> inline </item>
+      <item> mutable </item>
+      <item> namespace </item>
+      <item> new </item>
+      <item> noexcept </item>
+      <item> nullptr </item>
+      <item> operator </item>
+      <item> private </item>
+      <item> protected </item>
+      <item> public </item>
+      <item> return </item>
+      <item> sizeof </item>
+      <item> static </item>
+      <item> struct </item>
+      <item> switch </item>
+      <item> template </item>
+      <item> this </item>
+      <item> throw </item>
+      <item> true </item>
+      <item> try </item>
+      <item> typedef </item>
+      <item> typename </item>
+      <item> union </item>
+      <item> using </item>
+      <item> virtual </item>
+      <item> while </item>
+    </list>
+
+    <list name="types">
+      <item> bool </item>
+      <item> char </item>
+      <item> double </item>
+      <item> float </item>
+      <item> int </item>
+      <item> long </item>
+      <item> short </item>
+      <item> signed </item>
+      <item> string </item>
+      <item> unsigned </item>
+      <item> void </item>
+      <item> volatile </item>
+    </list>
+
+    <list name="attention">
+      <item> FIXME </item>
+      <item> TODO </item>
+      <item> NOTE </item>
+    </list>
+
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <keyword String="keywords" attribute="Keyword" context="#stay"/>
+        <keyword String="types" attribute="Data Type" context="#stay"/>
+        <RegExpr String="^\s*#.*$" attribute="Preprocessor" context="#stay"/>
+        <Detect2Chars char="/" char1="/" attribute="Comment" context="LineComment"/>
+        <Detect2Chars char="/" char1="*" attribute="Comment" context="BlockComment" beginRegion="BlockComment"/>
+        <DetectChar char="&quot;" attribute="String" context="String"/>
+        <DetectChar char="&apos;" attribute="Char" context="Char"/>
+        <RegExpr String="\b0[xX][0-9a-fA-F]+[uUlL]*\b" attribute="Number" context="#stay"/>
+        <RegExpr String="\b[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?[fFlLuU]*\b" attribute="Number" context="#stay"/>
+      </context>
+
+      <context name="String" attribute="String" lineEndContext="#stay">
+        <RegExpr String="\\." attribute="String Char" context="#stay"/>
+        <DetectChar char="&quot;" attribute="String" context="#pop"/>
+      </context>
+
+      <context name="Char" attribute="Char" lineEndContext="#stay">
+        <RegExpr String="\\." attribute="String Char" context="#stay"/>
+        <DetectChar char="&apos;" attribute="Char" context="#pop"/>
+      </context>
+
+      <context name="LineComment" attribute="Comment" lineEndContext="#pop">
+        <keyword String="attention" attribute="Alert" context="#stay"/>
+      </context>
+
+      <context name="BlockComment" attribute="Comment" lineEndContext="#stay">
+        <keyword String="attention" attribute="Alert" context="#stay"/>
+        <Detect2Chars char="*" char1="/" attribute="Comment" context="#pop" endRegion="BlockComment"/>
+      </context>
+    </contexts>
+
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Data Type" defStyleNum="dsDataType"/>
+      <itemData name="Preprocessor" defStyleNum="dsPreprocessor"/>
+      <itemData name="Number" defStyleNum="dsDecVal"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="String Char" defStyleNum="dsSpecialChar"/>
+      <itemData name="Char" defStyleNum="dsChar"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="Alert" defStyleNum="dsAlert"/>
+    </itemDatas>
+  </highlighting>
+
+  <general>
+    <keywords casesensitive="1"/>
+    <comments>
+      <comment name="singleLine" start="//"/>
+      <comment name="multiLine" start="/*" end="*/"/>
+    </comments>
+  </general>
+</language>

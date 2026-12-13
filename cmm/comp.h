@@ -46,6 +46,7 @@ struct CmmDeferredBody
    InputItem * pos;                  // prvni token tela ({ nebo : seznamu konstruktoru)
    Sequence <CmmClass *> chain;      // tridy od nejvnejsi (rozsahy pro telo)
    bool init;                        // = hodnota polozky (ne telo)
+   Sequence <CmmScope *> scopes;     // --lib-headers, body of a header read on demand: the scopes around the function
    CmmCompiler * owner;              // parser s tokeny tela (telo metody instance sablony na pozadani)
    CmmClass * inst;                  // nejvnejsi trida (instance) - nove instance pred ni
 };
@@ -218,6 +219,10 @@ public:
    void tpl_member_tpl_instance (CmmTemplate * outer, string inst_name);
    int tpl_depth;                                 // otevrene template <...> (vnorene sablony)
    Dictionary <string, string> tpl_inst_pattern;  // instance tridy => jmeno sablony
+   Dictionary <string, CmmClass *> tpl_fwd;       // instance of a template that is only declared yet: its forward class
+   Sequence <string> tpl_fwd_names;
+   void tpl_complete_forward (CmmClass * pattern);
+   void lib_late_defaults (CmmClass * cls);   // names of members in default values of parameters   // the template is defined: the instances used before
    Dictionary <string, long> tpl_inst_hash;       // instance => hash textu vzoru (kontrola ODR v .ti)
    void tpl_hash_add (string alias, string text);
    Sequence <string> tpl_spec_names;              // uplne specializace trid (radky S v .ti)
@@ -233,6 +238,8 @@ public:
    bool tpl_unify (CmmType * pt, CmmType * at, string at_text, Sequence <string> & params, Dictionary <string, string> & bind, CmmTemplateName * leaf);
    bool tpl_call (CmmCallExpr * call, CmmItem * top);
    bool tpl_exact_plain (CmmSimpleDecl * first, CmmCallExpr * call);   // bod 7.23
+   Dictionary <string, string> tpl_fn_types;   // function types of template arguments => typedef names
+   string tpl_call_arg_type (CmmExpr * e, CmmType * & at);   // type of an argument (also a temporary object)
    Dictionary <string, bool> tpl_func_names;      // (koren) jmena funkcnich sablon - rychly test v tpl_call
    bool tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, CmmCallExpr * call, Sequence <string> & args);
    bool tpl_deduce_decl (CmmSimpleDecl * pattern, CmmTemplateName * tn, CmmFunctionDeclarator * fd, Sequence <string> & args);
@@ -501,14 +508,17 @@ public:
    void on_class_qualifier (CmmClass * cls) override;
    Dictionary <CmmClass *, CmmScope *> class_outer;   // class => scope given by the qualifier
    CmmScope * class_qualifier;                        // scope of the qualifier read so far
+   bool lib_in_friend ();
    Dictionary <CmmClass *, bool> lib_skipped_spec;
    Dictionary <CmmClass *, string> lib_spec_name;   // specialization => name of the template
+   Dictionary <string, CmmClass *> lib_full_specs;  // "X<A,B>" (no spaces) => full specialization template <> class X <A, B>
    void on_class_name (CmmClass * cls) override;
    bool is_skipped_spec (CmmClass * cls) override;
    /* template arguments X < a, b >: for each open list the number of open brackets inside it;
       at level 0 the tokens > and , end an argument and >> is read as > > */
    Sequence <int> angle_stack;
    bool angle_split;        // the second > of >> is the next token
+   int lib_tpl_params = 0;  // library header: depth of < > of template <class A, class B> (class is a keyword there)
    /* library header: inline namespace N { ... } - the token after inline is read ahead; when it
       is not namespace, it is returned by the next getToken */
    Sequence <int> pq_symbol;     // tokens read ahead (queue), delivered by the next getToken calls
@@ -538,13 +548,29 @@ public:
    void lib_skip_strays (bool member);
    CmmItem * parse_stat () override;
    bool lib_body_skipped (CmmSimpleDecl * decl);
+   /* --lib-headers: bodies of the inline functions of the headers of the program (not of the
+      -isystem directories) are read when code of the unit uses them (lib_lazy_run) */
+   Dictionary <CmmSimpleDecl *, CmmDeferredBody *> lib_lazy_of;
+   Dictionary <CmmClass *, bool> lib_lazy_classes;        // classes whose constructors, destructor and virtual methods were asked for
+   int lib_lazy_live = -1;                                 // lazy_names from this index: names of the bodies read on demand
+   void lib_lazy_record (CmmSimpleDecl * decl);
+   void lib_lazy_parse (CmmSimpleDecl * decl);
+   void lib_lazy_body (CmmDeferredBody * d);
+   bool lib_tpl_body_wanted (CmmSimpleDecl * decl);
+   bool lib_is_operator (CmmSimpleDecl * d);
+   void lib_lazy_class (CmmClass * cls, int depth);
+   void lib_lazy_run ();
    bool lib_keep_body (CmmSimpleDecl * decl);
    int tpl_const_match (CmmSimpleDecl * pattern, CmmCallExpr * call);   // tie of overloaded templates: T * / const T *   // static inline function or function template of a header
+   int tpl_class_match (CmmSimpleDecl * pattern, CmmCallExpr * call);   // parameters of class types against the arguments
    Dictionary <CmmSimpleDecl *, bool> lib_skipped_bodies;
    CmmItem * parse_declaration () override;
    CmmItem * parse_member_item () override;
    void sema_call_args (CmmCallExpr * call);
    void range_auto_type (CmmSimpleDecl * d);
+   void lib_operator_template (CmmBinaryExpr * b);   // s << list: instance of an operator template
+   void lib_member_param_types (CmmSimpleDecl * f, CmmClass * cls);   // T::f (Mode m): types of the class
+   void lib_member_statements (CmmClass * cls);   // library header: struct { ... } x; as a member
    void sema_conv_node (CmmBasic * b);
    void on_do_stat (CmmDoStat * stat) override;
    void on_return_stat (CmmReturnStat * stat) override;

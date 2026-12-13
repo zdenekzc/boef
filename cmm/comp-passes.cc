@@ -278,6 +278,22 @@ public:
                else members = true;
             if (! members) continue;
          }
+         // --lib-headers: a function declared in a header of the library and defined in the
+         // compiled source (qFree, operator<<): the definition has the symbol of C++ (the group is
+         // fixed by the declaration of the header, which keeps its name for the overloads)
+         if (cmm_mangle_itanium && g->fixed && cmm_lib_main != "" && g->name != "main")
+         {
+            bool c_linkage = false;
+            for (int k = 0; k < g->decls.size (); k++)
+               if (cmm_lib_c_linkage.contains (g->decls.get (k)) || attr_value (g->decls.get (k)->attr, "name") != "") c_linkage = true;
+            if (! c_linkage)
+               for (int k = 0; k < g->decls.size (); k++)
+               {
+                  CmmSimpleDecl * d = g->decls.get (k);
+                  if (member_class (d) == nullptr && ! cmm_lib_file (d->src_file) && d->item_name.substr (0, 2) != "_Z")
+                     itanium_decl (g, d);
+               }
+         }
          if (g->fixed || g->repr.size () < 2) continue;
          string first = ov_signature_k (g->repr.get (0));
          for (int k = 0; k < g->decls.size (); k++)
@@ -960,6 +976,25 @@ CmmType * int_literal_type (string text)   // also comp-lower.cc
    return literal_type (true, true);   // unsigned long
 }
 
+/* operator op with nparams parameters declared in a class of a library header (or its bases) */
+static CmmSimpleDecl * lib_member_operator (CmmClass * cls, string op, int nparams)
+{
+   for (int guard = 0; cls != nullptr && guard < 20; guard ++)
+   {
+      if (cls->members == nullptr || ! cmm_lib_file (cls->src_file)) return nullptr;
+      for (CmmItem * m = cls->members->first; m != nullptr; m = m->next)
+         if (CmmSimpleDecl * f = m->toSimpleDecl ())
+            if (f->is_function && cpp_decl_op (f) == op)
+            {
+               Sequence <CmmSimpleDecl *> params;
+               cpp_params (f, params);
+               if (params.size () == nparams) return f;
+            }
+      cls = complete_class (base_class (cls));
+   }
+   return nullptr;
+}
+
 void ExprTypes::infer (CmmExpr * e)
 {
    CmmKind kind = e->kind;
@@ -980,6 +1015,36 @@ void ExprTypes::infer (CmmExpr * e)
       }
       return;
    }
+   if (kind == indexExpr && e->item_type == nullptr)
+   {
+      // a [i] with an object of a C++ class: the result of its operator [] (list [i].length ())
+      CmmIndexExpr * ix = e->toIndexExpr ();
+      CmmType * lt = ix->left != nullptr ? ix->left->item_type : nullptr;
+      if (lt != nullptr && ! is_pointer_type (lt))
+         if (CmmClass * cls = complete_class (class_of_type (lt)))
+            if (cmm_lib_file (cls->src_file) && cls->members != nullptr)
+               for (CmmItem * m = cls->members->first; m != nullptr && e->item_type == nullptr; m = m->next)
+                  if (CmmSimpleDecl * f = m->toSimpleDecl ())
+                     if (f->is_function && cpp_decl_op (f) == "[]")
+                        e->item_type = spec_type (decl_result_type (f));
+      return;
+   }
+   if (kind == derefExpr && e->item_type == nullptr)
+   {
+      // *it with an object of a library class: the result of its operator * ((*it).name)
+      CmmExpr * op = e->toDerefExpr ()->param;
+      CmmType * ot = op != nullptr ? op->item_type : nullptr;
+      if (ot != nullptr && ! is_pointer_type (ot))
+      {
+         string star = "*";
+         CmmSimpleDecl * f = lib_member_operator (complete_class (class_of_type (ot)), star, 0);
+         if (f != nullptr)
+         {
+            e->item_type = spec_type (decl_result_type (f));
+            return;
+         }
+      }
+   }
    if (kind == fieldExpr || kind == ptrFieldExpr)
    {
       // o.f, p->f: polozka, kterou parser nenavazal (dynamic_cast <T &> (x).f, ((T *) p)->f) -
@@ -993,6 +1058,20 @@ void ExprTypes::infer (CmmExpr * e)
          CmmType * t = access->left->item_type;
          CmmClass * cls = kind == ptrFieldExpr ? class_of_ptr (strip_type (t)) : class_of_type (t);
          if (kind == ptrFieldExpr && cls == nullptr) cls = class_of_ptr (t);
+         // p->x with an object p of a library class (QPointer <T>, an iterator): the class its
+         // operator -> points to
+         string arrow = "->";
+         CmmSimpleDecl * af = nullptr;
+         if (kind == ptrFieldExpr && t != nullptr && ! is_pointer_type (t))
+            af = lib_member_operator (complete_class (class_of_type (t)), arrow, 0);
+         if (af != nullptr)
+            {
+               CmmType * rt = spec_type (decl_result_type (af));
+               CmmClass * pc = class_of_ptr (rt);
+               if (pc == nullptr && rt != nullptr && rt->toPointerDeclarator () != nullptr)
+                  pc = complete_class (class_of_type (spec_type (rt->toPointerDeclarator ()->type_from)));
+               if (pc != nullptr) cls = pc;
+            }
          decl = field_by_name (cls, get_simple_name (access->field_name));
          if (decl != nullptr)
          {
@@ -1023,7 +1102,21 @@ void ExprTypes::infer (CmmExpr * e)
       CmmModernCastExpr * m = e->toModernCastExpr ();
       if (m->type != nullptr)
       {
-         CmmType * t = spec_type (m->type->type_spec);
+         CmmType * ts = m->type->type_spec;
+         CmmType * t = spec_type (ts);
+         if (ts != nullptr)
+            if (CmmConstSpecifier * cs = ts->toConstSpecifier ())
+            {
+               // static_cast <const T *> (p): const of the resolved type
+               CmmType * inner = spec_type (cs->type_spec);
+               if (inner != nullptr && inner != cs->type_spec)
+               {
+                  CmmConstSpecifier * nc = new CmmConstSpecifier;
+                  nc->kind = cs->kind;
+                  nc->type_spec = inner;
+                  t = nc;
+               }
+            }
          for (CmmDeclarator * d = m->type->declarator; d != nullptr && t != nullptr; d = d->inner_declarator)
             if (d->kind == pointerDeclarator)
             {
@@ -1486,10 +1579,17 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
    cpp_current_class = func != nullptr && (func->method_implementation || member_class (func) != nullptr) ? member_class (func) : cls;
    bool save_const = cpp_current_const;
    cpp_current_const = cpp_const_method (func);
-   if (CmmCallExpr * call = e->toCallExpr ())
+   if (CmmExpr * moved = cpp_lib_move_arg (e))
+   {
+      if (moved->item_type != nullptr) e->item_type = moved->item_type;   // std::move (x): the object x
+   }
+   else if (CmmCallExpr * call = e->toCallExpr ())
    {
       if (CmmSimpleDecl * f = cpp_resolve_common (call))
+      {
          if (CmmType * rt = decl_result_type (f)) call->item_type = rt;
+         if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);   // its body, when a header has it (comp.cc lib_lazy_run)
+      }
    }
    else if (CmmBinaryExpr * be = e->toBinaryExpr ())
    {
@@ -1497,7 +1597,10 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
       {
          bool member = false;
          if (CmmSimpleDecl * f = cpp_resolve_op_common (be, member))
+         {
             if (CmmType * rt = decl_result_type (f)) be->item_type = rt;
+            if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);
+         }
       }
    }
    cpp_current_const = save_const;
