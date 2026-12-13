@@ -80,7 +80,7 @@ QVariant EasyCompletionItem::data(const QModelIndex& index, int role, const KDev
     case Qt::DisplayRole:
         switch (index.column())
         {
-           case CodeCompletionModel::Prefix:
+           case CodeCompletionModel::Name:
               return m_text;
            default:
               return QVariant ();

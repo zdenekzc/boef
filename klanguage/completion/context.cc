@@ -18,6 +18,7 @@
 
 #include <QProcess>
 #include <QRegExp>
+#include <QSet>
 // #include <KStandardDirs>
 #include <KTextEditor/View>
 
@@ -65,21 +66,38 @@ EasyCodeCompletionContext::ItemTypeHint EasyCodeCompletionContext::itemTypeHint(
 
 QList<CompletionTreeItemPointer> EasyCompletionContext::completionItems (bool& abort, bool fullCompletion)
 {
+   Q_UNUSED (abort)
+   Q_UNUSED (fullCompletion)
+
    QList<CompletionTreeItemPointer> resultingItems;
    DUChainReadLocker lock;
+   QSet<KDevelop::Declaration *> seen;
 
-   qDebug() << "Line: " << m_position.line;
+   const auto declarations = duContext()->allDeclarations (m_position, duContext()->topContext());
+   for (const auto & item : declarations)
+   {
+      KDevelop::Declaration * declaration = item.first;
+      if (declaration == nullptr || seen.contains (declaration)) continue;
 
-   // qDebug() << "Completion type:" << m_operation;
+      seen.insert (declaration);
+      resultingItems << CompletionTreeItemPointer (
+         new KDevelop::NormalDeclarationCompletionItem (
+            KDevelop::DeclarationPointer (declaration),
+            KDevelop::CodeCompletionContext::Ptr (this), item.second));
+   }
 
-   resultingItems << CompletionTreeItemPointer (new EasyCompletionItem ("Hello"));
-   resultingItems << CompletionTreeItemPointer (new EasyCompletionItem ("New"));
-   resultingItems << CompletionTreeItemPointer (new EasyCompletionItem ("Completion"));
-   resultingItems << CompletionTreeItemPointer (new EasyCompletionItem (duContext()->scopeIdentifier(true).toString()));
-   resultingItems << CompletionTreeItemPointer (new EasyCompletionItem ("test1234"));
-
-   foreach (KDevelop::DUContext * child, duContext()->childContexts())
-      resultingItems << CompletionTreeItemPointer (new EasyCompletionItem (child->scopeIdentifier(true).toString()));
+   static const QStringList keywords = {
+      "auto", "bool", "break", "case", "catch", "char", "class", "const",
+      "constexpr", "continue", "default", "delete", "do", "double", "else",
+      "enum", "explicit", "extern", "float", "for", "friend", "goto", "if",
+      "inline", "int", "long", "mutable", "namespace", "new", "noexcept",
+      "operator", "private", "protected", "public", "return", "short", "signed",
+      "sizeof", "static", "struct", "switch", "template", "this", "throw",
+      "try", "typedef", "typename", "union", "unsigned", "using", "virtual",
+      "void", "volatile", "while"
+   };
+   for (const QString & keyword : keywords)
+      resultingItems << CompletionTreeItemPointer (new EasyCompletionItem (keyword));
 
    #if 0
    if (m_operation != FunctionCallCompletion)
