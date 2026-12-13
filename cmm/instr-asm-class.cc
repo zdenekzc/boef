@@ -1328,9 +1328,9 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
             return;
          }
    // & T::staticMember (the code of moc: & QWidget::staticMetaObject)
-   if (e->kind == addrExpr && cmm_lib_main != "")
+   if ((e->kind == addrExpr || e->kind == fieldExpr) && cmm_lib_main != "")
    {
-      CmmExpr * ap = e->toAddrExpr ()->param;
+      CmmExpr * ap = e->kind == addrExpr ? e->toAddrExpr ()->param : e;
       CmmDecl * ad = ap->item_decl;
       if (ad == nullptr)
          if (CmmCompoundName * cn = ap->toCompoundName ())
@@ -1339,6 +1339,44 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
       {
          a_data_q_label (static_field_label (convSimpleDecl (ad)));
          return;
+      }
+      // & shared_null.array: address of a member of a global object (QString::Data).
+      if (CmmAccessExpr * ac = ap->toAccessExpr ())
+      {
+         CmmSimpleDecl * owner = convSimpleDecl (ac->left != nullptr ? ac->left->item_decl : nullptr);
+         CmmSimpleDecl * field = access_field (ac, false);
+         if (cur_global_decl != nullptr && cur_global_decl->item_name == get_simple_name (ac->left)) owner = cur_global_decl;
+         if (owner == nullptr)
+            for (int k = 0; k < data_vars.size (); k ++)
+               if (data_vars [k]->item_name == get_simple_name (ac->left)) owner = data_vars [k];
+         if (owner == nullptr)
+            for (int k = 0; k < static_field_order.size (); k ++)
+               if (static_field_order [k]->item_name == get_simple_name (ac->left)) owner = static_field_order [k];
+         if (field == nullptr && owner != nullptr)
+         {
+            CmmClass * owner_cls = class_of_type (owner->item_type);
+            if (owner_cls != nullptr) field = member_decl (owner_cls, get_simple_name (ac->field_name));
+            if (field == nullptr && owner_cls != nullptr && owner_cls->members != nullptr)
+               for (CmmItem * item = owner_cls->members->first; item != nullptr && field == nullptr; item = item->next)
+                  if (CmmSimpleDecl * d = item->toSimpleDecl ())
+                     if (d->item_name == get_simple_name (ac->field_name) && is_field (d)) field = d;
+         }
+         if (owner == nullptr) fail ("Global member address: unknown owner " + get_simple_name (ac->left));
+         if (field == nullptr) fail ("Global member address: unknown field " + get_simple_name (ac->field_name));
+         if (owner != nullptr)
+         {
+            if (is_static_field (owner))
+            {
+               a_data_q_extern_off (label_text [static_field_label (owner)], field_offset (field));
+               return;
+            }
+            AsmVar * var = var_of (owner);
+            if (var != nullptr && var->global && field != nullptr)
+            {
+               a_data_q_extern_off (owner->item_name, field_offset (field));
+               return;
+            }
+         }
       }
    }
    if (e->kind == simpleName)
@@ -2245,9 +2283,11 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       else if (static_field_lists.contains (field))
       {
          // an object with a list of values (the code of moc: staticMetaObject)
-         long used = global_data (field->item_type, static_field_lists [field], size);
+         cur_global_decl = field;
+      long used = global_data (field->item_type, static_field_lists [field], size);
          size -= used;
       }
+      cur_global_decl = nullptr;
       if (size > 0) a_data_zero (size);
    }
 

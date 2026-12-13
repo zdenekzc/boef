@@ -1,0 +1,24 @@
+--- a/src/gui/kernel/qapplication_x11.cpp
++++ b/src/gui/kernel/qapplication_x11.cpp
+@@ -463,8 +463,8 @@
+ extern "C" {
+ #endif
+ 
+-static int (*original_x_errhandler)(Display *dpy, XErrorEvent *);
+-static int (*original_xio_errhandler)(Display *dpy);
++static XErrorHandler original_x_errhandler;
++static XIOErrorHandler original_xio_errhandler;
+ 
+ static int qt_x_errhandler(Display *dpy, XErrorEvent *err)
+ {
+@@ -2312,8 +2312,8 @@
+ #endif
+ 
+     // Reset the error handlers
+-    XSetErrorHandler(original_x_errhandler);
+-    XSetIOErrorHandler(original_xio_errhandler);
++    XSetErrorHandler(qt_x_errhandler);
++    XSetIOErrorHandler(qt_xio_errhandler);
+ 
+     if (qt_is_gui_used && !X11->foreignDisplay)
+         XCloseDisplay(X11->display);                // close X display

@@ -222,6 +222,7 @@ protected:
        cmm nepozna clena deklarovaneho az za metodou (samopreklad, searchScope) */
     int lab_cnt;
     string cur_func_name;                     // function being compiled (func_prologue), for messages
+    CmmSimpleDecl * cur_global_decl = nullptr; // static field whose data are being initialized
     bool wide_int;                            // --wide-int: 64bitove mezivysledky
     Dictionary <string, int> func_labels;
 

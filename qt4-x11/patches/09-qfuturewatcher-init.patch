@@ -1,0 +1,16 @@
+--- a/src/corelib/concurrent/qfuturewatcher.cpp
++++ b/src/corelib/concurrent/qfuturewatcher.cpp
+@@ -366,9 +366,10 @@
+     \internal
+ */
+ QFutureWatcherBasePrivate::QFutureWatcherBasePrivate()
+-    : maximumPendingResultsReady(QThread::idealThreadCount() * 2),
+-      resultAtConnected(0)
+-{ }
++    : resultAtConnected(0)
++{
++    maximumPendingResultsReady = QThread::idealThreadCount() * 2;
++}
+ 
+ /*!
+     \internal

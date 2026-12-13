@@ -1,0 +1,11 @@
+--- a/src/gui/kernel/qapplication.cpp
++++ b/src/gui/kernel/qapplication.cpp
+@@ -746,7 +746,7 @@
+ // ### if aargv is modified someday
+ // ########## make it work with argc == argv == 0
+ static int aargc = 1;
+-static char *aargv[] = { (char*)"unknown", 0 };
++static char *aargv[] = { "unknown", 0 };
+ 
+ /*!
+   \fn QApplication::QApplication(Display* display, Qt::HANDLE visual, Qt::HANDLE colormap)

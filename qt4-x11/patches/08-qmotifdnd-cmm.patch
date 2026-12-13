@@ -1,0 +1,125 @@
+--- a/src/gui/kernel/qmotifdnd_x11.cpp
++++ b/src/gui/kernel/qmotifdnd_x11.cpp
+@@ -288,20 +288,11 @@
+ 
+ 
+ #define SWAP4BYTES(l) {\
+-struct { unsigned t :32;} bit32;\
+-char n, *tp = (char *) &bit32;\
+-bit32.t = l;\
+-n = tp[0]; tp[0] = tp[3]; tp[3] = n;\
+-n = tp[1]; tp[1] = tp[2]; tp[2] = n;\
+-l = bit32.t;\
++l = ((l >> 24) & 0xFF) | ((l >> 8) & 0xFF00) | ((l << 8) & 0xFF0000) | ((l << 24) & 0xFF000000);\
+ }
+ 
+ #define SWAP2BYTES(s) {\
+-struct { unsigned t :16; } bit16;\
+-char n, *tp = (char *) &bit16;\
+-bit16.t = s;\
+-n = tp[0]; tp[0] = tp[1]; tp[1] = n;\
+-s = bit16.t;\
++s = ((s >> 8) & 0xFF) | ((s << 8) & 0xFF00);\
+ }
+ 
+ 
+@@ -312,15 +303,17 @@
+ 
+ /***** Targets/Index stuff */
+ 
+-typedef struct {
++struct DndTargetsTableEntryRec {
+     int            num_targets;
+     Atom    *targets;
+-} DndTargetsTableEntryRec, * DndTargetsTableEntry;
++};
++typedef DndTargetsTableEntryRec * DndTargetsTableEntry;
+ 
+-typedef struct {
++struct DndTargetsTableRec {
+     int        num_entries;
+-    DndTargetsTableEntry entries;
+-} DndTargetsTableRec, * DndTargetsTable;
++    DndTargetsTableEntryRec *entries;
++};
++typedef DndTargetsTableRec * DndTargetsTable;
+ 
+ 
+ static ushort _DndIndexToTargets(Display * display,
+@@ -438,8 +431,8 @@
+     case DND_DROP_SITE_LEAVE: break ;
+     case DND_TOP_LEVEL_ENTER:
+     case DND_TOP_LEVEL_LEAVE:
+-        dnd_message->data.top.src_window = dnd_data->src_window ;
+-        dnd_message->data.top.property = dnd_data->property ;
++        ((DndTop *)(&dnd_message->time + 1))->src_window = dnd_data->src_window ;
++        ((DndTop *)(&dnd_message->time + 1))->property = dnd_data->property ;
+         break ; /* cannot fall through since the byte layout is different in
+                    both set of messages, see top and pot union stuff */
+ 
+@@ -447,10 +440,10 @@
+     case DND_OPERATION_CHANGED:
+     case DND_DROP_SITE_ENTER:
+     case DND_DROP_START:
+-        dnd_message->data.pot.x = dnd_data->x ; /* mouse position */
+-        dnd_message->data.pot.y = dnd_data->y ;
+-        dnd_message->data.pot.src_window = dnd_data->src_window ;
+-        dnd_message->data.pot.property = dnd_data->property ;
++        ((DndPot *)(&dnd_message->time + 1))->x = dnd_data->x ; /* mouse position */
++        ((DndPot *)(&dnd_message->time + 1))->y = dnd_data->y ;
++        ((DndPot *)(&dnd_message->time + 1))->src_window = dnd_data->src_window ;
++        ((DndPot *)(&dnd_message->time + 1))->property = dnd_data->property ;
+         break ;
+     default:
+         break ;
+@@ -491,11 +484,11 @@
+     case DND_TOP_LEVEL_ENTER:
+     case DND_TOP_LEVEL_LEAVE:
+         if (dnd_message->byte_order != DndByteOrder()) {
+-            SWAP4BYTES(dnd_message->data.top.src_window);
+-            SWAP4BYTES(dnd_message->data.top.property);
++            SWAP4BYTES(((DndTop *)(&dnd_message->time + 1))->src_window);
++            SWAP4BYTES(((DndTop *)(&dnd_message->time + 1))->property);
+         }
+-        dnd_data->src_window = dnd_message->data.top.src_window ;
+-        dnd_data->property = dnd_message->data.top.property ;
++        dnd_data->src_window = ((DndTop *)(&dnd_message->time + 1))->src_window ;
++        dnd_data->property = ((DndTop *)(&dnd_message->time + 1))->property ;
+         break ; /* cannot fall through, see above comment in write msg */
+ 
+     case DND_DRAG_MOTION:
+@@ -503,15 +496,15 @@
+     case DND_DROP_SITE_ENTER:
+     case DND_DROP_START:
+         if (dnd_message->byte_order != DndByteOrder()) {
+-            SWAP2BYTES(dnd_message->data.pot.x);
+-            SWAP2BYTES(dnd_message->data.pot.y);
+-            SWAP4BYTES(dnd_message->data.pot.property);
+-            SWAP4BYTES(dnd_message->data.pot.src_window);
++            SWAP2BYTES(((DndPot *)(&dnd_message->time + 1))->x);
++            SWAP2BYTES(((DndPot *)(&dnd_message->time + 1))->y);
++            SWAP4BYTES(((DndPot *)(&dnd_message->time + 1))->property);
++            SWAP4BYTES(((DndPot *)(&dnd_message->time + 1))->src_window);
+         }
+-        dnd_data->x = dnd_message->data.pot.x ;
+-        dnd_data->y = dnd_message->data.pot.y ;
+-        dnd_data->property = dnd_message->data.pot.property ;
+-        dnd_data->src_window = dnd_message->data.pot.src_window ;
++        dnd_data->x = ((DndPot *)(&dnd_message->time + 1))->x ;
++        dnd_data->y = ((DndPot *)(&dnd_message->time + 1))->y ;
++        dnd_data->property = ((DndPot *)(&dnd_message->time + 1))->property ;
++        dnd_data->src_window = ((DndPot *)(&dnd_message->time + 1))->src_window ;
+         break ;
+ 
+     case DND_DROP_SITE_LEAVE:
+@@ -555,8 +548,8 @@
+         motif_window = XCreateWindow (display,
+                                       RootWindow (display, 0),
+                                       -170, -560, 1, 1, 0, 0,
+-                                      InputOnly, CopyFromParent,
+-                                      (CWOverrideRedirect |CWEventMask),
++                                      InputOnly, (Visual *) CopyFromParent,
++                                      (unsigned long)(CWOverrideRedirect | CWEventMask),
+                                       &sAttributes);
+         XMapWindow (display, motif_window);
+     }

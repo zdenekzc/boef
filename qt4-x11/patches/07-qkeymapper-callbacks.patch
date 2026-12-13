@@ -1,0 +1,24 @@
+--- a/src/gui/kernel/qkeymapper_x11.cpp
++++ b/src/gui/kernel/qkeymapper_x11.cpp
+@@ -1484,7 +1484,7 @@
+ 
+         auto_repeat_data.release = true;
+         auto_repeat_data.error = false;
+-        if (XCheckIfEvent(dpy, &nextpress, &qt_keypress_scanner,
++        if (XCheckIfEvent(dpy, &nextpress, qt_keypress_scanner,
+                           (XPointer) &auto_repeat_data)) {
+             autor = true;
+ 
+@@ -1605,10 +1605,10 @@
+         for (;;) {
+             auto_repeat_data.release = false;
+             auto_repeat_data.error = false;
+-            if (! XCheckIfEvent(dpy, &dummy, &qt_keypress_scanner,
++            if (! XCheckIfEvent(dpy, &dummy, qt_keypress_scanner,
+                                 (XPointer) &auto_repeat_data))
+                 break;
+-            if (! XCheckIfEvent(dpy, &dummy, &qt_keyrelease_scanner,
++            if (! XCheckIfEvent(dpy, &dummy, qt_keyrelease_scanner,
+                                 (XPointer) &auto_repeat_data))
+                 break;
+ 

@@ -1,0 +1,14 @@
+--- a/src/gui/widgets/qmdiarea.cpp
++++ b/src/gui/widgets/qmdiarea.cpp
+@@ -346,8 +346,9 @@
+     const int dx = 10;
+ 
+     QStyleOptionTitleBar options;
+-    options.initFrom(widgets.at(0));
+-    int titleBarHeight = widgets.at(0)->style()->pixelMetric(QStyle::PM_TitleBarHeight, &options, widgets.at(0));
++    QWidget *titleBarWidget = widgets.at(0);
++    options.initFrom(titleBarWidget);
++    int titleBarHeight = titleBarWidget->style()->pixelMetric(QStyle::PM_TitleBarHeight, &options, titleBarWidget);
+ #if defined(Q_WS_MAC) && !defined(QT_NO_STYLE_MAC)
+     // ### Remove this after the mac style has been fixed
+     if (qobject_cast<QMacStyle *>(widgets.at(0)->style()))

@@ -1,0 +1,35 @@
+# Qt 4.4.3 X11: pure cmm --pasm experiment
+
+The X11 sources come from `_import/qt-x11-opensource-src-4.4.3.tar.gz` (Qt 4.4.4 is not available in
+that archive or upstream). The working tree is `_library/qt4-x11-cmm`; both it and `qt4-changes` are
+ignored by Git. Only these scripts, small patches, and test programs are committed. Original Qt source
+trees are not committed.
+
+## Current state
+
+- `cmm --lib-headers --lib-inline --pasm` compiles every object; there are no reference or fallback
+  objects made by g++.
+- `QObject`, `QWidget`, `QApplication`, `QTreeView`, and `QTextEdit` are compiled successfully.
+- `QString`, `QByteArray`, `QCoreApplication`, `QApplication X11`, and `QWidget X11` also compile.
+- `cminirt` is compiled by cmm too. The final link is intended to use `ld`, not a gcc/g++ driver.
+- This is still work in progress: `qmotifdnd_x11.cpp` needs further source adjustments and the final
+  X11 link is not complete. Several unrelated dialogs/widgets remain uncompiled.
+- `QString::sprintf` and `QString::vsprintf` currently return an empty string because cmm does not yet
+  implement `va_start` / `va_arg`. This is a deliberate documented limitation, not working varargs.
+
+The changed sources are copied to `qt4-changes` under their original relative paths and also stored as
+small patches in `patches/`. `apply-changes.sh` reapplies them to a fresh working tree.
+
+Useful commands:
+
+```sh
+make -C cmm
+sh qt4-x11/setup.sh
+sh qt4-x11/cmm-compile.sh corelib/kernel/qobject.cpp
+sh qt4-x11/cmm-compile.sh gui/kernel/qwidget.cpp
+JOBS=2 bash qt4-x11/build-cmm-classes.sh
+# test-widgets.sh is a development target; it does not pass yet.
+```
+
+The compiler itself gained Qt 4 `QBasicAtomicInt::ref/deref` generation and support for addresses of
+members in static data (for example `shared_null.array` with the correct owner and offset).

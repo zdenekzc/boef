@@ -1,0 +1,11 @@
+--- a/src/gui/kernel/qdnd_x11.cpp
++++ b/src/gui/kernel/qdnd_x11.cpp
+@@ -1548,7 +1548,7 @@
+         if (r != Success || X11->badwindow()) {
+             target = 0;
+         } else {
+-            target_version = qMin(xdnd_version,tv ? *tv : 1);
++            target_version = qMin((int)xdnd_version, tv ? *tv : 1);
+             if (tv)
+                 XFree(tv);
+ //             if (!(!X11->badwindow() && type))

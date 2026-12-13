@@ -1,0 +1,26 @@
+--- a/src/gui/widgets/qsizegrip.cpp
++++ b/src/gui/widgets/qsizegrip.cpp
+@@ -341,9 +341,10 @@
+     QRect availableGeometry;
+     bool hasVerticalSizeConstraint = true;
+     bool hasHorizontalSizeConstraint = true;
+-    if (tlw->isWindow())
+-        availableGeometry = QApplication::desktop()->availableGeometry(tlw);
+-    else {
++    if (tlw->isWindow()) {
++        QRect desktopGeometry = QApplication::desktop()->availableGeometry(tlw);
++        availableGeometry = desktopGeometry;
++    } else {
+         const QWidget *tlwParent = tlw->parentWidget();
+         // Check if tlw is inside QAbstractScrollArea/QScrollArea.
+         // If that's the case tlw->parentWidget() will return the viewport
+@@ -355,7 +356,8 @@
+             hasVerticalSizeConstraint = scrollArea->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff;
+         }
+ #endif // QT_NO_SCROLLAREA
+-        availableGeometry = tlwParent->contentsRect();
++        QRect parentGeometry = tlwParent->contentsRect();
++        availableGeometry = parentGeometry;
+     }
+ 
+     // Find frame geometries, title bar height, and decoration sizes.

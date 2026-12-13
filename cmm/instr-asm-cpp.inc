@@ -2579,12 +2579,14 @@ void AsmModule::code_lib_lazy ()
    reference counts are a few instructions, written here (the object is the integer itself). */
 bool AsmModule::lib_atomic_op (string symbol, int & op, int & bytes)
 {
-   if (symbol.length () < 30 || symbol.substr (0, 3) != "_ZN") return false;
+   if (symbol.length () < 20 || symbol.substr (0, 3) != "_ZN") return false;
    bool is_const = symbol.substr (0, 4) == "_ZNK";
    string rest = symbol.substr (is_const ? 4 : 3);
    bool pointer = false;
+   bool qt4_int = false;
    if (rest.substr (0, 22) == "19QBasicAtomicIntegerI") rest = rest.substr (21);        // from the I
    else if (rest.substr (0, 22) == "19QBasicAtomicPointerI") { rest = rest.substr (21); pointer = true; }
+   else if (rest.substr (0, 17) == "15QBasicAtomicInt") { bytes = 4; qt4_int = true; }   // Qt 4: _ZN15QBasicAtomicInt3refEv
    else return false;
    if (symbol.substr (0, 3) != "_ZN") return false;
    // the argument of the template: one letter of a builtin type for an integer
@@ -2602,7 +2604,7 @@ bool AsmModule::lib_atomic_op (string symbol, int & op, int & bytes)
       }
       if (end == string::npos) return false;
    }
-   else
+   else if (! qt4_int)
    {
       if (end != 2) return false;   // "I" letter "E"
       char c = rest [1];
@@ -2610,6 +2612,7 @@ bool AsmModule::lib_atomic_op (string symbol, int & op, int & bytes)
       else if (c == 'l' || c == 'm' || c == 'x' || c == 'y') bytes = 8;
       else return false;
    }
+   if (qt4_int) end = 16;   // no template argument: the method starts after 15QBasicAtomicInt
    string method = rest.substr (end + 1);
    if (method == "3refEv" && ! pointer && ! is_const) op = 0;
    else if (method == "5derefEv" && ! pointer && ! is_const) op = 1;
