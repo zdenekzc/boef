@@ -9,7 +9,7 @@ KDE_CODE=""
 # KDEVELOP_DIR=$PWD/"_library" # abs path
 KDEVELOP_DIR="${KDEVELOP_DIR:-}"
 
-# -- plugin directory $PLUGINDIR/lib64/plugins/kdevplatform/61 --
+# -- plugin directory $PLUGINDIR/lib64/qt6/plugins/kdevplatform/VERSION --
 # PLUGIN_DIR="$KDEVELOP_DIR/plugins" # abs path
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PLUGIN_DIR="$SCRIPT_DIR/_library"
@@ -98,7 +98,7 @@ insert_last  XDG_DATA_DIRS /usr/share
 # insert_first LIBRARY_PATH $PLUGIN_DIR/$LIB_DIR
 # insert_first LD_LIBRARY_PATH $PLUGIN_DIR/$LIB_DIR
 
-insert_first QT_PLUGIN_PATH $PLUGIN_DIR/$LIB_DIR/plugins
+insert_first QT_PLUGIN_PATH $PLUGIN_DIR/$LIB_DIR/qt6/plugins
 
 # insert_first QML_IMPORT_PATH $PLUGIN_DIR/$LIB_DIR/qml
 # insert_first QML2_IMPORT_PATH $PLUGIN_DIR/$LIB_DIR/qml

@@ -5,7 +5,19 @@ _output/
 __pycache__/
 *.a
 *.o
+*.d
+*.so
 *.bin
+
+/klanguage/_library/
+/klanguage/_parser-test
+/klanguage/parsing/.parser.stamp
+/klanguage/*_factory.cpp
+/klanguage/*_moc.cpp
+/klanguage/*_qrc.cpp
+/klanguage/highlighting/*_moc.cpp
+/klanguage/projectconfig/*_moc.cpp
+/klanguage/settings/*_moc.cpp
 
 /_import/
 /_library/qt4-cmm/

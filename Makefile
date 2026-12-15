@@ -27,7 +27,10 @@ test-cmm:
 	sh tests/01-cmm-pasm.sh
 	$(MAKE) -C cmm test-self
 
-test-klanguage:
+test-fedora-klanguage:
+	sh tests/test-fedora-klanguage.sh
+
+test-klanguage: test-fedora-klanguage
 	$(MAKE) -C klanguage test-parser
 
 test-qview:
@@ -63,4 +66,4 @@ clean:
 	$(MAKE) -C klanguage clean
 	$(MAKE) -C qview clean
 
-.PHONY: all clean subdirs subdirs-use-qt test-cmm test-klanguage test-qview qt4-classes test-qt4 test
+.PHONY: all clean subdirs subdirs-use-qt test-cmm test-fedora-klanguage test-klanguage test-qview qt4-classes test-qt4 test

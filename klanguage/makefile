@@ -177,6 +177,10 @@ test-parser : $(GENERATED) $(UTILS)/libutils.a
 	   $(UTILS)/libutils.a -o _parser-test
 	./_parser-test $(TEST_PARSER_DIR)/*.c $(TEST_EXAMPLES)
 
+# RPM zavislosti pluginu; na jinych systemech se kontrola preskoci.
+test-fedora :
+	../tests/test-fedora-klanguage.sh
+
 # utils se do pluginu (shared) musi prelozit s -fPIC; hotova libutils.a
 # z root Makefile je bez -fPIC, proto si zdroje prekladame sami
 UTIL_OBJECTS = \
@@ -203,7 +207,8 @@ $(LIBRARY) : $(OBJECTS) $(UTIL_OBJECTS)
 # ---------------------------------------------------------------------------
 
 INSTALL_DIR = "_library"
-LIBRARY_DIR = "$(INSTALL_DIR)/lib64/plugins/kdevplatform/61"
+KDEV_PLUGIN_VERSION = $(shell sed -n 's/^set(KDEV_PLUGIN_VERSION \([0-9][0-9]*\)).*/\1/p' /usr/lib64/cmake/KDevPlatform/KDevPlatformConfig.cmake)
+LIBRARY_DIR = "$(INSTALL_DIR)/lib64/qt6/plugins/kdevplatform/$(KDEV_PLUGIN_VERSION)"
 PACKAGE_DIR = "$(INSTALL_DIR)/share/mime/packages"
 SYNTAX_DIR = "$(INSTALL_DIR)/share/org.kde.syntax-highlighting/syntax"
 
@@ -237,6 +242,6 @@ clean:
 clean-parser:
 	rm -f $(GENERATED) parsing/.parser.stamp
 
-.PHONY: all clean clean-parser parser test-parser
+.PHONY: all clean clean-parser parser test-parser test-fedora
 
 # ---------------------------------------------------------------------------

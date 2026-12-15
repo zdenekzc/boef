@@ -85,8 +85,8 @@ namespace Easy {
 
 K_PLUGIN_FACTORY_WITH_JSON (EasyLanguageSupportFactory, "easysupport.json", registerPlugin <EasyLanguageSupport>(); )
 
-/* KF6 zjistuje verzi z adresare kdevplatform/61; symbol K_EXPORT_PLUGIN_VERSION
-   ze KF5 jiz neexistuje. */
+/* KF6 zjistuje verzi z adresare kdevplatform/KDEV_PLUGIN_VERSION;
+   symbol K_EXPORT_PLUGIN_VERSION ze KF5 jiz neexistuje. */
 
 /* ----------------------------------------------------------------------- */
 

@@ -11,6 +11,9 @@ PROJECT="$KLANGUAGE_DIR/__project/__project.kdev4"
 SOURCE="$KLANGUAGE_DIR/__project/code.easy"
 JOBS=${JOBS:-4}
 
+# Na Fedore over RPM zavislosti drive, nez preklad skonci na chybejici hlavicce.
+make -C "$KLANGUAGE_DIR" test-fedora
+
 # Cil parser ma zavislost na cmm.g a generovacich skriptech; pregeneruje se
 # pouze tehdy, kdyz je nektera zavislost novejsi nez parsing/.parser.stamp.
 make -C "$KLANGUAGE_DIR" parser
