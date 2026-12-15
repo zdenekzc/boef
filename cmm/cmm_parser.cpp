@@ -35,8 +35,8 @@ const unsigned char set_9 [15] = {0, 0, 0, 0, 32, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 const unsigned char set_10 [15] = {0, 72, 36, 2, 129, 194, 144, 0, 0, 0, 0, 0, 0, 0, 0};
 // set_10 :  %= &= *= += -= /= <<= = >>= ? ^= |=
 
-const unsigned char set_11 [15] = {62, 145, 154, 1, 20, 0, 33, 188, 255, 219, 126, 135, 255, 253, 255};
-// set_11 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit float for goto if inline int long mutable new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
+const unsigned char set_11 [15] = {62, 145, 154, 1, 20, 0, 33, 188, 255, 251, 126, 135, 255, 253, 255};
+// set_11 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit extern float for goto if inline int long mutable new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
 
 const unsigned char set_12 [15] = {62, 145, 154, 1, 4, 0, 33, 140, 78, 83, 120, 135, 125, 204, 122};
 // set_12 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ { ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
@@ -1682,6 +1682,10 @@ CmmItem * CmmParser::parse_stat ()
       else if (isSymbol (KEYWORD_typedef))
       {
          result = parse_typedef_declaration ();
+      }
+      else if (isSymbol (KEYWORD_extern))
+      {
+         result = parse_extern_declaration ();
       }
       else if (isSymbol (KEYWORD_using))
       {

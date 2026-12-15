@@ -235,6 +235,11 @@ void CmmProduct::send_stat (CmmItem * param)
       CmmTypedef * param0 = param->conv_CmmTypedef ();
       send_typedef_declaration (param0->conv_CmmTypedef ());
    }
+   else if (param->kind == externDecl)
+   {
+      CmmExtern * param0 = param->conv_CmmExtern ();
+      send_extern_declaration (param0->conv_CmmExtern ());
+   }
    else if (param->kind == usingDecl)
    {
       CmmUsing * param0 = param->conv_CmmUsing ();
@@ -342,7 +347,8 @@ void CmmProduct::send_for_stat (CmmForStat * param)
       send (":");
       send_expr (param->iter_expr);
    }
-   else {
+   else if (param->cond_expr != NULL || param->step_expr != NULL)
+   {
       send (";");
       if (param->cond_expr != NULL)
       {
@@ -595,7 +601,7 @@ void CmmProduct::send_versatile_expr (CmmItem * param)
 void CmmProduct::send_decl_specifier (CmmDeclSpec * param)
 {
    assert (param != NULL);
-   if (false)
+   if (param->a_inline || param->a_virtual || param->a_explicit || param->a_constexpr || param->a_mutable || param->a_static || param->a_register || param->a_inline || param->a_virtual || param->a_explicit || param->a_constexpr || param->a_friend || param->a_mutable || param->a_static || param->a_register)
    {
       if (param->a_inline)
       {
@@ -631,31 +637,31 @@ void CmmProduct::send_decl_specifier (CmmDeclSpec * param)
          {
             send ("inline");
          }
-         else if (param->a_virtual)
+         if (param->a_virtual)
          {
             send ("virtual");
          }
-         else if (param->a_explicit)
+         if (param->a_explicit)
          {
             send ("explicit");
          }
-         else if (param->a_constexpr)
+         if (param->a_constexpr)
          {
             send ("constexpr");
          }
-         else if (param->a_friend)
+         if (param->a_friend)
          {
             send ("friend");
          }
-         else if (param->a_mutable)
+         if (param->a_mutable)
          {
             send ("mutable");
          }
-         else if (param->a_static)
+         if (param->a_static)
          {
             send ("static");
          }
-         else if (param->a_register)
+         if (param->a_register)
          {
             send ("register");
          }
@@ -913,7 +919,7 @@ void CmmProduct::send_cv_specifier_list (CmmCvSpecifier * param)
       {
          send ("const");
       }
-      else if (param->cv_volatile)
+      if (param->cv_volatile)
       {
          send ("volatile");
       }
@@ -1307,7 +1313,8 @@ void CmmProduct::send_simple_declaration (CmmSimpleDecl * param)
    if (param->a_deferred_init)
    {
    }
-   else {
+   else if (param->init != NULL)
+   {
       if (param->init != NULL)
       {
          send_initializer (param->init);
@@ -1319,7 +1326,8 @@ void CmmProduct::send_simple_declaration (CmmSimpleDecl * param)
    {
       send (";");
    }
-   else {
+   else if (param->a_deferred || param->body != NULL)
+   {
       style_new_line ();
       if (param->a_deferred)
       {
@@ -1370,7 +1378,7 @@ void CmmProduct::send_constructor_declaration (CmmConstructorDecl * param)
    assert (param != NULL);
    send_constructor_declarator (param->declarator);
    send_attr_list (param->attr);
-   if (false)
+   if (param->a_assign)
    {
       if (param->a_assign)
       {
@@ -1390,7 +1398,8 @@ void CmmProduct::send_constructor_declaration (CmmConstructorDecl * param)
       }
       send (";");
    }
-   else {
+   else if (param->a_deferred || param->body != NULL)
+   {
       if (param->a_deferred)
       {
       }
@@ -1730,7 +1739,8 @@ void CmmProduct::send_class_declaration (CmmClass * param)
    if (param->a_skipped_spec)
    {
    }
-   else {
+   else if (param->template_params != NULL)
+   {
       if (param->template_params != NULL)
       {
          send ("<");
