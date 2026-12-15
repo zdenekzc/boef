@@ -91,16 +91,12 @@ KDevelop::TopDUContext* EasyContextBuilder::newTopContext (const KDevelop::Range
 
 void EasyContextBuilder::setContextOnNode (Node * item, KDevelop::DUContext * context)
 {
-   m_nodeContext.insert (std::make_pair (item, context));
+   m_editor->setContextOnNode (item, context);
 }
 
 KDevelop::DUContext* EasyContextBuilder::contextFromNode (Node * item)
 {
-   std::map < Node * , KDevelop::DUContext * >::iterator it = m_nodeContext.find (item);
-   if (it == m_nodeContext.end ())
-      return NULL;
-   else
-      return it->second;
+   return m_editor->contextFromNode (item);
 }
 
 KDevelop::RangeInRevision EasyContextBuilder::editorFindRange (Node * fromRange, Node * toRange)

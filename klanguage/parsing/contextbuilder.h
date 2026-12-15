@@ -79,8 +79,6 @@ class EasyContextBuilder: public ContextBuilderBase, public EasyVisitor
       bool m_mapAst;
 
    private:
-      std::map < Node * , KDevelop::DUContext * > m_nodeContext;
-
       bool m_reportErrors;
 };
 

@@ -34,6 +34,17 @@ void EasyEditorIntegrator::setCurrentDocument (KDevelop::IndexedString name)
    m_currentDocument = name;
 }
 
+void EasyEditorIntegrator::setContextOnNode (Node * node, KDevelop::DUContext * context)
+{
+   m_nodeContext [node] = context;
+}
+
+KDevelop::DUContext * EasyEditorIntegrator::contextFromNode (Node * node) const
+{
+   std::map <Node *, KDevelop::DUContext *>::const_iterator it = m_nodeContext.find (node);
+   return it == m_nodeContext.end () ? nullptr : it->second;
+}
+
 /* --------------------------------------------------------------------- */
 
 KDevelop::CursorInRevision EasyEditorIntegrator::findPosition (Node * node, Edge edge) const
