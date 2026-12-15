@@ -4,6 +4,7 @@
 #include <QReadWriteLock>
 
 #include <QAction>
+#include <QTimer>
 #include <KActionCollection>
 
 #include <interfaces/icore.h>
@@ -11,6 +12,7 @@
 #include <interfaces/iplugincontroller.h>
 #include <interfaces/idocument.h>
 #include <interfaces/iproject.h>
+#include <interfaces/iprojectcontroller.h>
 #include <project/projectmodel.h>
 #include <language/backgroundparser/backgroundparser.h>
 #include <language/duchain/duchain.h>
@@ -22,6 +24,7 @@
 // #include <QtGlobal>
 
 #include "parsejob.h"
+#include "cmmfiles.h"
 
 #include "note.h"
 
@@ -112,6 +115,32 @@ EasyLanguageSupport::EasyLanguageSupport (QObject* parent, const KPluginMetaData
 
    m_self = this;
 
+   // Background parser pouzije prvni nenulovy parse job. Explicitni registrace
+   // pred Clang zajisti, ze C-- nejprve vyhodnoti projektove masky pro .cc.
+   // Nevyhovujici soubor vrati nullptr a background parser pokracuje Clangem.
+   // Clang se nacte pred registraci C--; background parser pak dostane C--
+   // jako prvniho kandidata a C-- muze nevyhovujici .cc predat zpet Clangovi.
+   core()->languageController()->language (QStringLiteral ("C++"));
+
+   connect (core ()->projectController (), &KDevelop::IProjectController::projectOpened,
+            this, [] (KDevelop::IProject * project) { reparseCmmProject (project); });
+
+   QTimer::singleShot (0, this, [this] () {
+      auto * languageController = core ()->languageController ();
+      QStringList order;
+      const auto candidates = languageController->languagesForUrl (
+         QUrl::fromLocalFile (QStringLiteral ("/tmp/cmm-probe.cc")));
+      for (KDevelop::ILanguageSupport * candidate : candidates)
+         if (candidate) order.append (candidate->name ());
+      if (cmmRoutingDebug ())
+         std::cout << "CMM .cc language order: "
+                   << order.join (QStringLiteral (", ")).toStdString () << std::endl;
+
+      const auto openProjects = core ()->projectController ()->projects ();
+      for (KDevelop::IProject * project : openProjects)
+         reparseCmmProject (project);
+   });
+
    std::cout << std::endl;
    std::cout << " **** EASY LANGUAGE SUPPORT **** " << std::endl;
    std::cout << std::endl;
@@ -182,11 +211,19 @@ QString EasyLanguageSupport::name () const
 
 KDevelop::ParseJob * EasyLanguageSupport::createParseJob (const KDevelop::IndexedString & url)
 {
-   qInfo () << " ---- EasyLanguageSupport::createParseJob ---- " << url;
+   if (! isCmmSourceUrl (url.toUrl ()))
+   {
+      if (url.toUrl ().fileName ().endsWith (QStringLiteral (".cc"), Qt::CaseInsensitive))
+         if (cmmRoutingDebug ())
+            std::cout << "CMM SKIP " << url.toUrl ().toString ().toStdString () << std::endl;
+      return nullptr;
+   }
+
+   if (cmmRoutingDebug ())
+      std::cout << "CMM PARSE " << url.toUrl ().toString ().toStdString () << std::endl;
    QString txt = url.toUrl ().toString ();
    note ("EasyLanguageSupport::createParseJob " + txt);
 
-   // return NULL;
    return new EasyParseJob (url, this);
 }
 

@@ -405,7 +405,7 @@ def source_modules (base_dir) :
    # testy prekladace cmm: priklady (tests/01-cmm-pasm.sh), samopreklad (cmm/test-self.sh)
    d.rule ("test-cmm", "", "sh tests/01-cmm-pasm.sh", "$(MAKE) -C cmm test-self", phony = True)
    d.rule ("test-fedora-klanguage", "", "sh tests/test-fedora-klanguage.sh", phony = True)
-   d.rule ("test-klanguage", "test-fedora-klanguage", "$(MAKE) -C klanguage test-parser test-metadata", phony = True)
+   d.rule ("test-klanguage", "test-fedora-klanguage", "$(MAKE) -C klanguage test-parser test-metadata test-sourcepatterns", phony = True)
    d.rule ("test", "all", "$(MAKE) test-cmm", "$(MAKE) test-klanguage", phony = True)
 
    d.clean_dir ("$(top_srcdir)/_build")  # objekty a vystupy testu

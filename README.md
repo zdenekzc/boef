@@ -34,4 +34,29 @@ cmm/cmm.bin $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I/-isystem/') \
    -I /abc/grm/grm --pasm out.asm button_output.cpp
 ```
 
+## klanguage - jazykova podpora C-- v KDevelopu
+
+```sh
+make test-klanguage          # parser, metadata a projektove masky
+sh tests/run-klanguage.sh    # sestavi plugin a otevre ukazkovy code.cmm
+make -C klanguage test-routing  # GUI test C-- / Clang routing v nove session
+```
+
+Pripony `.cmm`, `.tt` a puvodni `.easy` patri vzdy C--. Soubory `.cc` zustavaji
+ve vychozim stavu C++/Clang. V nastaveni projektu stranka **C-- Language**
+umoznuje zadat po jednom pravidlu na radek pro C-- zdroje `.cc`:
+
+```text
+cmm/
+legacy/**/*.cc
+!legacy/generated/
+```
+
+Masky se vyhodnocuji proti ceste relativni ke koreni projektu. Maska bez `/`
+se porovnava s nazvem souboru v libovolnem adresari, `*` plati v ramci adresare,
+`**` prochazi adresari a `!` oznacuje vylouceni. Rozhoduje nejkonkretnejsi
+shoda; pri stejne konkretnosti rozhoduje vylouceni. Po ulozeni se projekt
+znovu naparsuje. Globalni `.t` zamerne neni vyhrazena, protoze se v repozitari
+pouziva take pro vstupy Python prekladace `.t -> .cpp`.
+
 Popis jazyka C--: [LANGUAGE.md](LANGUAGE.md)

@@ -2,3 +2,6 @@
 CreatedFrom=
 Manager=KDevCustomBuildSystem
 Name=_project
+
+[easysupport]
+sourcePatterns=cmm-rules/

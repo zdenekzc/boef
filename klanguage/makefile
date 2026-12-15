@@ -34,10 +34,12 @@ OBJECTS += parsing/declarationbuilder.o
 OBJECTS += parsing/parser.o
 OBJECTS += parsing/visitor.o
 OBJECTS += parsing/contextbuilder.o
+OBJECTS += cmmfiles.o
+OBJECTS += projectconfig/sourcepatterns.o
 OBJECTS += note.o
 OBJECTS += navigation/navigationcontext.o
 OBJECTS += navigation/navigationwidget.o
-# OBJECTS += projectconfig/projectconfig.o
+OBJECTS += projectconfig/projectconfig.o
 OBJECTS += parsejob.o
 OBJECTS += highlighting/highlighting.o
 # OBJECTS += noteview.o
@@ -52,7 +54,7 @@ OBJECTS += completion/items.o
 OBJECTS += languagesupport_moc.o
 # OBJECTS += noteview_moc.o
 OBJECTS += highlighting/highlighting_moc.o
-# OBJECTS += projectconfig/projectconfig_moc.o
+OBJECTS += projectconfig/projectconfig_moc.o
 # OBJECTS += settings/settings_moc.o
 
 OBJECTS += easysupport_qrc.o
@@ -73,7 +75,7 @@ CXXFLAGS += -D HIGHLIGHTING
 CXXFLAGS += -D NAVIGATION
 CXXFLAGS += -D USE
 # CXXFLAGS += -D SETTINGS
-# CXXFLAGS += -D PROJECTCONFIG
+CXXFLAGS += -D PROJECTCONFIG
 # CXXFLAGS += -D NOTEVIEW
 # CXXFLAGS += -D USE_TRACE -D USE_DEMANGLE -D USE_BFD
 
@@ -114,6 +116,7 @@ LDFLAGS += $(shell pkg-config $(QT_MODULES) --libs)
 QT_LIBEXECDIR = $(shell pkg-config Qt6Core --variable=libexecdir)
 MOC = $(QT_LIBEXECDIR)/moc
 RCC = $(QT_LIBEXECDIR)/rcc
+UIC = $(QT_LIBEXECDIR)/uic
 # dnf install qt6-qtbase-devel qt6-qttools-devel
 
 # ---------------------------------------------------------------------------
@@ -129,6 +132,11 @@ highlighting/highlighting_moc.cpp : highlighting/highlighting.h
 
 projectconfig/projectconfig_moc.cpp : projectconfig/projectconfig.h
 	$(MOC) $^ -o $@
+
+projectconfig/ui_projectconfig.h : projectconfig/projectconfig.ui
+	$(UIC) $< -o $@
+
+projectconfig/projectconfig.o : projectconfig/ui_projectconfig.h
 
 settings/settings_moc.cpp : settings/settings.h
 	$(MOC) $^ -o $@
@@ -184,6 +192,16 @@ test-fedora :
 test-metadata :
 	python3 ../tests/test-klanguage-metadata.py
 
+test-sourcepatterns :
+	$(CXX) -std=c++17 -fPIC -I projectconfig projectconfig/sourcepatterns.cc \
+	   projectconfig/test-sourcepatterns.cc $(shell pkg-config Qt6Core --cflags --libs) \
+	   -o _sourcepatterns-test
+	./_sourcepatterns-test
+
+# GUI integracni test; neni soucasti beznych testu bez X session.
+test-routing :
+	../tests/test-klanguage-routing.sh
+
 # utils se do pluginu (shared) musi prelozit s -fPIC; hotova libutils.a
 # z root Makefile je bez -fPIC, proto si zdroje prekladame sami
 UTIL_OBJECTS = \
@@ -229,12 +247,12 @@ install : all
 
 # CLEAN
 
-CLEAN_FILES = *_moc.cpp *_factory.cpp *_qrc.cpp *.o *.so _parser-test
+CLEAN_FILES = *_moc.cpp *_factory.cpp *_qrc.cpp *.o *.so _parser-test _sourcepatterns-test
 CLEAN_FILES += completion/*.o
 CLEAN_FILES += highlighting/*.o highlighting/*_moc.cpp
 CLEAN_FILES += navigation/*.o
 CLEAN_FILES += parsing/*.o
-CLEAN_FILES += projectconfig/*.o projectconfig/*_moc.cpp
+CLEAN_FILES += projectconfig/*.o projectconfig/*_moc.cpp projectconfig/ui_projectconfig.h
 CLEAN_FILES += settings/*.o settings/*_moc.cpp
 CLEAN_FILES += _utils/*.o
 CLEAN_FILES += $(OBJECTS:.o=.d) $(UTIL_OBJECTS:.o=.d)
@@ -246,6 +264,6 @@ clean:
 clean-parser:
 	rm -f $(GENERATED) parsing/.parser.stamp
 
-.PHONY: all clean clean-parser parser test-parser test-fedora test-metadata
+.PHONY: all clean clean-parser parser test-parser test-fedora test-metadata test-sourcepatterns test-routing
 
 # ---------------------------------------------------------------------------

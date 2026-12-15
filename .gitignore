@@ -11,12 +11,14 @@ __pycache__/
 
 /klanguage/_library/
 /klanguage/_parser-test
+/klanguage/_sourcepatterns-test
 /klanguage/parsing/.parser.stamp
 /klanguage/*_factory.cpp
 /klanguage/*_moc.cpp
 /klanguage/*_qrc.cpp
 /klanguage/highlighting/*_moc.cpp
 /klanguage/projectconfig/*_moc.cpp
+/klanguage/projectconfig/ui_projectconfig.h
 /klanguage/settings/*_moc.cpp
 
 /_import/

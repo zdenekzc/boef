@@ -1,72 +1,73 @@
-/*****************************************************************************
- * Copyright (c) 2016 Sven Brauch <svenbrauch@gmail.com>                     *
- *                                                                           *
- * This program is free software; you can redistribute it and/or             *
- * modify it under the terms of the GNU General Public License as            *
- * published by the Free Software Foundation; either version 2 of            *
- * the License, or (at your option) any later version.                       *
- *                                                                           *
- * This program is distributed in the hope that it will be useful,           *
- * but WITHOUT ANY WARRANTY; without even the implied warranty of            *
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the             *
- * GNU General Public License for more details.                              *
- *                                                                           *
- * You should have received a copy of the GNU General Public License         *
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.     *
- *****************************************************************************
- */
-
 #include "projectconfig.h"
 #include "ui_projectconfig.h"
 
 #include <QIcon>
+#include <QPlainTextEdit>
+
+#include <interfaces/icore.h>
+#include <interfaces/iprojectcontroller.h>
 
 namespace Easy
 {
 
 EasyProjectConfig::EasyProjectConfig (KDevelop::IPlugin * self, const KDevelop::ProjectConfigOptions & options, QWidget * parent) :
     KDevelop::ConfigPage (self, nullptr, parent),
-    m_ui (new Ui::EasyProjectConfigUI )
+    m_ui (new Ui::EasyProjectConfigUI)
 {
-    m_configGroup = options.project->projectConfiguration()->group("easysupport");
+    m_configGroup = options.project->projectConfiguration()->group ("easysupport");
     m_project = options.project;
-    m_ui->setupUi(this);
+    m_ui->setupUi (this);
+    connect (m_ui->sourcePatterns, &QPlainTextEdit::textChanged,
+             this, &KDevelop::ConfigPage::changed);
 }
 
-EasyProjectConfig::~EasyProjectConfig()
+EasyProjectConfig::~EasyProjectConfig ()
 {
     delete m_ui;
 }
 
-void EasyProjectConfig::apply()
+void EasyProjectConfig::apply ()
 {
-    m_configGroup.writeEntry("interpreter", m_ui->pythonInterpreter->text());
+    QStringList patterns;
+    const QStringList lines = m_ui->sourcePatterns->toPlainText ().split (QLatin1Char ('\n'));
+    for (const QString & line : lines)
+    {
+        const QString pattern = line.trimmed ();
+        if (! pattern.isEmpty ()) patterns.append (pattern);
+    }
+
+    const QStringList previous = m_configGroup.readEntry ("sourcePatterns", QStringList ());
+    m_configGroup.writeEntry ("sourcePatterns", patterns);
+    m_configGroup.sync ();
+
+    if (patterns != previous && KDevelop::ICore::self ())
+        KDevelop::ICore::self ()->projectController ()->reparseProject (m_project, true, false);
 }
 
-void EasyProjectConfig::defaults()
+void EasyProjectConfig::defaults ()
 {
-    m_ui->pythonInterpreter->setText(QString());
+    m_ui->sourcePatterns->clear ();
 }
 
-void EasyProjectConfig::reset()
+void EasyProjectConfig::reset ()
 {
-    m_ui->pythonInterpreter->setText(m_configGroup.readEntry("interpreter"));
+    const QStringList patterns = m_configGroup.readEntry ("sourcePatterns", QStringList ());
+    m_ui->sourcePatterns->setPlainText (patterns.join (QLatin1Char ('\n')));
 }
 
-QString EasyProjectConfig::name() const
+QString EasyProjectConfig::name () const
 {
-    return i18n("Easy Language");
+    return i18n ("C-- Language");
 }
 
-QString EasyProjectConfig::fullName() const
+QString EasyProjectConfig::fullName () const
 {
-    return i18n("Easy Language Settings");
+    return i18n ("C-- Language Settings");
 }
 
-QIcon EasyProjectConfig::icon() const
+QIcon EasyProjectConfig::icon () const
 {
-    // return QIcon::fromTheme(QStringLiteral("folder-yellow"));
-    return QIcon::fromTheme(QStringLiteral("weather-clear"));
+    return QIcon::fromTheme (QStringLiteral ("text-x-c++src"));
 }
 
-} // end of namespace
+} // namespace Easy

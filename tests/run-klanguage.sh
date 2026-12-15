@@ -7,8 +7,8 @@ set -eu
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TOP_DIR=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 KLANGUAGE_DIR="$TOP_DIR/klanguage"
-PROJECT="$KLANGUAGE_DIR/__project/__project.kdev4"
-SOURCE="$KLANGUAGE_DIR/__project/code.cmm"
+PROJECT_DIR=${KLANGUAGE_PROJECT_DIR:-"$KLANGUAGE_DIR/__project"}
+SOURCE=${KLANGUAGE_SOURCE:-"$PROJECT_DIR/code.cmm"}
 JOBS=${JOBS:-4}
 
 # Na Fedore over RPM zavislosti drive, nez preklad skonci na chybejici hlavicce.
@@ -22,4 +22,6 @@ make -C "$KLANGUAGE_DIR" parser
 # odkud je pri spusteni nacte klanguage/start.
 make -C "$KLANGUAGE_DIR" -j"$JOBS" install
 
-exec "$KLANGUAGE_DIR/start" --project "$PROJECT" "$SOURCE" "$@"
+# --project v KDevelop 26 pouze vybere existujici session. Novy projekt se
+# otevre z pozicniho argumentu s adresarem obsahujicim .kdev4 soubor.
+exec "$KLANGUAGE_DIR/start" "$SOURCE" "$PROJECT_DIR" "$@"

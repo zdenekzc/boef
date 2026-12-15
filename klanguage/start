@@ -112,5 +112,5 @@ export QT_LOGGING_RULES="${QT_LOGGING_RULES:-*.debug=false;kdevplatform.shell.de
 export KDEV_CLANG_DISPLAY_DIAGS=1
 export KDEV_CLANG_DISPLAY_ARGS=1
 
-kdevelop $*
+exec kdevelop "$@"
 

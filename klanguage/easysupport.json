@@ -16,6 +16,7 @@
 
     "X-KDevelop-SupportedMimeTypes": [
         "text/x-cmm",
-        "text/x-easy"
+        "text/x-easy",
+        "text/x-c++src"
     ]
 }
