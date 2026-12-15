@@ -84,7 +84,7 @@ KDevelop::TopDUContext* EasyContextBuilder::newTopContext (const KDevelop::Range
    if (! file)
    {
       file = new KDevelop::ParsingEnvironmentFile (editor()->currentDocument());
-      file->setLanguage (KDevelop::IndexedString ("Easy"));
+      file->setLanguage (KDevelop::IndexedString ("Cmm"));
    }
    return new EasyTopDUContext (editor()->currentDocument(), range, file);
 }

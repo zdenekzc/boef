@@ -31,7 +31,7 @@ test-fedora-klanguage:
 	sh tests/test-fedora-klanguage.sh
 
 test-klanguage: test-fedora-klanguage
-	$(MAKE) -C klanguage test-parser
+	$(MAKE) -C klanguage test-parser test-metadata
 
 test-qview:
 	$(MAKE) -C qview test-qview

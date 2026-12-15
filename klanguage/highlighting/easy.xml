@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE language>
-<language name="Easy"
-          version="2"
-          style="easy"
+<language name="C--"
+          version="3"
+          style="cmm"
           indenter="cstyle"
           kateversion="5.0"
           section="Sources"
-          extensions="*.easy"
-          mimetype="text/x-easy"
+          extensions="*.easy;*.cmm;*.tt"
+          mimetype="text/x-easy;text/x-cmm"
           casesensitive="1"
           author="boef"
           license="GPL-2.0-or-later">

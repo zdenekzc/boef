@@ -181,6 +181,9 @@ test-parser : $(GENERATED) $(UTILS)/libutils.a
 test-fedora :
 	../tests/test-fedora-klanguage.sh
 
+test-metadata :
+	python3 ../tests/test-klanguage-metadata.py
+
 # utils se do pluginu (shared) musi prelozit s -fPIC; hotova libutils.a
 # z root Makefile je bez -fPIC, proto si zdroje prekladame sami
 UTIL_OBJECTS = \
@@ -216,7 +219,8 @@ install : all
 	mkdir -p $(LIBRARY_DIR)
 	cp $(LIBRARY) $(LIBRARY_DIR)
 	mkdir -p $(PACKAGE_DIR)
-	cp package-x-easy.xml $(PACKAGE_DIR)
+	rm -f $(PACKAGE_DIR)/package-x-easy.xml
+	cp package-x-cmm.xml $(PACKAGE_DIR)
 	mkdir -p $(SYNTAX_DIR)
 	cp highlighting/easy.xml $(SYNTAX_DIR)
 	cd $(PACKAGE_DIR)/../../.. ; update-mime-database share/mime
@@ -242,6 +246,6 @@ clean:
 clean-parser:
 	rm -f $(GENERATED) parsing/.parser.stamp
 
-.PHONY: all clean clean-parser parser test-parser test-fedora
+.PHONY: all clean clean-parser parser test-parser test-fedora test-metadata
 
 # ---------------------------------------------------------------------------

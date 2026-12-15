@@ -177,7 +177,7 @@ void EasyLanguageSupport::run ()
 
 QString EasyLanguageSupport::name () const
 {
-   return "Easy";
+   return "Cmm";
 }
 
 KDevelop::ParseJob * EasyLanguageSupport::createParseJob (const KDevelop::IndexedString & url)

@@ -94,7 +94,7 @@ void EasyParseJob::run (ThreadWeaver::JobPointer pointer, ThreadWeaver::Thread* 
    if (abortRequested ())
       return abortJob ();
 
-   static const KDevelop::IndexedString langString ("Easy");
+   static const KDevelop::IndexedString langString ("Cmm");
    if (! isUpdateRequired (langString))
    {
         note ("Already up to date " + document().str() );

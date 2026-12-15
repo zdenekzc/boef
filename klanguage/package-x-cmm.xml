@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+
+    <mime-type type="text/x-cmm">
+        <comment>C-- source</comment>
+        <sub-class-of type="text/x-c++src"/>
+        <glob pattern="*.cmm" weight="50"/>
+        <glob pattern="*.tt" weight="50"/>
+        <icon name="text-x-c++src"/>
+    </mime-type>
+
+    <!-- Zpetna kompatibilita s puvodnim nazvem jazykove podpory. -->
+    <mime-type type="text/x-easy">
+        <comment>C-- source (legacy Easy extension)</comment>
+        <sub-class-of type="text/x-c++src"/>
+        <glob pattern="*.easy"/>
+        <icon name="text-x-c++src"/>
+    </mime-type>
+
+</mime-info>

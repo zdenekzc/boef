@@ -8,7 +8,7 @@ TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TOP_DIR=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 KLANGUAGE_DIR="$TOP_DIR/klanguage"
 PROJECT="$KLANGUAGE_DIR/__project/__project.kdev4"
-SOURCE="$KLANGUAGE_DIR/__project/code.easy"
+SOURCE="$KLANGUAGE_DIR/__project/code.cmm"
 JOBS=${JOBS:-4}
 
 # Na Fedore over RPM zavislosti drive, nez preklad skonci na chybejici hlavicce.
