@@ -948,7 +948,7 @@ void ToInitCpp::send_stat (CmmItem * stat)
             if (stat->kind == simpleStat)
             {
                 CmmSimpleStat * simple_stat = stat->toSimpleStat ();
-                if (simple_stat->inner_expr->alt_connect != "")
+                if (simple_stat->inner_expr->alt_get ()->alt_connect != "")
                    skip = true;
             }
             */
@@ -956,7 +956,7 @@ void ToInitCpp::send_stat (CmmItem * stat)
             if (stat->kind == withStat)
             {
                 CmmWithStat * with_stat = stat->toWithStat ();
-                if (with_stat->inner_expr->alt_connect != "")
+                if (with_stat->inner_expr->alt_get ()->alt_connect != "")
                    skip = true;
             }
         }

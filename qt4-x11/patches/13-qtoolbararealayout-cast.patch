@@ -1,0 +1,11 @@
+--- a/src/gui/widgets/qtoolbararealayout.cpp
++++ b/src/gui/widgets/qtoolbararealayout.cpp
+@@ -59,7 +59,7 @@
+ {
+     if (skip())
+         return QSize(0, 0);
+-    return qSmartMinSize(static_cast<QWidgetItem*>(widgetItem));
++    return qSmartMinSize(static_cast<const QWidgetItem *>(widgetItem));
+ }
+ 
+ QSize QToolBarAreaLayoutItem::sizeHint() const

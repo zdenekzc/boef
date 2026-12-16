@@ -27,6 +27,32 @@ Dictionary <CmmClass *, bool> cmm_lib_alignas;          // class with alignas (.
 Dictionary <CmmClass *, bool> cmm_lib_named_member;   // class of struct { ... } name; in a class
 Dictionary <CmmClass *, CmmTemplateName *> cmm_lib_inst_name;
 Dictionary <CmmClass *, string> cmm_lib_inst_defaults;   // "\t" between them
+Dictionary <CmmClass *, bool> cmm_lib_defaulted_ctor;   // classes of headers with T () = default; (the member is left out)
+
+/* the class, or the template it is an instance of, declares T () = default; */
+bool cpp_lib_defaulted_ctor (CmmClass * cls)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr) return false;
+   if (cmm_lib_defaulted_ctor.contains (cls)) return true;
+   if (cmm_lib_inst_name.contains (cls))
+   {
+      CmmTemplateName * tn = cmm_lib_inst_name.get (cls);
+      CmmExpr * left = tn != nullptr ? tn->left : nullptr;
+      if (left != nullptr)
+         if (CmmCompoundName * cn = left->toCompoundName ()) left = cn->right;
+      CmmClass * pattern = left != nullptr && left->item_decl != nullptr ? left->item_decl->toClass () : nullptr;
+      if (pattern != nullptr)
+      {
+         if (cmm_lib_defaulted_ctor.contains (pattern)) return true;
+         CmmClass * full = complete_class (pattern);
+         if (full != nullptr && cmm_lib_defaulted_ctor.contains (full)) return true;
+      }
+   }
+   return false;
+}
+
+Dictionary <string, CmmTypedef *> cmm_lib_default_types;   // text of a default value that is a type => typedef of it
 
 /* friend bool operator== (...) declared in a class is a function of the enclosing namespace */
 static bool m_is_friend (CmmSimpleDecl * f)
@@ -197,7 +223,17 @@ public:
       {
          string nk = m_key (n, true);
          int ninx = find (nk);
-         if (ninx >= 0) r = code (ninx);
+         // the standard abbreviations of the templates std::allocator and std::basic_string (not
+         // candidates of a substitution themselves; the name with its arguments is one)
+         bool in_std = n->prefix != nullptr && n->prefix->kind == M_STD;
+         // std::ostream, std::istream, std::iostream (basic_ostream <char, char_traits <char> >):
+         // the whole name is one abbreviation, not a candidate of a substitution
+         if (in_std && (n->text == "basic_ostream" || n->text == "basic_istream" || n->text == "basic_iostream") &&
+             m_args_canon (n) == "IcSt11char_traitsIcEE")
+            return n->text == "basic_ostream" ? "So" : n->text == "basic_istream" ? "Si" : "Sd";
+         if (in_std && n->text == "allocator") r = "Sa";
+         else if (in_std && n->text == "basic_string") r = "Sb";
+         else if (ninx >= 0) r = code (ninx);
          else
          {
             if (n->prefix != nullptr)
@@ -280,6 +316,22 @@ static MNode * m_instance_name (CmmDecl * decl);
 static string m_class_text (CmmClass * cls);
 
 /* scope of a declaration (namespace, class) as a name; ok = false: cannot be written */
+Dictionary <CmmDecl *, string> cmm_lib_inline_ns;   // classes declared in an inline namespace => its name
+
+static MNode * m_scope (CmmScope * scope, bool & ok);
+
+/* the scope of a declaration; a class of an inline namespace (its declarations are in the
+   enclosing namespace for cmm) has the name of that namespace before its own */
+static MNode * m_decl_prefix (CmmDecl * decl, bool & ok)
+{
+   MNode * up = m_scope (decl->item_context, ok);
+   if (! cmm_lib_inline_ns.contains (decl)) return up;
+   MNode * n = m_new (M_NAME, nullptr);
+   n->text = cmm_lib_inline_ns.get (decl);
+   n->prefix = up;
+   return n;
+}
+
 static MNode * m_scope (CmmScope * scope, bool & ok)
 {
    if (scope == nullptr) return nullptr;
@@ -310,7 +362,7 @@ static MNode * m_scope (CmmScope * scope, bool & ok)
       }
       MNode * n = m_new (M_NAME, nullptr);
       n->text = m_class_text (cls);
-      n->prefix = m_scope (cls->item_context, ok);
+      n->prefix = m_decl_prefix (cls, ok);
       return n;
    }
    ok = false;
@@ -347,7 +399,7 @@ static MNode * m_decl_name (CmmDecl * decl)
    bool ok = true;
    MNode * n = m_new (M_NAME, nullptr);
    n->text = decl->toClass () != nullptr ? m_class_text (decl->toClass ()) : decl->item_name;
-   n->prefix = m_scope (decl->item_context, ok);
+   n->prefix = m_decl_prefix (decl, ok);
    if (! ok || n->text == "") return nullptr;
    // FILE of the built-in stdio.h: in glibc typedef struct _IO_FILE FILE (QFile::open (FILE *, ...))
    if (n->text == "FILE" && n->prefix == nullptr && decl->toClass () != nullptr) n->text = "_IO_FILE";
@@ -427,7 +479,21 @@ static MNode * m_spec (CmmItem * spec, int depth)
    CmmExpr * e = spec->toExpr ();
    if (e == nullptr) return nullptr;
    CmmTemplateName * tpl = e->toTemplateName ();
+   // (std::pair <const int, int>: the template name after the qualifier)
+   if (tpl == nullptr)
+      if (CmmCompoundName * qn = e->toCompoundName ())
+         if (qn->right != nullptr) tpl = qn->right->toTemplateName ();
    CmmDecl * d = tpl != nullptr ? m_name_decl (tpl->left) : m_name_decl (e);
+   // (an alias template with its arguments: the typedef made for this use, comp.cc)
+   if (tpl != nullptr && tpl->item_decl != nullptr)
+      if (CmmTypedef * at = tpl->item_decl->toTypedef ())
+         if (at->template_decl == nullptr) { d = at; tpl = nullptr; }
+   // (the instance this name denotes: with the arguments taken from the defaults -
+   // basic_string <char> is basic_string <char, char_traits <char>, allocator <char> >)
+   if (tpl != nullptr && tpl->item_decl != nullptr)
+      if (CmmClass * ic = tpl->item_decl->toClass ())
+         if (ic->template_decl == nullptr && cmm_lib_inst_name.contains (complete_class (ic)))
+            return m_decl_name (complete_class (ic));
    if (d == nullptr) return nullptr;
 
    if (CmmTypedef * td = d->toTypedef ())
@@ -473,7 +539,7 @@ static MNode * m_template_name (CmmClass * cls, CmmTemplateName * tpl, string de
    bool ok = true;
    MNode * n = m_new (M_NAME, nullptr);
    n->text = cls->item_name;
-   n->prefix = m_scope (cls->item_context, ok);
+   n->prefix = m_decl_prefix (cls, ok);
    if (! ok) return nullptr;
    n->has_args = true;
    for (CmmTemplateArg * a = tpl->template_args != nullptr ? tpl->template_args->first : nullptr; a != nullptr; a = a->next)
@@ -495,10 +561,28 @@ static MNode * m_template_name (CmmClass * cls, CmmTemplateName * tpl, string de
       string one = tab >= 0 ? defaults.substr (0, tab) : defaults;
       defaults = tab >= 0 ? defaults.substr (tab + 1) : string ("");
       if (one == "") return nullptr;
+      bool number = true;
       for (int i = 0; i < (int) one.length (); i ++)
-         if (one [i] < '0' || one [i] > '9') return nullptr;
-      MNode * arg = m_new (M_VALUE, nullptr);
-      arg->text = "Li" + one + "E";
+         if (one [i] < '0' || one [i] > '9') number = false;
+      MNode * arg = nullptr;
+      if (one == "true" || one == "false")
+      {
+         arg = m_new (M_VALUE, nullptr);
+         arg->text = one == "true" ? "Lb1E" : "Lb0E";
+      }
+      else if (number)
+      {
+         arg = m_new (M_VALUE, nullptr);
+         arg->text = "Li" + one + "E";
+      }
+      else
+      {
+         // a type (template <class T, class A = std::allocator <T> > class vector)
+         CmmTypedef * td = cmm_lib_default_types.contains (one) ? cmm_lib_default_types.get (one) : nullptr;
+         if (td == nullptr || td->type_spec == nullptr) return nullptr;
+         arg = m_type (td->type_spec, td->declarator, depth + 1);
+         if (arg == nullptr) return nullptr;
+      }
       n->kids.add (arg);
    }
    return n;
@@ -728,7 +812,22 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
    if (f->item_origin != nullptr) scope = f->item_origin;   // method defined outside of the class
    if (m_is_friend (f))
       for (int guard = 0; scope != nullptr && scope->toClass () != nullptr && guard < 20; guard ++)
-         scope = scope->item_context;
+      {
+         // (an instance of a class template is read in the global scope: the namespace of its
+         // template - friend bool operator == (...) of std::_Rb_tree_iterator <T> is std::operator ==)
+         CmmClass * fc = scope->toClass ();
+         CmmScope * up = scope->item_context;
+         if (cmm_lib_inst_name.contains (fc))
+         {
+            CmmTemplateName * tn = cmm_lib_inst_name.get (fc);
+            CmmExpr * left = tn != nullptr ? tn->left : nullptr;
+            if (left != nullptr)
+               if (CmmCompoundName * cn = left->toCompoundName ()) left = cn->right;
+            CmmClass * pattern = left != nullptr && left->item_decl != nullptr ? left->item_decl->toClass () : nullptr;
+            if (pattern != nullptr && pattern->item_context != nullptr) up = pattern->item_context;
+         }
+         scope = up;
+      }
    CmmClass * cls = scope != nullptr ? scope->toClass () : nullptr;
    bool ok = true;
    MNode * prefix = m_scope (scope, ok);
@@ -775,6 +874,19 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
       id = lowered != "" ? lowered : m_source_name (f->item_name);
    }
 
+   // the real libstdc++: the ABI tag of std::__cxx11::basic_string. A function whose result
+   // names a class with the tag, when no parameter (and no enclosing class) names one, has the
+   // tag after its own name: string LongToStr (long) is _Z9LongToStrB5cxx11l
+   if (cmm_imacros != "" && ! ctor && ! dtor && conv_type == nullptr && m_operator (f) == nullptr && f->type_spec != nullptr)
+   {
+      MNode * rt = m_spec (f->type_spec, 0);
+      bool tagged = rt != nullptr && (int) m_canon (rt).find ("7__cxx11") >= 0;
+      for (int i = 0; i < params.size () && tagged; i ++)
+         if ((int) m_canon (params.get (i)).find ("7__cxx11") >= 0) tagged = false;
+      if (tagged && prefix != nullptr && prefix->kind != M_STD && (int) m_key (prefix, false).find ("7__cxx11") >= 0) tagged = false;
+      if (tagged) id = id + "B5cxx11";
+   }
+
    Mangler m;
    string r = "_Z";
    if (prefix == nullptr) r = r + id;
@@ -787,6 +899,28 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
       r = r + "N" + (is_const && cls != nullptr ? string ("K") : string ("")) + (cls != nullptr ? ref : string ("")) + p + id + "E";
    }
    return r + m.params (params);
+}
+
+/* the symbol of a variable of a library header declared in a namespace (extern ostream cout; of
+   namespace std is _ZSt4cout); a variable of the global namespace has its own name */
+string cpp_lib_var_symbol (CmmDecl * decl)
+{
+   if (decl == nullptr) return "";
+   bool ok = true;
+   MNode * prefix = m_scope (decl->item_context, ok);
+   // the ABI tag of std::__cxx11::basic_string: a variable whose type names a class with the tag
+   // has it after its name, and so a symbol of C++ also in the global namespace
+   // (string last_error_msg; is _Z14last_error_msgB5cxx11)
+   string tag = "";
+   if (CmmSimpleDecl * sd = decl->toSimpleDecl ())
+      if (sd->type_spec != nullptr)
+         if (MNode * vt = m_spec (sd->type_spec, 0))
+            if ((int) m_canon (vt).find ("7__cxx11") >= 0) tag = "B5cxx11";
+   if (! ok || prefix == nullptr) return tag != "" ? "_Z" + m_source_name (decl->item_name) + tag : decl->item_name;
+   if (prefix->kind == M_STD) return "_ZSt" + m_source_name (decl->item_name) + tag;
+   Mangler m;
+   bool nested = false;
+   return "_ZN" + m.name (prefix, nested) + m_source_name (decl->item_name) + tag + "E";
 }
 
 /* ======================================================================
@@ -1048,6 +1182,8 @@ static bool ll_simple (CmmSimpleType * t, LibField & f)
 
 static LibLayout * ll_instance (CmmClass * cls, CmmTemplateName * tpl, int depth);
 
+static CmmClass * ll_current_class = nullptr;   // the class whose layout is being computed (cpp_lib_layout)
+
 static bool ll_spec (CmmItem * spec, LibField & f, int depth)
 {
    if (spec == nullptr || depth > 40) return false;
@@ -1080,6 +1216,49 @@ static bool ll_spec (CmmItem * spec, LibField & f, int depth)
                }
             }
       d = tpl != nullptr ? m_name_decl (tpl->left) : m_name_decl (e);
+      // (an alias template with its arguments: the typedef made for this use, comp.cc)
+      if (tpl != nullptr && tpl->item_decl != nullptr)
+         if (CmmTypedef * at = tpl->item_decl->toTypedef ())
+            if (at->template_decl == nullptr) d = at;
+      // T::name with a typedef T of a class whose members were not known when the name was read
+      // (typedef typename traits_type::state_type __state_type; of std::basic_filebuf <char>,
+      // traits_type is the specialization std::char_traits <char>): the member of that class
+      if (d == nullptr && tpl == nullptr)
+         if (CmmCompoundName * cn = e->toCompoundName ())
+            if (cn->left != nullptr && cn->right != nullptr && cn->right->kind == simpleName && cn->left->item_decl != nullptr)
+            {
+               CmmClass * oc = cn->left->item_decl->toClass ();
+               CmmTypedef * lt = cn->left->item_decl->toTypedef ();
+               // (the name was bound to the typedef of the template itself, typedef _Traits
+               // traits_type: the typedef of the same name of the instance whose layout is computed)
+               if (lt != nullptr && ll_current_class != nullptr && ll_current_class->members != nullptr && lt->item_context != nullptr)
+                  if (CmmClass * owner = lt->item_context->toClass ())
+                     if (owner->template_decl != nullptr)
+                        for (CmmItem * item = ll_current_class->members->first; item != nullptr; item = item->next)
+                           if (CmmTypedef * it = item->toTypedef ())
+                              if (it->item_name == lt->item_name) { lt = it; break; }
+               for (int guard = 0; oc == nullptr && lt != nullptr && guard < 10; guard ++)
+               {
+                  if (lt->item_type != nullptr && ! is_pointer_type (lt->item_type)) oc = class_of_type (lt->item_type);
+                  if (oc != nullptr) break;
+                  CmmExpr * te = lt->type_spec != nullptr ? lt->type_spec->toExpr () : nullptr;
+                  CmmTemplateName * tt = te != nullptr ? te->toTemplateName () : nullptr;
+                  CmmDecl * nd = tt != nullptr ? tt->item_decl : (te != nullptr ? m_name_decl (te) : nullptr);
+                  if (nd == nullptr) break;
+                  oc = nd->toClass ();
+                  lt = nd->toTypedef ();
+               }
+               oc = complete_class (oc);
+               string want = get_simple_name (cn->right);
+               for (int depth2 = 0; oc != nullptr && oc->members != nullptr && d == nullptr && depth2 < 10; depth2 ++)
+               {
+                  for (CmmItem * item = oc->members->first; item != nullptr && d == nullptr; item = item->next)
+                     if (CmmDecl * md = item->toDecl ())
+                        if (md->item_name == want && (md->toTypedef () != nullptr || md->toClass () != nullptr || md->toEnum () != nullptr))
+                           d = md;
+                  break;
+               }
+            }
    }
    if (d == nullptr) return false;
 
@@ -1282,9 +1461,17 @@ static CmmClass * ll_base_class (CmmBaseItem * b)
       CmmTypedef * td = d->toTypedef ();
       if (td == nullptr || td->type_spec == nullptr) break;
       if (td->declarator != nullptr && td->declarator->toBasicDeclarator () == nullptr) return nullptr;
+      // a typedef of an instance of a template (struct _Alloc_hider : allocator_type of
+      // std::basic_string, allocator_type is std::allocator <char>): the instance
+      if (td->item_type != nullptr)
+         if (CmmClass * tc = class_of_type (td->item_type))
+            if (tc->template_decl == nullptr && ! is_pointer_type (td->item_type)) return complete_class (tc);
       CmmExpr * te = td->type_spec->toExpr ();
       if (te == nullptr) return nullptr;
       CmmTemplateName * tt = te->toTemplateName ();
+      if (tt != nullptr && tt->item_decl != nullptr)
+         if (CmmClass * ic = tt->item_decl->toClass ())
+            if (ic->template_decl == nullptr) return complete_class (ic);
       d = tt != nullptr ? m_name_decl (tt->left) : m_name_decl (te);
    }
    return d != nullptr ? complete_class (d->toClass ()) : nullptr;
@@ -1363,6 +1550,7 @@ public:
       // bases: the primary base (first polymorphic one) shares the vptr at offset 0
       CmmClass * primary = nullptr;
       LibLayout * primary_layout = nullptr;
+      bool has_vbase = false;
       Sequence <LibLayout *> base_layouts;
       if (cls->base_list != nullptr)
          for (CmmBaseItem * b = cls->base_list->first; b != nullptr; b = b->next)
@@ -1370,7 +1558,7 @@ public:
             CmmClass * bc = ll_base_class (b);
             LibLayout * bl = bc != nullptr ? ll_instance (bc, b->from_cls->toTemplateName (), 0) : nullptr;
             base_layouts.add (bl);
-            if (b->a_virtual || bl == nullptr || bl->state != LL_OK)
+            if (bl == nullptr || bl->state != LL_OK)
             {
                fail = true;
                string bname = get_simple_name (b->from_cls);
@@ -1382,11 +1570,13 @@ public:
                if (! b->a_virtual && bl != nullptr && bl->why != "") why = why + ": " + bl->why;
                return;
             }
-            if (primary == nullptr && bl->polymorphic) { primary = bc; primary_layout = bl; }
+            if (b->a_virtual) has_vbase = true;
+            if (bl->vbases.size () > 0) has_vbase = true;
+            if (primary == nullptr && bl->polymorphic && ! b->a_virtual) { primary = bc; primary_layout = bl; }
             l->pod = false;
             if (bl->nontrivial) l->nontrivial = true;
          }
-      bool own_virtual = false;
+      bool own_virtual = has_vbase;   // (a class with a virtual base has a pointer to its virtual table)
       if (cls->members != nullptr)
          for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
             if (CmmSimpleDecl * m = item->toSimpleDecl ())
@@ -1397,7 +1587,7 @@ public:
          l->polymorphic = true;
          l->bases.add (primary);
          l->base_offsets.add (0);
-         dsize = pl->dsize;
+         dsize = pl->nvsize >= 0 ? pl->nvsize : pl->dsize;
          l->align = pl->align;
          l->empty = false;
       }
@@ -1417,6 +1607,7 @@ public:
             LibLayout * bl = base_layouts.get (base_inx);
             base_inx ++;
             if (bc == primary) continue;
+            if (b->a_virtual) continue;   // (at the end of the object, after the members)
             // (a class derived from a class with a destructor or a copy constructor has them
             // too: QStringList : QList <QString>)
             if (bl->nontrivial) l->nontrivial = true;
@@ -1424,7 +1615,7 @@ public:
             if (! bl->empty)
             {
                offset = ll_round (dsize, bl->align);
-               dsize = offset + bl->dsize;
+               dsize = offset + (bl->nvsize >= 0 ? bl->nvsize : bl->dsize);
                if (bl->align > l->align) l->align = bl->align;
                l->empty = false;
             }
@@ -1534,6 +1725,36 @@ public:
                      field (cd, m->type_spec, cd->declarator, cd->width, is_public);
          }
       if (fail) return;
+      // virtual bases: those of the bases (in the order of the bases) and the direct ones, each
+      // once, after the non-virtual part
+      if (has_vbase && cls->base_list != nullptr)
+      {
+         l->nvsize = dsize;
+         int bi = 0;
+         for (CmmBaseItem * b = cls->base_list->first; b != nullptr; b = b->next, bi ++)
+         {
+            CmmClass * bc = ll_base_class (b);
+            LibLayout * bl = base_layouts.get (bi);
+            Sequence <CmmClass *> add;
+            for (int k = 0; k < bl->vbases.size (); k ++) add.add (bl->vbases.get (k));
+            if (b->a_virtual) add.add (bc);
+            for (int k = 0; k < add.size (); k ++)
+            {
+               CmmClass * vc = complete_class (add.get (k));
+               bool known = false;
+               for (int q = 0; q < l->vbases.size (); q ++) if (l->vbases.get (q) == vc) known = true;
+               if (known) continue;
+               LibLayout * vl = cpp_lib_layout (vc);
+               if (vl == nullptr || vl->state != LL_OK) { fail = true; why = "virtual base " + vc->item_name; return; }
+               long voff = ll_round (dsize, vl->align);
+               dsize = voff + (vl->nvsize >= 0 ? vl->nvsize : vl->dsize);
+               if (vl->align > l->align) l->align = vl->align;
+               l->vbases.add (vc);
+               l->vbase_offsets.add (voff);
+            }
+         }
+         l->empty = false;
+      }
       l->dsize = l->pod ? ll_round (dsize > 0 ? dsize : 1, l->align) : dsize;
       l->size = ll_round (dsize > 0 ? dsize : 1, l->align);
       if (l->empty) { l->dsize = 0; l->size = 1; }
@@ -1546,12 +1767,38 @@ LibLayout * cpp_lib_layout (CmmClass * cls)
    cls = complete_class (cls);
    if (cls == nullptr || cls->members == nullptr) return nullptr;
    if (lib_layouts.contains (cls) && lib_layouts.get (cls) != nullptr) return lib_layouts.get (cls);
+   // an instance of QBasicAtomicInteger <T> or QBasicAtomicPointer <T> made as a class (the base
+   // of QAtomicInt, the member ref of QBrushData): its member is a std::atomic <T>, nothing cmm
+   // can read - the object is the integer itself, its size is the one of its typedef Type
+   if (cls->item_name.substr (0, 20) == "QBasicAtomicInteger_" || cls->item_name.substr (0, 20) == "QBasicAtomicPointer_")
+   {
+      long known = -1;
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmTypedef * td = item->toTypedef ())
+            if (td->item_name == "Type" && td->item_type != nullptr)
+               known = is_pointer_type (td->item_type) ? 8 : c_type_size (td->item_type);
+      if (known == 1 || known == 2 || known == 4 || known == 8)
+      {
+         LibLayout * k = new LibLayout;
+         k->state = LL_OK;
+         k->size = known;
+         k->align = known;
+         k->dsize = known;
+         k->pod = false;
+         k->empty = false;
+         lib_layouts.store (cls, k);
+         return k;
+      }
+   }
    LibLayout * l = new LibLayout;
    lib_layouts.store (cls, l);
    l->state = LL_FAILED;   // (a class that contains itself)
    LibLayoutBuilder b;
    b.l = l;
+   CmmClass * ll_save = ll_current_class;
+   ll_current_class = cls;
    b.run (cls);
+   ll_current_class = ll_save;
    l->state = b.fail ? LL_FAILED : LL_OK;
    l->why = b.why;
    if (b.fail && b.incomplete)

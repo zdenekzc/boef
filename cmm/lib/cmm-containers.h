@@ -10,12 +10,16 @@
 #define CMM_CONTAINERS_H
 
 #include <string.h>
-#if defined (__CMM_RC_STRING__)   /* string jako trida nad cm_string (lib/cmm-string-rc.h) */
+#if defined (__CMM_REAL_STD__)
+/* the real libstdc++ (cmm.bin -imacros ... --lib-headers): string is std::string of the header
+   <string> that the source includes itself - no class of C-- and nothing of this file */
+#elif defined (__CMM_RC_STRING__)   /* string jako trida nad cm_string (lib/cmm-string-rc.h) */
 #include "cmm-string-rc.h"
 #else   /* --plain-string: string s vlastnim polem znaku (lib/cmm-string.h) */
 #include "cmm-string.h"
 #endif
 
+#ifndef __CMM_REAL_STD__
 using namespace std;
 
 /* hash klice Dictionary - pretizeni podle typu klice */
@@ -39,6 +43,8 @@ static inline long cm_hash_key (const void * p)
    unsigned long h = ((unsigned long) p >> 3) * 2654435761UL;
    return (long) (h & 0x3fffffffffffffffUL);
 }
+
+#endif /* __CMM_REAL_STD__ */
 
 /* --lib-headers (the source is compiled together with code of g++): Sequence and Dictionary are
    the classes of the headers of the program (utils/containers.h: over std::deque and std::map),

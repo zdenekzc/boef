@@ -1,0 +1,21 @@
+--- a/src/gui/kernel/qboxlayout.cpp
++++ b/src/gui/kernel/qboxlayout.cpp
+@@ -63,6 +63,7 @@
+ 
+ struct QBoxLayoutItem
+ {
++    QBoxLayoutItem() : item(0), stretch(0), magic(false) { }
+     QBoxLayoutItem(QLayoutItem *it, int stretch_ = 0)
+         : item(it), stretch(stretch_), magic(false) { }
+     ~QBoxLayoutItem() { delete item; }
+@@ -987,7 +988,9 @@
+     addChildLayout(layout);
+     if (index < 0)                                // append
+         index = d->list.count();
+-    QBoxLayoutItem *it = new QBoxLayoutItem(layout, stretch);
++    QBoxLayoutItem *it = new QBoxLayoutItem();
++    it->item = layout;
++    it->stretch = stretch;
+     d->list.insert(index, it);
+     invalidate();
+ }

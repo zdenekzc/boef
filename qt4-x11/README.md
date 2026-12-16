@@ -7,13 +7,17 @@ trees are not committed.
 
 ## Current state
 
-- `cmm --lib-headers --lib-inline --pasm` compiles every object; there are no reference or fallback
-  objects made by g++.
-- `QObject`, `QWidget`, `QApplication`, `QTreeView`, and `QTextEdit` are compiled successfully.
-- `QString`, `QByteArray`, `QCoreApplication`, `QApplication X11`, and `QWidget X11` also compile.
-- `cminirt` is compiled by cmm too. The final link is intended to use `ld`, not a gcc/g++ driver.
-- This is still work in progress: `qmotifdnd_x11.cpp` needs further source adjustments and the final
-  X11 link is not complete. Several unrelated dialogs/widgets remain uncompiled.
+- `cmm --lib-headers --lib-inline --pasm` compiles every object in the default set; there are no
+  reference or fallback objects made by g++. The current result is **224 OK, 0 FAIL**.
+- `QObject`, `QWidget`, `QApplication`, `QTreeView`, `QTextEdit`, `QString`, `QByteArray`,
+  `QCoreApplication`, `QTextDocument`, `QBoxLayout`, and the X11 sources compile successfully.
+- `cminirt`, `QBasicAtomicInt::ref/deref`, `QListData::shared_null`, and a small `cmm_support.cpp`
+  with explicit template instantiations are compiled by cmm too. The final link is intended to use
+  `ld`, not a gcc/g++ driver.
+- The final X11 link is **not complete yet**: template methods and other Qt sources are still
+  missing, so `test-widgets.sh` remains a development target and does not pass.
+- A separate full-source experiment covers 362 files and currently gives **262 OK, 100 FAIL**.
+  Its result is in `_build/qt4-x11/full-cmm-classes.txt`; it is not used by the default build.
 - `QString::sprintf` and `QString::vsprintf` currently return an empty string because cmm does not yet
   implement `va_start` / `va_arg`. This is a deliberate documented limitation, not working varargs.
 
@@ -28,6 +32,11 @@ sh qt4-x11/setup.sh
 sh qt4-x11/cmm-compile.sh corelib/kernel/qobject.cpp
 sh qt4-x11/cmm-compile.sh gui/kernel/qwidget.cpp
 JOBS=2 bash qt4-x11/build-cmm-classes.sh
+REUSE=2 bash qt4-x11/build-cmm-classes.sh   # keep successful objects, add/retry sources
+# Optional full-source experiment:
+CMM_SOURCES_FILE=$PWD/qt4-x11/cmm-sources-full.txt \
+CMM_RESULT=$PWD/_build/qt4-x11/full-cmm-classes.txt \
+  REUSE=2 bash qt4-x11/build-cmm-classes.sh
 # test-widgets.sh is a development target; it does not pass yet.
 ```
 

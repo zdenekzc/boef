@@ -1621,31 +1621,13 @@ CmmItem::CmmItem () :
    item_name (""),
    item_type (NULL),
    item_decl (NULL),
-   expr_alias (""),
    constructor_flag (false),
    destructor_flag (false),
    type_flag (false),
    move_statement (false),
    skip_code (false),
    move_variable (false),
-   alt_assign (""),
-   alt_assign_param (""),
-   alt_assign_index (0),
-   alt_display (""),
-   alt_read (""),
-   alt_store (""),
-   alt_read_json (""),
-   alt_write_json (""),
-   alt_read_xml (""),
-   alt_write_xml (""),
-   alt_connect_expr (NULL),
-   alt_connect_owner (false),
-   alt_connect_from (""),
-   alt_connect_overload (""),
-   alt_connect_signal (""),
-   alt_connect_cls (""),
-   alt_connect (""),
-   extra_assign (false)
+   alt_info (NULL)
 {
       kind = itemKind;
 }
@@ -1948,6 +1930,7 @@ CmmExpr::CmmExpr () :
    not_propagated (false),
    allocated_text (false),
    in_postfix (false),
+   extra_assign (false),
    cpp_state (0),
    cpp_func (NULL),
    cpp_member (false),
@@ -4108,31 +4091,13 @@ void CmmItem::properties (PropertyIfc * prop)
    prop->add_string ("item_name", this->item_name);
    prop->add_pointer ("item_type", this->item_type);
    prop->add_pointer ("item_decl", this->item_decl);
-   prop->add_string ("expr_alias", this->expr_alias);
    prop->add_bool ("constructor_flag", this->constructor_flag);
    prop->add_bool ("destructor_flag", this->destructor_flag);
    prop->add_bool ("type_flag", this->type_flag);
    prop->add_bool ("move_statement", this->move_statement);
    prop->add_bool ("skip_code", this->skip_code);
    prop->add_bool ("move_variable", this->move_variable);
-   prop->add_string ("alt_assign", this->alt_assign);
-   prop->add_string ("alt_assign_param", this->alt_assign_param);
-   prop->add_int ("alt_assign_index", this->alt_assign_index);
-   prop->add_string ("alt_display", this->alt_display);
-   prop->add_string ("alt_read", this->alt_read);
-   prop->add_string ("alt_store", this->alt_store);
-   prop->add_string ("alt_read_json", this->alt_read_json);
-   prop->add_string ("alt_write_json", this->alt_write_json);
-   prop->add_string ("alt_read_xml", this->alt_read_xml);
-   prop->add_string ("alt_write_xml", this->alt_write_xml);
-   prop->add_pointer ("alt_connect_expr", this->alt_connect_expr);
-   prop->add_bool ("alt_connect_owner", this->alt_connect_owner);
-   prop->add_string ("alt_connect_from", this->alt_connect_from);
-   prop->add_string ("alt_connect_overload", this->alt_connect_overload);
-   prop->add_string ("alt_connect_signal", this->alt_connect_signal);
-   prop->add_string ("alt_connect_cls", this->alt_connect_cls);
-   prop->add_string ("alt_connect", this->alt_connect);
-   prop->add_bool ("extra_assign", this->extra_assign);
+   prop->add_unknown ("alt_info");
 }
 
 void CmmItem::subitems (TreeIfc * tree)
@@ -4471,6 +4436,7 @@ void CmmExpr::properties (PropertyIfc * prop)
    prop->add_bool ("not_propagated", this->not_propagated);
    prop->add_bool ("allocated_text", this->allocated_text);
    prop->add_bool ("in_postfix", this->in_postfix);
+   prop->add_bool ("extra_assign", this->extra_assign);
    prop->add_int ("cpp_state", this->cpp_state);
    prop->add_pointer ("cpp_func", this->cpp_func);
    prop->add_bool ("cpp_member", this->cpp_member);

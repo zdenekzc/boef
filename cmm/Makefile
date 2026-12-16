@@ -225,6 +225,9 @@ test-ti: cmm.bin
 test-lib-headers: cmm.bin
 	sh test-lib-headers.sh
 
+test-libstdcxx: cmm.bin
+	sh test-libstdcxx.sh
+
 test-lib-source: cmm.bin
 	sh test-lib-source.sh
 
@@ -253,4 +256,4 @@ clean:
 	- rm -rf $(BUILD)
 	test -z "$(CLEAN_FILES)" || rm -f $(CLEAN_FILES)
 
-.PHONY: all clean FORCE parser test-self test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-lib-source test-qt-lib test-qt-headers quick
+.PHONY: all clean FORCE parser test-self test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-lib-source test-qt-lib test-qt-headers quick

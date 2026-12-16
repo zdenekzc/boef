@@ -699,6 +699,10 @@ void dump_run (CmmCompiler * parser, CmmItemSect * decl_list, DumpOptions * opt,
 
    ====================================================================== */
 
+/* the names of the enums of the program (--lib-headers; stored by the parser, on_enum): an
+   argument of a template that is an enum has no constructor and no destructor */
+Dictionary <string, bool> tpl_enum_names;
+
 class ToLowered : public ToCpp
 {
 public:
@@ -900,6 +904,10 @@ public:
    {
       if (a == "") return false;
       if (a [a.length () - 1] == '*') return true;
+      // (an enum - Sequence <OutputStyle>: by its name, with or without the names of its scopes)
+      if (tpl_enum_names.contains (a)) return true;
+      size_t colons = a.rfind ("::");
+      if (colons != string::npos && tpl_enum_names.contains (a.substr (colons + 2))) return true;
       string first = a;
       size_t sp = first.find (' ');
       if (sp != string::npos) first = first.substr (0, sp);

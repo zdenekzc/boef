@@ -369,28 +369,6 @@ bool is_lvalue_expr (CmmExpr * expr)
           k == indexExpr || k == derefExpr || k == thisExpr;
 }
 
-/* hodnota vyrazu je ulozena jinde (l-hodnota, vysledek reference) - kopie objektu
-   s retezci ji musi zkopirovat (cm_copy); jinak je to docasna hodnota, ktera se presune */
-bool aliases_storage (CmmExpr * expr)
-{
-   if (expr == nullptr) return false;
-   if (is_lvalue_expr (expr)) return true;
-   if (CmmSubexprExpr * sub = expr->toSubexprExpr ()) return aliases_storage (sub->param);
-   if (expr->kind == condExpr)
-   {
-      CmmBinaryExpr * c = expr->toBinaryExpr ();
-      CmmAssignmentExpr * ce = expr->toAssignmentExpr ();
-      if (ce != nullptr && ce->middle != nullptr)
-         return aliases_storage (ce->middle) || aliases_storage (c->right);
-   }
-   if (CmmCallExpr * call = expr->toCallExpr ())
-   {
-      CmmSimpleDecl * d = called_decl (call);
-      if (d != nullptr && returns_ref (d)) return true;
-   }
-   return false;
-}
-
 bool member_needs (CmmClass * cls, bool ctor)
 {
    if (cls->members != nullptr)
@@ -455,7 +433,7 @@ bool needs_ctor (CmmClass * cls)
       cls->needs_ctor_flag = 1;
       Sequence <CmmSimpleDecl *> list;
       constructors (cls, list);
-      bool r = list.size () > 0 || has_vptr (cls) || needs_ctor (base_class (cls)) || member_needs (cls, true);
+      bool r = list.size () > 0 || has_vptr (cls) || (cmm_lib_main != "" && cpp_root_class_common (cls) != nullptr) || needs_ctor (base_class (cls)) || member_needs (cls, true);
       cls->needs_ctor_flag = r ? 2 : 1;
    }
    return cls->needs_ctor_flag == 2;
@@ -1333,6 +1311,29 @@ CmmSimpleDecl * called_decl (CmmCallExpr * call)
    return convSimpleDecl (decl);
 }
 
+/* The value is stored elsewhere (an l-value or a reference result), so object
+   values must be copied rather than moved. Shared by the pasm backend; the
+   other generators keep their own entry points. */
+bool aliases_storage (CmmExpr * expr)
+{
+   if (expr == nullptr) return false;
+   if (is_lvalue_expr (expr)) return true;
+   if (CmmSubexprExpr * sub = expr->toSubexprExpr ()) return aliases_storage (sub->param);
+   if (expr->kind == condExpr)
+   {
+      CmmBinaryExpr * c = expr->toBinaryExpr ();
+      CmmAssignmentExpr * ce = expr->toAssignmentExpr ();
+      if (ce != nullptr && ce->middle != nullptr)
+         return aliases_storage (ce->middle) || aliases_storage (c->right);
+   }
+   if (CmmCallExpr * call = expr->toCallExpr ())
+   {
+      CmmSimpleDecl * d = called_decl (call);
+      if (d != nullptr && returns_ref (d)) return true;
+   }
+   return false;
+}
+
 /* ======================================================================
 
    Celociselne konstanty (prvni faze, drive const_value v instr-asm.cc
@@ -1403,7 +1404,12 @@ long long char_literal (string text)
 bool is_const_spec (CmmExpr * type)
 {
    if (type == nullptr) return false;
-   if (CmmDeclSpec * d = type->toDeclSpec ()) type = d->type_spec == nullptr ? nullptr : d->type_spec->toExpr ();
+   // (static static const T x: the text of an instance of a template writes the specifier twice)
+   for (int guard = 0; guard < 5 && type != nullptr && type->toDeclSpec () != nullptr; guard ++)
+   {
+      CmmDeclSpec * d = type->toDeclSpec ();
+      type = d->type_spec == nullptr ? nullptr : d->type_spec->toExpr ();
+   }
    return type != nullptr && type->toConstSpecifier () != nullptr;
 }
 
@@ -1617,6 +1623,40 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
                }
       return true;
    }
+   // static_cast <size_type> (- 1) (std::string::npos of libstdc++): the value, for a type of 8 bytes
+   if (kind == modernCastExpr && cmm_lib_main != "")
+      if (CmmModernCastExpr * mc = expr->toModernCastExpr ())
+         if (mc->param != nullptr && ! is_real_type (mc->param->item_type) &&
+             (expr->item_type == nullptr || (! is_real_type (expr->item_type) && c_type_size (expr->item_type) == 8)))
+            return const_int_value (mc->param, v, sizes);
+   // --lib-headers (the static data of moc): offsetof (T, member), that is __builtin_offsetof,
+   // and a conversion written as a call of an integer type, qptrdiff (n)
+   if (kind == callExpr && cmm_lib_main != "")
+      if (CmmCallExpr * call = expr->toCallExpr ())
+         if (call->left != nullptr && call->param_list != nullptr && call->param_list->first != nullptr)
+         {
+            CmmItem * p1 = call->param_list->first;
+            CmmItem * p2 = p1->next;
+            CmmName * ln = call->left->toName ();
+            if (ln != nullptr && ln->toSimpleName () != nullptr && ln->toSimpleName ()->id == "__builtin_offsetof")
+            {
+               if (p2 == nullptr || p2->next != nullptr || p1->toExpr () == nullptr || p2->toExpr () == nullptr) return false;
+               CmmExpr * te = p1->toExpr ();
+               CmmClass * cls = complete_class (convClass (te->item_decl));
+               if (cls == nullptr) cls = complete_class (class_of_type (te->item_type));
+               CmmSimpleName * mn = p2->toExpr ()->toSimpleName ();
+               if (cls == nullptr || mn == nullptr) return false;
+               CmmSimpleDecl * f = field_by_name (cls, mn->id);
+               if (f == nullptr || ! is_field (f)) return false;
+               v = c_field_offset (f);
+               return v >= 0;
+            }
+            if (ln != nullptr && p2 == nullptr && p1->toExpr () != nullptr && ln->item_decl != nullptr)
+               if (CmmTypedef * td = ln->item_decl->toTypedef ())
+                  if (td->item_type != nullptr && ! is_real_type (td->item_type) && ! is_pointer_type (td->item_type) &&
+                      class_of_type (td->item_type) == nullptr && c_type_size (td->item_type) == 8)
+                     return const_int_value (p1->toExpr (), v, sizes);
+         }
    // c ? a : b with a constant condition: the value of the branch selected
    // (Q_DECLARE_TYPEINFO (QColor, QT_VERSION >= ... ? Q_MOVABLE_TYPE : Q_RELOCATABLE_TYPE))
    if (kind == condExpr)
@@ -1880,7 +1920,8 @@ long c_field_offset (CmmSimpleDecl * field)
             return unit_off;   // bit field: the unit it is read and written through (generator)
          if (off < 0)
             error ("Member " + field->item_name + " of the class " + fc->item_name +
-                   " of a library header: its place in the object is not known (bit field or class without a layout)");
+                   " of a library header: its place in the object is not known (bit field or class without a layout" +
+                   (cpp_lib_layout (fc) != nullptr && cpp_lib_layout (fc)->why != "" ? ": " + cpp_lib_layout (fc)->why : string ("")) + ")");
          return off;
       }
    return field->layout_offset;
@@ -1963,7 +2004,14 @@ static string tpl_simple_text (CmmSimpleType * st)
 static string tpl_type_text (CmmType * t, bool top)
 {
    if (t == nullptr) return "";
-   if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) return tpl_type_text (r->type_from, top);
+   if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ())
+   {
+      // (the real libstdc++: a reference as an argument of a template stays one -
+      // _Deque_iterator <T, T &, T *>: its operator * returns the second argument)
+      string s = tpl_type_text (r->type_from, top && ! (cmm_lib_main != "" && cmm_imacros != ""));
+      if (! top && s != "" && cmm_lib_main != "" && cmm_imacros != "") return s + " &";
+      return s;
+   }
    if (CmmPointerDeclarator * p = t->toPointerDeclarator ())
    {
       string s = tpl_type_text (p->type_from, false);
@@ -1990,13 +2038,37 @@ static string tpl_type_text (CmmType * t, bool top)
       {
          string s = "";
          if (CmmSimpleDecl * sd = a->value != nullptr ? a->value->toSimpleDecl () : nullptr)
-            s = tpl_type_text (sd->item_type != nullptr ? sd->item_type : sd->type_spec, false);
+         {
+            CmmType * at = sd->item_type != nullptr ? sd->item_type : sd->type_spec;
+            // (--lib-headers) an argument that is a template with arguments not known yet
+            // (std::allocator <std::pair <const _Key, _Tp> > in a pattern): its type is the
+            // template itself - the text as it is written, with the arguments
+            if (cmm_lib_main != "" && sd->item_type != nullptr && sd->type_spec != nullptr)
+               if (CmmClass * ac = sd->item_type->toClass ())
+                  if (ac->template_decl != nullptr) at = sd->type_spec;
+            // (--lib-headers) const T as an argument (std::pair <const Key, T>): the type of the
+            // argument is T alone - the text as it is written; pair <const int, int> and
+            // pair <int, int> are two instances
+            if (cmm_lib_main != "" && sd->item_type != nullptr && sd->type_spec != nullptr && sd->type_spec->toConstSpecifier () != nullptr &&
+                sd->item_type->toPointerDeclarator () == nullptr && sd->item_type->toReferenceDeclarator () == nullptr &&
+                sd->item_type->toArrayDeclarator () == nullptr)
+               at = sd->type_spec;
+            s = tpl_type_text (at, false);
+         }
          if (s == "") return "";
          result = result + (any ? ", " : " ") + s;
          any = true;
       }
       return result + " >";
    }
+   // ns::Pair <const K, V>: the template name after the qualifier, with its arguments
+   if (t->kind == compoundName && cmm_lib_main != "")
+      if (CmmCompoundName * qn = t->toExpr ()->toCompoundName ())
+         if (qn->left != nullptr && qn->right != nullptr && qn->right->toTemplateName () != nullptr)
+         {
+            string rs = tpl_type_text (qn->right, false);
+            return rs == "" ? string ("") : get_name (qn->left) + "::" + rs;
+         }
    if (t->kind == simpleName || t->kind == compoundName)
       return get_name (t->toExpr ()->toName ());
    // --lib-headers: the text is read again in the global scope - with the namespaces and the
@@ -3379,7 +3451,11 @@ string exc_strip (string text)
       if (t->kind != 0) continue;
       int from = -1;
       int to = -1;
-      if (t->text == "try" && toks.get (i + 1)->text == "{")
+      // (directives between try and its block: try / #endif / { - the try that stayed sent the
+      // whole source with its headers through two more parsers of exc_lower, 2026-12-14)
+      int after_try = i + 1;
+      while (after_try + 1 < n && toks.get (after_try)->kind == 4) after_try ++;
+      if (t->text == "try" && toks.get (after_try)->text == "{")
       {
          from = t->pos;
          to = t->end;
@@ -3446,7 +3522,11 @@ string exc_lower (string text, TplParser * parser, string & err, int & err_line,
       tpl_lex (out, y.toks, true);
       Sequence <string> keys;
       Sequence <string> values;
-      parser->throw_types (out, keys, values);
+      // (the types of the thrown values: the program is parsed once more - only when it has a throw)
+      bool any_throw = false;
+      for (int k = 0; k < y.toks.size () && ! any_throw; k ++)
+         any_throw = y.toks.get (k)->kind == 0 && y.toks.get (k)->text == "throw";
+      if (any_throw) parser->throw_types (out, keys, values);
       for (int k = 0; k < keys.size (); k ++)
          y.throws.store (keys.get (k), values.get (k));
       y.run ();

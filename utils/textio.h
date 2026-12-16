@@ -130,14 +130,17 @@ typedef InputItem * InputItemPtr;
 class TextBlock
 {
    public:
-      static const int max = 4 * 1024;
+      static const int big = 4 * 1024;   // size of a block
+      static const int little = 256;     // size of the first block of a storage (most texts are short)
 
       int len;
-      char buf [max];
+      int max;      // size of buf
+      char * buf;
 
       TextBlock * next;
 
-      TextBlock ();
+      TextBlock (int size = big);
+      ~ TextBlock ();
 };
 
 class TextStorage
@@ -198,7 +201,10 @@ class CharInput
 
       size_t bufPos;
       size_t bufLen;
-      unsigned char buf [bufSize];
+      unsigned char * buf; // allocated by the first read (needBuf)
+      size_t bufCap;       // its size
+
+      void needBuf (size_t size);
 
    public:
       int fileInx; // file number

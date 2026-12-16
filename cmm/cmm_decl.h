@@ -59,6 +59,48 @@ class QtInfo;
 
 /* ---------------------------------------------------------------------- */
 
+/* Values of the generators of Qt and Python (qt-comp.cc, c2cpp-qt.cc, c2py-qt.cc, c2py.cc) for
+   one item of the tree; they were fields of CmmItem (cmm.g) - 480 bytes in every node, used by
+   a few. CmmItem::alt () gives the object for writing, CmmItem::alt_get () for reading. */
+
+class CmmExpr;
+
+class CmmAltInfo
+{
+   public:
+      string alt_assign;
+      string alt_assign_param;
+      int alt_assign_index;
+
+      string alt_display;
+      string alt_read;
+      string alt_store;
+      string alt_read_json;
+      string alt_write_json;
+      string alt_read_xml;
+      string alt_write_xml;
+
+      CmmExpr * alt_connect_expr;
+      bool alt_connect_owner;
+      string alt_connect_from;
+      string alt_connect_overload; // parameter types of an overloaded signal (QOverload <int>::of)
+      string alt_connect_signal;
+      string alt_connect_cls;
+      string alt_connect;
+
+      // auxiliary variables for c2py
+      bool extra_assign; // assign inside condition
+
+      CmmAltInfo () :
+         alt_assign_index (0),
+         alt_connect_expr (nullptr),
+         alt_connect_owner (false),
+         extra_assign (false)
+      { }
+};
+
+/* ---------------------------------------------------------------------- */
+
 /* TreeIfc a PropertyIfc generuje gram (cmm_data.hpp, browser_code = true); rucni verze
    zde kolidovala (redefinition). DumpProps (dump.cc) implementuje vsechny jejich metody. */
 

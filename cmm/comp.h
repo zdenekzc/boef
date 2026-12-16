@@ -291,6 +291,9 @@ public:
    void tpl_explicit_bodies ();                   // po parsovani: tela metod explicitnich instanci
    void tpl_extern_finish ();                     // po parsovani: extern template => bez tel
    CmmDeclSect * parse_nested (string text, string file_name, bool lazy = false);
+   Dictionary <CmmClass *, string> lib_spec_args;   // specializations of library headers: the text of their arguments
+   Sequence <CmmScope *> nested_extra_scopes;   // parse_nested: scopes searched after the global one (the outermost first)
+   void nested_scopes_of (CmmDecl * pattern);    // the namespaces and classes around a template of a library header
    bool defer_body (CmmSimpleDecl * decl);
    void on_pick () override;
    void track_token ();
@@ -536,6 +539,8 @@ public:
    bool alignas_pending;    // alignas right after { of a class that is not open yet (on_open_class)
    bool template_keyword;   // X::template rebind <T> - the keyword was left out, the next name is a template
    bool inline_namespace;   // the namespace that is being read is inline: its names belong to the parent
+   string inline_ns_pending = "";            // its name, until the block is opened
+   Sequence <string> inline_ns_open;          // one item for every open namespace block: the name of an inline one, or ""
    bool angle_level ();     // the current token is directly in a template argument list
    void on_open_template_list (CmmTemplate * decl) override;
    void on_close_template_list (CmmTemplate * decl) override;
@@ -552,12 +557,22 @@ public:
       -isystem directories) are read when code of the unit uses them (lib_lazy_run) */
    Dictionary <CmmSimpleDecl *, CmmDeferredBody *> lib_lazy_of;
    Dictionary <CmmClass *, bool> lib_lazy_classes;        // classes whose constructors, destructor and virtual methods were asked for
+   Dictionary <CmmClass *, bool> lib_spec_used;            // (root) full specializations that are instances already
+   bool lib_kept_program_body = false;                     // in the body of a static function of a header of the program
+   Dictionary <int, bool> lib_kept_name_inx;               // lazy_names at these indexes: names of such bodies
    int lib_lazy_live = -1;                                 // lazy_names from this index: names of the bodies read on demand
+   void lib_member_value (CmmDeferredBody * d);            // T * p = nullptr; in a class of a header
    void lib_lazy_record (CmmSimpleDecl * decl);
    void lib_lazy_parse (CmmSimpleDecl * decl);
    void lib_lazy_body (CmmDeferredBody * d);
    bool lib_tpl_body_wanted (CmmSimpleDecl * decl);
    bool lib_is_operator (CmmSimpleDecl * d);
+   // methods of class templates defined outside of the class: their instances on demand (comp.cc)
+   Sequence <CmmSimpleDecl *> lib_pend_defs;              // (root) the definition (pattern), nullptr: done
+   Sequence <string> lib_pend_insts;                      // (root) ... and the instance of the class
+   Dictionary <string, bool> lib_pend_keys;               // (root) "instance\tname" of the pending ones
+   bool lib_member_deferred (CmmSimpleDecl * def, string inst_name);
+   void lib_member_demand (CmmClass * inst, string name);
    void lib_lazy_class (CmmClass * cls, int depth);
    void lib_lazy_run ();
    bool lib_keep_body (CmmSimpleDecl * decl);
@@ -568,7 +583,11 @@ public:
    CmmItem * parse_member_item () override;
    void sema_call_args (CmmCallExpr * call);
    void range_auto_type (CmmSimpleDecl * d);
-   void lib_operator_template (CmmBinaryExpr * b);   // s << list: instance of an operator template
+   void lib_operator_template (CmmBinaryExpr * b);
+   CmmExpr * lib_stream_function (string symbol, CmmExpr * a1, CmmExpr * a2, CmmBasic * where, CmmSimpleDecl * func);
+   CmmExpr * lib_stream_operator (CmmBinaryExpr * b, CmmSimpleDecl * func);
+   void lib_cond_object (CmmExpr * e, CmmSimpleDecl * func);          // c ? "text" : object => c ? T ("text") : object
+   CmmExpr * lib_member_operator (CmmExpr * e, CmmSimpleDecl * func);   // a == b => a.compare (b) == 0 (std::string)   // s << list: instance of an operator template
    void lib_member_param_types (CmmSimpleDecl * f, CmmClass * cls);   // T::f (Mode m): types of the class
    void lib_member_statements (CmmClass * cls);   // library header: struct { ... } x; as a member
    void sema_conv_node (CmmBasic * b);

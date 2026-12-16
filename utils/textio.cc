@@ -117,11 +117,17 @@ string tokenKindToStr (TokenKind kind)
 
 /******************************* TEXT STORAGE *******************************/
 
-TextBlock::TextBlock () :
+TextBlock::TextBlock (int size) :
    len (0),
-   buf (),
+   max (size),
+   buf (new char [size]),
    next (NULL)
 {
+}
+
+TextBlock::~TextBlock ()
+{
+   delete [] buf;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -136,7 +142,9 @@ TextStorage::TextStorage () :
    out_pos (0)
    // enable_msg (true)
 {
-   insertBlock (new TextBlock ()); // always at least one item
+   // The first block (4 KB) is allocated by the first character stored (put ..., newBlock):
+   // every input has five storages and most of them stay empty - 20 KB for each of the
+   // thousands of parsers of template instances of cmm (2026-12-14).
 }
 
 TextStorage::~TextStorage ()
@@ -194,8 +202,7 @@ void TextStorage::reset ()
    output = NULL;
    out_pos = 0;
 
-   // set one item as current
-   newBlock ();
+   // (no block until something is stored)
    // assert (first_free != NULL);
    // insertBlock (freeBlock ());
 }
@@ -267,17 +274,15 @@ void TextStorage::newBlock ()
    }
    else
    {
-      // allocate new item
-      insertBlock (new TextBlock ());
+      // allocate new item (the first one of a storage is small)
+      insertBlock (new TextBlock (first == NULL ? TextBlock::little : TextBlock::big));
    }
 }
 
 void TextStorage::put (char c)
 {
    // info ("put " + quoteStr (charToStr (c)));
-   assert (last != NULL);
-
-   if (last->len == last->max)
+   if (last == NULL || last->len == last->max)
       newBlock ();
 
    assert (last->len < last->max);
@@ -294,7 +299,7 @@ void TextStorage::put_str (const string s)
 
    while (inx < len)
    {
-      if (last->len == last->max)
+      if (last == NULL || last->len == last->max)
          newBlock ();
 
       int space = last->max - last->len;
@@ -329,7 +334,7 @@ void TextStorage::put_data (void * adr, size_t len)
 
    while (inx < len)
    {
-      if (last->len == last->max)
+      if (last == NULL || last->len == last->max)
          newBlock ();
 
       int space = last->max - last->len;
@@ -354,7 +359,7 @@ void TextStorage::put_chars (char c, int len)
    int inx = 0;
    while (inx < len)
    {
-      if (last->len == last->max)
+      if (last == NULL || last->len == last->max)
          newBlock ();
 
       int space = last->max - last->len;
@@ -448,7 +453,7 @@ string TextStorage::inc_string ()
    }
 
    output = last;
-   out_pos = output->len;
+   out_pos = output != NULL ? output->len : 0;
 
    return result;
 }
@@ -537,13 +542,13 @@ bool TextStorage::compare (const string file_name)
    if (f != NULL)
    {
       equal = true;
-      char data [TextBlock::max];
+      char data [TextBlock::big];
 
       TextBlock * item = first;
       while (equal && item != NULL)
       {
          int len = item->len;
-         assert (len <= TextBlock::max);
+         assert (len <= TextBlock::big);
          if (len > 0)
          {
             size_t count = fread (data, 1, len, f);
@@ -709,7 +714,8 @@ CharInput::CharInput ():
    inpTextMode (false),
    bufPos (0),
    bufLen (0),
-   // ignore buf
+   buf (NULL),
+   bufCap (0),
 
    fileInx (0),
    linePos (0),
@@ -735,9 +741,24 @@ CharInput::CharInput ():
 {
 }
 
+/* The buffer is allocated by the first read, for a short text (openString) not larger than the text:
+   it was an array of 4 KB in every input, also in the inputs that never read a character
+   (2026-12-14). */
+void CharInput::needBuf (size_t size)
+{
+   if (size > 256) size = bufSize;   // (a short text: a buffer of its length)
+   if (buf == NULL || bufCap < size)
+   {
+      if (buf != NULL) delete [] buf;   // (the content is not needed: called before the buffer is filled)
+      buf = new unsigned char [size > 0 ? size : 1];
+      bufCap = size;
+   }
+}
+
 CharInput::~CharInput ()
 {
    closeInput ();
+   if (buf != NULL) delete [] buf;
 }
 
 void CharInput::Init ()
@@ -817,6 +838,7 @@ void CharInput::readBuf ()
    bufLen = 0;
    if (inpFile != NULL)
    {
+      needBuf (bufSize);
       bufLen = fread (buf, 1, bufSize, inpFile);
    }
    else
@@ -827,6 +849,7 @@ void CharInput::readBuf ()
          bufLen = len - inpTextPos;
          if (bufLen > bufSize)
             bufLen = bufSize;
+         needBuf (bufLen);
          memcpy (buf, inpText.c_str () + inpTextPos, bufLen);
          inpTextPos += bufLen;
       }
@@ -3163,7 +3186,7 @@ void TextOutput::readFrom (const string file_name)
       bool done = false;
       while (! done)
       {
-         char data [TextBlock::max];
+         char data [TextBlock::big];
          f.read (data, sizeof (data));
          streamsize count = f.gcount ();
 

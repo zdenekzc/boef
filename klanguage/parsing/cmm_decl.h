@@ -36,6 +36,35 @@ class QtInfo;
 
 /* --------------------------------------------------------------------- */
 
+/* Auxiliary generator data stored outside every AST node (see cmm/cmm_decl.h).
+   klanguage only needs the complete type for the generated CmmItem fields. */
+class CmmExpr;
+
+class CmmAltInfo
+{
+   public:
+      string alt_assign;
+      string alt_assign_param;
+      int alt_assign_index = 0;
+      string alt_display;
+      string alt_read;
+      string alt_store;
+      string alt_read_json;
+      string alt_write_json;
+      string alt_read_xml;
+      string alt_write_xml;
+      CmmExpr * alt_connect_expr = nullptr;
+      bool alt_connect_owner = false;
+      string alt_connect_from;
+      string alt_connect_overload;
+      string alt_connect_signal;
+      string alt_connect_cls;
+      string alt_connect;
+      bool extra_assign = false;
+};
+
+/* --------------------------------------------------------------------- */
+
 class Memory
 {
    public:

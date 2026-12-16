@@ -5,6 +5,8 @@
 #ifndef LIFETIME_LOWERING_H
 #define LIFETIME_LOWERING_H
 
+class LabelLive;   // lower-lifetime.cc (declared here: the header is also read alone, qview/build-cmm-real.sh)
+
 class LifetimeLowering
 {
 public:

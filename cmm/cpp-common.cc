@@ -121,6 +121,7 @@ long cpp_vindex (CmmSimpleDecl * f)
 }
 
 
+CmmClass * cpp_root_class_common (CmmClass * cls);
 CmmClass * cpp_lookup_class (CmmClass * cls);   // trida C++ nebo baze C++ tridy C--   // jmena pomocnych promennych cm_vo1, cm_vo2, ...
 
 string cpp_symbol (CmmDecl * decl)
@@ -193,10 +194,37 @@ CmmExpr * cpp_lib_move_arg (CmmExpr * e)
    CmmCallExpr * call = e != nullptr && cmm_lib_main != "" ? e->toCallExpr () : nullptr;
    if (call == nullptr || call->left == nullptr || call->param_list == nullptr || call->param_list->first == nullptr ||
        call->param_list->first->next != nullptr) return nullptr;
-   CmmCompoundName * cn = call->left->toCompoundName ();
-   if (cn == nullptr || cn->left == nullptr || cn->right == nullptr || cn->left->kind != simpleName || cn->right->kind != simpleName) return nullptr;
-   if (get_simple_name (cn->left) != "std" || get_simple_name (cn->right) != "move") return nullptr;
+   // (std::forward <T> (x): the name of the template with its arguments, around or after the qualifier)
+   CmmExpr * callee = call->left;
+   if (CmmTemplateName * tn = callee->toTemplateName ()) callee = tn->left;
+   CmmCompoundName * cn = callee != nullptr ? callee->toCompoundName () : nullptr;
+   if (cn == nullptr || cn->left == nullptr || cn->right == nullptr || cn->left->kind != simpleName) return nullptr;
+   CmmExpr * fname = cn->right;
+   if (CmmTemplateName * rn = fname->toTemplateName ()) fname = rn->left;
+   if (fname == nullptr || fname->kind != simpleName) return nullptr;
+   if (get_simple_name (cn->left) != "std" || (get_simple_name (fname) != "move" && get_simple_name (fname) != "forward")) return nullptr;
    return call->param_list->first->toExpr ();
+}
+
+/* operator == (a, b), an operator called as a function by its name in a function of a header:
+   the expression a == b (a new node), nullptr = another call */
+CmmBinaryExpr * cpp_lib_operator_expr (CmmCallExpr * call)
+{
+   if (call == nullptr || cmm_lib_main == "" || call->left == nullptr || call->left->kind != specialName || call->param_list == nullptr) return nullptr;
+   CmmItem * i1 = call->param_list->first;
+   CmmItem * i2 = i1 != nullptr ? i1->next : nullptr;
+   CmmExpr * a1 = i1 != nullptr ? i1->toExpr () : nullptr;
+   CmmExpr * a2 = i2 != nullptr && i2->next == nullptr ? i2->toExpr () : nullptr;
+   string op = cpp_special_op (call->left->toSpecialFuction ());
+   CmmKind kind = op == "==" ? eqExpr : op == "!=" ? neExpr : op == "<" ? ltExpr : op == ">" ? gtExpr : op == "<=" ? leExpr :
+                  op == ">=" ? geExpr : op == "+" ? addExpr : op == "-" ? subExpr : op == "*" ? mulExpr : op == "/" ? divExpr : callExpr;
+   if (a1 == nullptr || a2 == nullptr || kind == callExpr) return nullptr;
+   CmmBinaryExpr * b = new CmmBinaryExpr;
+   b->kind = kind;
+   b->left = a1;
+   b->right = a2;
+   b->src_file = call->src_file; b->src_line = call->src_line; b->src_col = call->src_col;
+   return b;
 }
 
 /* symbol of the copy constructor (attribute copy) or of the copy assignment operator (attribute
@@ -253,6 +281,13 @@ long cpp_base_offset (CmmClass * from, CmmClass * to)
    if (LibLayout * l = lib_class_layout (from))
    {
       // library header: offsets from the computed layout
+      // (a virtual base, or a base of one: where it is in the object is known only from the
+      // virtual table of the object - CPP_VBASE and the offset inside the virtual base)
+      for (int i = 0; i < l->vbases.size (); i ++)
+      {
+         long inner = cpp_base_offset (l->vbases.get (i), to);
+         if (inner >= 0 && inner < CPP_VBASE) return CPP_VBASE + inner;
+      }
       for (int i = 0; i < l->bases.size (); i ++)
       {
          long inner = cpp_base_offset (l->bases.get (i), to);
@@ -402,6 +437,9 @@ void cpp_declarators (CmmDeclarator * d, CppType & t)
       if (d->toPointerDeclarator () != nullptr) t.ptr ++;
       else if (d->toReferenceDeclarator () != nullptr) t.ref = true;
       else if (d->toFunctionDeclarator () != nullptr) break;
+      // (--lib-headers) an array as a parameter or as an argument is a pointer:
+      // void longjmp (struct __jmp_buf_tag env [1], int) of glibc, jmp_buf (a typedef of an array)
+      else if (d->toArrayDeclarator () != nullptr && cmm_lib_main != "") t.ptr ++;
       d = d->inner_declarator;
    }
 }
@@ -432,6 +470,10 @@ void cpp_from_type (CmmType * type, CppType & t)
       if (CmmReferenceDeclarator * r = type->toReferenceDeclarator ()) type = r->type_from;
       else if (CmmPointerDeclarator * p = type->toPointerDeclarator ()) { t.ptr ++; type = p->type_from; }
       else if (CmmConstSpecifier * c = type->toConstSpecifier ()) { t.is_const = true; type = c->type_spec; }
+      // (an array - jmp_buf of glibc, char buf [20]: a pointer to the first element; an array of
+      // char was a number: string key = buf; called basic_string (const allocator &))
+      else if (type->toArrayDeclarator () != nullptr && cmm_lib_main != "" && getenv ("CMM_NO_ARRAY_ARG") == nullptr)
+         { t.ptr ++; type = type->toArrayDeclarator ()->type_from; }
       else break;
    }
    if (type == nullptr) return;
@@ -553,6 +595,29 @@ CmmEnumItem * cpp_enum_item (CmmExpr * e)
 }
 
 /* trida, ktera je primo jmenem ve volani T (...) (docasny objekt) */
+/* T (value) - an object of the class made from a value (a branch of c ? "text" : object) */
+static CmmExpr * cpp_text_object (CmmClass * cls, CmmExpr * value)
+{
+   CmmSimpleName * tn = new CmmSimpleName;
+   tn->kind = simpleName;
+   tn->id = cls->item_name;
+   tn->item_decl = cls;
+   tn->type_flag = true;
+   CmmCallExpr * call = new CmmCallExpr;
+   call->kind = callExpr;
+   call->left = tn;
+   call->param_list = new CmmItemSect;
+   call->param_list->add (value);
+   call->item_type = cls;
+   call->src_file = value->src_file;
+   call->src_line = value->src_line;
+   call->src_col = value->src_col;
+   tn->src_file = value->src_file;
+   tn->src_line = value->src_line;
+   tn->src_col = value->src_col;
+   return call;
+}
+
 CmmClass * cpp_ctor_class (CmmExpr * left)
 {
    CmmDecl * decl = left->item_decl;
@@ -766,6 +831,31 @@ CppArg cpp_arg_compute (CmmExpr * e)
             if (CmmClass * cls = complete_class (convClass (nm->item_decl)))
             { t.kind = T_CLASS; t.cls = cls; t.ptr = 1; known = true; }
    }
+   // c ? "text" : "other" - a text (explain (name, inv ? "ifndef" : "ifdef") with std::string)
+   if (! known && e->kind == condExpr && cmm_lib_main != "")
+      if (CmmAssignmentExpr * ce = e->toAssignmentExpr ())
+         if (ce->middle != nullptr && ce->right != nullptr)
+         {
+            CppArg m = cpp_arg (ce->middle);
+            CppArg r = cpp_arg (ce->right);
+            if (m.kind == A_STR && r.kind == A_STR) { a.kind = A_STR; return a; }
+            // c ? string ("unsigned") : string ("int"), c ? "" : "_" + IntToStr (i) with the
+            // real std::string - an object of the class in both branches; a text in one branch is
+            // the object made from it (the branch becomes T ("text"))
+            bool mo = m.kind == A_OBJ && is_cpp_class (m.cls);
+            bool ro = r.kind == A_OBJ && is_cpp_class (r.cls);
+            CmmClass * cc = nullptr;
+            if (mo && ro && complete_class (m.cls) == complete_class (r.cls)) cc = m.cls;
+            else if (mo && r.kind == A_STR) { cc = m.cls; ce->right = cpp_text_object (cc, ce->right); }
+            else if (ro && m.kind == A_STR) { cc = r.cls; ce->middle = cpp_text_object (cc, ce->middle); }
+            if (cc != nullptr)
+            {
+               e->item_type = cc;
+               a.kind = A_OBJ;
+               a.cls = cc;
+               return a;
+            }
+         }
    if (! known)
    {
       cpp_from_type (e->item_type, t);
@@ -921,6 +1011,11 @@ int cpp_score (CppType & p, CppArg & a, bool convert)
       if (a.kind == A_INT && a.is_enum)
       {
          // a value of another enum is not accepted (QBrush (Qt::BrushStyle) / QBrush (Qt::GlobalColor))
+         // (C: typedef enum ErrTyp ErrTyp; - "enum ErrTyp" of the typedef is a declaration of its
+         // own, without values, with the name of the enum - ../asm/def.h)
+         if (p.en != nullptr && a.en != nullptr && p.en != a.en && p.en->item_name != "" && p.en->item_name == a.en->item_name &&
+             (p.en->enum_items == nullptr || p.en->enum_items->first == nullptr || a.en->enum_items == nullptr || a.en->enum_items->first == nullptr))
+            return 10;
          if (p.en != nullptr && a.en != nullptr) return p.en == a.en ? 10 : 0;
          return 9;
       }
@@ -1090,6 +1185,9 @@ static bool cpp_needs_special (CmmClass * cls, bool ctor, int depth)
             CmmClass * fc = class_of_type (f->item_type);
             if (fc == nullptr) fc = class_of_array (f->item_type, lim);
             if (fc != nullptr && cpp_needs_special (fc, ctor, depth + 1)) return true;
+            // a member with a value in the class (int n = -1; of a header whose values are read,
+            // comp.cc lib_member_value): the implicit constructor stores it
+            if (ctor && f->init != nullptr && simple_init (f) != nullptr) return true;
          }
    return false;
 }
@@ -1415,8 +1513,8 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
       if (friends.size () > 0)
          for (int k = 0; k < friends.size (); k ++) cands.add (friends.get (k));
       else
-      if (mcls != nullptr && cpp_current_class != nullptr && cpp_base_class_common (cpp_current_class) != nullptr)
-         cpp_candidates (cpp_base_class_common (cpp_current_class), get_simple_name (left), false, cands);   // f () v metode tridy odvozene od C++: vsechna pretizeni
+      if (mcls != nullptr && cpp_current_class != nullptr && cpp_root_class_common (cpp_current_class) != nullptr)
+         cpp_candidates (cpp_root_class_common (cpp_current_class), get_simple_name (left), false, cands);   // f () v metode tridy odvozene od C++: vsechna pretizeni
       else if (mcls != nullptr && cpp_current_class != nullptr && is_cpp_class (cpp_current_class))
          cpp_candidates (complete_class (cpp_current_class), get_simple_name (left), false, cands);   // method of a library class compiled here
       else if (mcls == nullptr && cmm_lib_dirs.size () > 0 && cmm_lib_file (left->item_decl->src_file) &&
@@ -1430,6 +1528,11 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
                   cands.add (o);
          if (cands.size () == 0) return nullptr;   // only templates: instances are made by the parser
       }
+      else if (mcls != nullptr && cmm_lib_main != "" && is_cpp_class (complete_class (mcls)) && cmm_lib_file (left->item_decl->src_file))
+         // a method of a class of a header named in a constructor defined outside of the class and
+         // read on demand (inline QColor::QColor (const QString & aname) { setNamedColor (aname); }):
+         // all the overloads of its class
+         cpp_candidates (complete_class (mcls), get_simple_name (left), false, cands);
       else
          cands.add (convSimpleDecl (left->item_decl));
    }
@@ -1860,11 +1963,25 @@ CmmClass * cpp_base_class_common (CmmClass * cls)
    return is_cpp_class (base) ? base : nullptr;
 }
 
+/* the nearest base of a class of the source that is a class of C++, over any number of classes
+   of the source (class TplPrinter : public ToLowered, class ToLowered : public ToCpp in dump.cc;
+   --lib-headers only - the other generators know one level) */
+CmmClass * cpp_root_class_common (CmmClass * cls)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr || is_cpp_class (cls)) return nullptr;
+   if (cmm_lib_main == "") return cpp_base_class_common (cls);
+   int depth = 0;
+   for (CmmClass * b = complete_class (base_class (cls)); b != nullptr && depth < 50; b = complete_class (base_class (b)), depth ++)
+      if (is_cpp_class (b)) return b;
+   return nullptr;
+}
+
 /* trida C++ pro hledani metod: trida sama nebo baze C++ tridy C-- */
 CmmClass * cpp_lookup_class (CmmClass * cls)
 {
    if (is_cpp_class (cls)) return cls;
-   return cpp_base_class_common (cls);
+   return cpp_root_class_common (cls);
 }
 
 string cpp_class_attr (CmmClass * cls, string name)
@@ -2140,6 +2257,9 @@ long cpp_class_exact (CmmClass * cls)
 
 long cpp_class_bytes (CmmClass * cls)
 {
+   // (a struct of the source as the result of a method of a class of a header: cpp_set_result)
+   if (cls != nullptr && cmm_lib_main != "" && ! is_cpp_class (cls) && ! cmm_lib_file (cls->src_file))
+      return (c_type_size (cls) + 7) / 8 * 8;
    string v = cpp_size (cls);
    long n = 0;
    bool ok = false;
@@ -2182,6 +2302,12 @@ static void cpp_set_result (CppNode * n, CmmSimpleDecl * f)
    else if (rt.kind == T_VOID && rt.ptr == 0 && ! rt.ref) n->res = CR_VOID;
    else if (rt.ref) { n->res = CR_REF; n->cls = rt.cls; }
    else if (cpp_is_object (rt)) { n->res = cpp_func_sret (f) ? CR_SRET : CR_TRIVIAL; n->cls = complete_class (rt.cls); }
+   // a struct of the source returned by value by a method of a class of a header compiled in
+   // this unit (Sequence <PasmCfiGroup>::last ()): the function is code of cmm - a hidden pointer
+   // for a result of any size (AsmModule::returns_object)
+   else if (cmm_lib_main != "" && rt.kind == T_CLASS && rt.ptr == 0 && rt.cls != nullptr && ! is_cpp_class (rt.cls) &&
+            ! cmm_lib_file (rt.cls->src_file) && ! needs_dtor (rt.cls))
+   { n->res = CR_SRET; n->cls = complete_class (rt.cls); }
    else if (rt.kind == T_REAL && rt.ptr == 0) n->res = CR_REAL;
    else n->res = CR_INT;
 }
@@ -2276,9 +2402,10 @@ CppNode * cpp_plan_ctor (CmmClass * cls, Sequence <CmmExpr *> & args)
 {
    Sequence <CmmSimpleDecl *> cands;
    cpp_candidates (cls, "", true, cands);
-   if (cands.size () == 0 && args.size () == 0)
+   if ((cands.size () == 0 || (cmm_lib_main != "" && cpp_lib_defaulted_ctor (cls))) && args.size () == 0)
    {
-      // class without constructors (struct, union): the object is not initialized;
+      // class without constructors (struct, union), or with T () = default; next to the others
+      // (vector <T> of libstdc++): the object is not initialized;
       // members or bases with constructors: the implicit constructor (made by the C++ compiler)
       CppNode * none = new CppNode;
       none->kind = CN_CTOR;
@@ -2337,7 +2464,7 @@ CppNode * cpp_plan_call (CmmCallExpr * call, bool addr)
    {
       // (also a method of a C++ class of a library header compiled from the main file)
       if (cpp_current_class != nullptr &&
-          (cpp_base_class_common (cpp_current_class) != nullptr || is_cpp_class (cpp_current_class)))
+          (cpp_root_class_common (cpp_current_class) != nullptr || is_cpp_class (cpp_current_class)))
       {
          CmmThisExpr * self = new CmmThisExpr;
          self->kind = thisExpr;

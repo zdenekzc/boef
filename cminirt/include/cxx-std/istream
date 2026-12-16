@@ -1,0 +1,4 @@
+// <istream> - the header of libstdc++ and the declarations of bits/cmm-streams.h (cmm reading the
+// real C++ standard library, docs/library-headers.md)
+#include_next <istream>
+#include <bits/cmm-streams.h>

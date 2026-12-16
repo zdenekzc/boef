@@ -4,7 +4,18 @@ set -u
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$TOP/_build/qt4-x11
 APP=$OUT/widgets
+LIBSTDCXX=$(gcc -print-file-name=libstdc++.so)
+LIBGCC_S=$(gcc -print-file-name=libgcc_s.so)
+[ -f "$LIBSTDCXX" ] || { echo "libstdc++.so not found (gcc -print-file-name)"; exit 2; }
+[ -f "$LIBGCC_S" ] || { echo "libgcc_s.so not found (gcc -print-file-name)"; exit 2; }
 mkdir -p "$APP"
+
+# Build the runtime with cmm as well; no host compiler objects are used.
+mkdir -p "$OUT/runtime"
+$TOP/cmm/cmm.bin --lib-headers --lib-inline --mangle=itanium --pasm "$OUT/runtime/cminirt.asm" \
+   -I "$TOP/cminirt" "$TOP/cminirt/cminirt.c" > "$OUT/runtime/cminirt.log" 2>&1 || {
+      tail -30 "$OUT/runtime/cminirt.log"; exit 1;
+   }
 
 # Compile the application itself with cmm (not with a host C++ compiler).
 $TOP/cmm/cmm.bin --lib-headers --lib-inline --mangle=itanium --pasm "$APP/widgets.asm" \
@@ -24,7 +35,7 @@ done
 ld -o "$APP/widgets.bin" \
    /usr/lib64/crt1.o /usr/lib64/crti.o \
    "$APP/widgets.o" "$OUT/runtime/cminirt.o" $objs \
-   -L/lib64 -lX11 -lXext -lpthread -lrt -ldl -lm -lz -lpng -lc \
+   -L/lib64 -lX11 -lXext -lpthread -lrt -ldl -lm -lz -lpng "$LIBSTDCXX" "$LIBGCC_S" -lc \
    /usr/lib64/crtn.o \
    -dynamic-linker /lib64/ld-linux-x86-64.so.2 > "$APP/link.log" 2>&1 || {
       grep -m30 'undefined\|multiple definition' "$APP/link.log"; exit 1;

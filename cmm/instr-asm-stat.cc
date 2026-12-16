@@ -264,6 +264,8 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
       if (cmm_lib_main != "" && sc != nullptr && is_cpp_class (sc) && decl->item_type->toPointerDeclarator () == nullptr &&
           ! v->is_ref && ! v->is_array)
          cpp_static_local (decl);   // static QString result; in a function of a library source
+      else if (static_object_array (decl) != nullptr)
+         cpp_static_local_array (decl);
       else if (lazy_static (decl))
          static_object (decl);   // inicializace pri prvnim pruchodu (cmm-classes.cc lazy_static, R8)
       return;
@@ -800,7 +802,8 @@ bool AsmModule::is_extern_var (CmmDecl * decl)
    if (var_of (decl) != nullptr) return false;
    // (--lib-headers: a variable declared in a header - extern QScreen * qt_screen;)
    // (a static const variable of a header with a value is a constant: gen)
-   if (cmm_lib_main != "" && cmm_lib_file (d->src_file) && member_class (d) == nullptr && simple_init (d) == nullptr) return true;
+   if (cmm_lib_main != "" && cmm_lib_file (d->src_file) && member_class (d) == nullptr && simple_init (d) == nullptr &&
+       ! (d->init != nullptr && d->init->value != nullptr && is_array_type (d->item_type))) return true;   // (not: static const int T [] = { ... };)
    return extern_vars.contains (d) || from_system (d);
 }
 
@@ -966,6 +969,15 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
          if (param_src [i] != -1 && is_value_type (s->item_type) && ! is_ref_decl (s) && pc != nullptr &&
              is_cpp_class (pc) && cpp_nontrivial (complete_class (pc)))
          {
+            // the real libstdc++: the object stays where the caller made it - the variable of
+            // the parameter holds its address, as a reference does. Moved to the frame as bytes,
+            // a std::string with its text in its local buffer still pointed into the temporary
+            // of the caller and took the bytes of the text for its capacity.
+            if (cmm_imacros != "" && var_of (s) != nullptr && ! var_of (s)->global)
+            {
+               var_of (s)->is_ref = true;
+               continue;
+            }
             offset -= 8;
             inplace_params.add (s);
             inplace_slot.add (offset);
@@ -1096,6 +1108,21 @@ void AsmModule::store_params (Sequence <CmmSimpleDecl *> & params, bool with_thi
       CmmSimpleDecl * p = params.get (i);
       if (param_src [i] == -1 || ! is_value_type (p->item_type) || is_ref_decl (p)) continue;
       Memory m = var_mem (var_of (p));
+      if (var_of (p)->is_ref)
+      {
+         // (the object in the place of the caller: the address from the stack of the caller;
+         // one passed in a register is stored already)
+         if (param_src [i] < 0)
+         {
+            Memory a = m;
+            a.offset = - param_src [i];
+            a.size = 8;
+            a_load (r12, a);
+            Memory pm = m; pm.size = 8;
+            a_store (pm, r12);
+         }
+         continue;
+      }
       if (param_src [i] < 0)
       {
          // objekt na zasobniku volajiciho: adresa originalu v [rbp + 16 + 8 k]

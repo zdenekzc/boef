@@ -688,6 +688,20 @@ Memory AsmModule::var_mem (AsmVar * v, int size)
    return m;
 }
 
+/* the symbol of a variable of another object: its name; the real libstdc++: a variable of
+   a namespace of a library header has the symbol of C++ (std::cout is _ZSt4cout) */
+string AsmModule::extern_var_name (CmmExpr * e)
+{
+   string name = get_simple_name (e);
+   if (cmm_lib_main != "" && cmm_imacros != "" && e->item_decl != nullptr && cmm_lib_file (e->item_decl->src_file) &&
+       e->item_decl->item_context != nullptr)
+   {
+      string sym = cpp_lib_var_symbol (e->item_decl);
+      if (sym != "") return sym;
+   }
+   return name;
+}
+
 void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
 {
    if (e->kind == globalName && global_inner (e) != nullptr) { gen_addr (global_inner (e), t, avail); return; }
@@ -703,6 +717,13 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
    {
       gen_call (e->toCallExpr (), t, avail);   // T & f (): vysledek je adresa
       return;
+   }
+   // (c ? string ("a") : string ("b") with a class of a library header: cpp_arg gives the
+   // conditional expression its class)
+   if (kind == condExpr && cmm_lib_main != "" && ! is_value_type (e->item_type))
+   {
+      CppArg ca = cpp_arg (e);
+      if (ca.kind == A_OBJ && is_cpp_class (ca.cls)) { gen (e, t, avail); return; }
    }
    if (is_value_type (e->item_type) && (kind == callExpr || kind == condExpr))
    {
@@ -751,7 +772,7 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
    }
    else if (kind == simpleName && is_extern_var (e->item_decl))
    {
-      a_lea_extern (t, get_simple_name (e));   // extern int x; &x
+      a_lea_extern (t, extern_var_name (e));   // extern int x; &x
    }
    else if (kind == compoundName && convSimpleDecl (e->item_decl) != nullptr && convSimpleDecl (e->item_decl)->is_function)
    {
@@ -762,9 +783,13 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
       AsmVar * v = var_of (e->item_decl);
       // the address of a static const variable of a library header (qMin (x, QLAYOUTSIZE_MAX)):
       // the variable is made in this unit
-      if (v == nullptr && cmm_lib_main != "" && e->item_decl != nullptr && cmm_lib_file (e->item_decl->src_file))
+      // This also covers initialized data from an included .cpp (qchar.cpp in
+      // qstring.cpp): the data are emitted in this translation unit on first use.
+      if (v == nullptr && cmm_lib_main != "" && e->item_decl != nullptr)
          if (CmmSimpleDecl * cd = convSimpleDecl (e->item_decl))
-            if (! cd->is_function && member_class (cd) == nullptr && simple_init (cd) != nullptr)
+            // (also a table: static const int PARAM_REGS [] = { rdi, rsi, ... }; in instr-asm-impl.h)
+            if (! cd->is_function && member_class (cd) == nullptr &&
+                (simple_init (cd) != nullptr || (cd->init != nullptr && cd->init->value != nullptr && is_array_type (cd->item_type))))
             {
                global_variable (cd, true);
                v = var_of (cd);
@@ -1039,6 +1064,7 @@ void AsmModule::gen (CmmExpr * e, int t, int avail)
 
    if (e != nullptr && e->kind == callExpr && lib_scalar_swap (e->toCallExpr (), t, avail, true)) return;   // swap (a, b) of two scalars
    if (CmmExpr * moved = cpp_lib_move_arg (e)) { count_expr (moved); gen (moved, t, avail); return; }   // std::move (x)
+   if (CmmExpr * oc = lib_operator_call (e)) { count_expr (oc); gen (oc, t, avail); return; }   // operator == (a, b)
    if (cpp_gen (e, t, avail, false)) return;   // tridy C++ (Qt): plan volani (instr-asm-cpp.inc)
 
    switch (kind)
@@ -1056,6 +1082,20 @@ void AsmModule::gen (CmmExpr * e, int t, int avail)
          AsmVar * v = var_of (e->item_decl);
          if (v == nullptr)
          {
+            // Arrays from included sources decay to pointers here (specialCaseMap,
+            // uc_properties), not only in gen_addr. Create their data on first use.
+            if (cmm_lib_main != "" && e->item_decl != nullptr)
+               if (CmmSimpleDecl * cd = convSimpleDecl (e->item_decl))
+                  if (! cd->is_function && member_class (cd) == nullptr &&
+                      (simple_init (cd) != nullptr || (cd->init != nullptr && cd->init->value != nullptr && is_array_type (cd->item_type))))
+                  {
+                     global_variable (cd, true);
+                     v = var_of (cd);
+                     if (! is_ref_decl (cd) && (object_needs (cd->item_type, true) || object_needs (cd->item_type, false)))
+                        global_objects.add (cd);
+                  }
+            if (v == nullptr)
+            {
             // funkce jako hodnota (ukazatel na funkci)
             CmmSimpleDecl * f = convSimpleDecl (e->item_decl);
             string name = get_simple_name (e);
@@ -1087,9 +1127,23 @@ void AsmModule::gen (CmmExpr * e, int t, int avail)
                else a_lea_extern (t, name);
                return;
             }
+            // const T x = value; in a header of the program (const str_size_type str_npos =
+            // string::npos; of utils/str.h): a constant of every unit, not a variable of another one
+            if (cmm_lib_main != "" && cmm_imacros != "" && e->item_decl != nullptr && cmm_lib_file (e->item_decl->src_file))
+               if (CmmSimpleDecl * cd = convSimpleDecl (e->item_decl))
+                  if (CmmExpr * cv = simple_init (cd))
+                  {
+                     long long cval = 0;
+                     if (! is_aggregate (cd->item_type) && class_of_type (cd->item_type) == nullptr && ! is_real_type (cd->item_type) &&
+                         ! is_pointer_type (cd->item_type) && const_value (cv, cval))
+                     {
+                        a_mov_ri (t, cval);
+                        return;
+                     }
+                  }
             if (is_extern_var (e->item_decl))
             {
-               a_lea_extern (t, name);   // adresa promenne z jineho souboru (stdout)
+               a_lea_extern (t, extern_var_name (e));   // adresa promenne z jineho souboru (stdout)
                if (! is_array_type (e->item_type) && ! is_aggregate (e->item_type))
                   load (t, mem_reg (t), e->item_type);
                return;
@@ -1107,6 +1161,7 @@ void AsmModule::gen (CmmExpr * e, int t, int avail)
                         return;
                      }
             fail ("Unknown variable " + name + ", line " + IntToStr (e->src_line));
+            }
          }
          Memory m = var_mem (v);
          if (v->is_array || (is_value_type (e->item_type) && ! v->is_ref)) a_lea (t, m);
@@ -1531,6 +1586,16 @@ Memory AsmModule::lvalue (CmmExpr * e, int & areg, int avail, int prefer)
    if (e->kind == simpleName)
    {
       AsmVar * v = var_of (e->item_decl);
+      if (v == nullptr && cmm_lib_main != "" && e->item_decl != nullptr)
+         if (CmmSimpleDecl * cd = convSimpleDecl (e->item_decl))
+            if (! cd->is_function && member_class (cd) == nullptr &&
+                (simple_init (cd) != nullptr || (cd->init != nullptr && cd->init->value != nullptr && is_array_type (cd->item_type))))
+            {
+               global_variable (cd, true);
+               v = var_of (cd);
+               if (! is_ref_decl (cd) && (object_needs (cd->item_type, true) || object_needs (cd->item_type, false)))
+                  global_objects.add (cd);
+            }
       bool member = e->item_decl != nullptr && (is_field (e->item_decl) || is_static_field (e->item_decl) ||
                                                 is_extern_var (e->item_decl));
       if (v == nullptr && ! member) fail ("Unknown variable " + get_simple_name (e) + ", line " + IntToStr (e->src_line));
@@ -1748,6 +1813,24 @@ void AsmModule::gen_real_inc_dec (CmmExpr * e, int t, int avail)
 
 /* ------------------------------------------------------------------------ */
 
+/* operator == (a, b) - a function that is an operator called by its name (inline bool operator !=
+   (QChar c1, QChar c2) { return ! operator == (c1, c2); } of Qt): the expression a == b */
+CmmExpr * AsmModule::lib_operator_call (CmmExpr * e)
+{
+   CmmCallExpr * call = e != nullptr && cmm_lib_main != "" ? e->toCallExpr () : nullptr;
+   if (call == nullptr || call->left == nullptr || call->left->kind != specialName || call->param_list == nullptr) return nullptr;
+   if (lib_operator_calls.contains (e)) return lib_operator_calls.get (e);
+   CmmExpr * result = nullptr;
+   if (CmmBinaryExpr * b = cpp_lib_operator_expr (call))
+   {
+      parser_cpp_node (b, nullptr, cpp_current_class);   // the operator and its type
+      if (b->item_type == nullptr) b->item_type = e->item_type;
+      result = b;
+   }
+   lib_operator_calls.store (e, result);
+   return result;
+}
+
 /* emit = false: only the question */
 bool AsmModule::lib_scalar_swap (CmmCallExpr * call, int t, int avail, bool emit)
 {
@@ -1826,6 +1909,9 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
             bool arrow = da->kind == ptrFieldExpr;
             CmmClass * dc = arrow ? class_of_ptr (da->left->item_type) : class_of_type (da->left->item_type);
             dc = complete_class (dc);
+            // (a class of the source without a destructor, p->~UsageInfo () in a method of
+            // QList <UsageInfo>: nothing)
+            if (dc != nullptr && ! is_cpp_class (dc) && cmm_imacros != "" && ! needs_dtor (dc)) { a_mov_ri (t, 0); return; }
             if (dc == nullptr || ! is_cpp_class (dc)) fail ("Explicit call of a destructor: the class of the object is not known");
             count_expr (da->left);
             if (arrow) gen (da->left, rax, avail | CALLER);
@@ -1835,6 +1921,59 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
             return;
          }
    if (cmm_lib_main != "" && lib_placement_new (call, t, avail)) return;   // new (p) T (x) (instr-asm-cpp.inc)
+   // __builtin_ctz (v), __builtin_ctzll (v) of qCountTrailingZeroBits: the number of zero bits
+   // below the lowest one (a loop over the bits; v is not zero)
+   if (cmm_lib_main != "" && call->left != nullptr && call->left->kind == simpleName && call->left->item_decl == nullptr &&
+       (get_simple_name (call->left) == "__builtin_ctz" || get_simple_name (call->left) == "__builtin_ctzll") &&
+       call->param_list != nullptr && call->param_list->first != nullptr && call->param_list->first->next == nullptr &&
+       call->param_list->first->toExpr () != nullptr)
+   {
+      bool wide = get_simple_name (call->left) == "__builtin_ctzll";
+      CmmExpr * x = call->param_list->first->toExpr ();
+      count_expr (x);
+      int pool = avail | CALLER;
+      int r1 = pick (pool, t);
+      gen (x, r1, pool);
+      int r2 = pick (pool & ~ bit (r1));
+      int tmp = pick (pool & ~ bit (r1) & ~ bit (r2));
+      if (r1 < 0 || r2 < 0 || tmp < 0) fail ("No register available");
+      if (! wide) { a_shift_ri (true, r1, 32); a_shift_ri (false, r1, 32); }
+      int loop = new_label (), done = new_label ();
+      a_mov_ri (r2, 0);
+      a_test_rr (r1, r1);
+      a_jcc (C_E, done);   // (not defined for zero: no endless loop)
+      a_bind (loop);
+      a_mov_rr (tmp, r1);
+      a_op_ri (OP_AND, tmp, 1);
+      a_test_rr (tmp, tmp);
+      a_jcc (C_NE, done);
+      a_shift_ri (false, r1, 1);
+      a_op_ri (OP_ADD, r2, 1);
+      a_jmp (loop);
+      a_bind (done);
+      if (t != r2) a_mov_rr (t, r2);
+      return;
+   }
+   // __builtin_expect (x, v) of Q_LIKELY and Q_UNLIKELY: the value of x
+   if (cmm_lib_main != "" && call->left != nullptr && call->left->kind == simpleName && call->left->item_decl == nullptr &&
+       get_simple_name (call->left) == "__builtin_expect" && call->param_list != nullptr && call->param_list->first != nullptr &&
+       call->param_list->first->toExpr () != nullptr)
+   {
+      CmmExpr * x = call->param_list->first->toExpr ();
+      count_expr (x);
+      gen (x, t, avail);
+      return;
+   }
+   // __builtin_addressof (x) of std::addressof: the address of x
+   if (cmm_lib_main != "" && call->left != nullptr && call->left->kind == simpleName && call->left->item_decl == nullptr &&
+       get_simple_name (call->left) == "__builtin_addressof" && call->param_list != nullptr && call->param_list->first != nullptr &&
+       call->param_list->first->next == nullptr && call->param_list->first->toExpr () != nullptr)
+   {
+      CmmExpr * x = call->param_list->first->toExpr ();
+      count_expr (x);
+      gen_addr (x, t, avail);
+      return;
+   }
    // flags.testFlag (f) of QFlags <E> (an integer for cmm, its methods are not read):
    // (i & f) == f && (f != 0 || i == f)
    if (cmm_lib_main != "" && call->left != nullptr)
@@ -1989,6 +2128,17 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
          target.kind = CALL_VIRTUAL;
          target.vptr_off = vptr_offset (cls);
          target.slot = func->virtual_index + 1;
+      }
+      else if (cmm_lib_main != "" && ! qualified && self.mode != SELF_NONE && cpp_root_class_common (cls) != nullptr &&
+               ! is_ctor_decl (func) && ! is_dtor_decl (func) && cpp_overridden (cpp_root_class_common (cls), func) != nullptr)
+      {
+         // a method of a class of the source that overrides a virtual method of its base of C++:
+         // a class of the source derived from this one may override it again (send_expr of
+         // ToLowered and of TplPrinter, dump.cc) - called by the table of C++ of the object
+         // (the object points to the entry 2 of its table, cpp_derived_vtable)
+         target.kind = CALL_VIRTUAL;
+         target.vptr_off = 0;
+         target.slot = cpp_vindex (cpp_overridden (cpp_root_class_common (cls), func));
       }
       else
       {
@@ -2377,6 +2527,9 @@ void AsmModule::emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpl
             CmmClass * pc = class_of_type (p->item_type);
             if (pc != nullptr && is_cpp_class (pc) && ! is_ref_decl (p) && p->item_type->toPointerDeclarator () == nullptr)
                cc = complete_class (pc);
+            // a parameter written as an array, void longjmp (struct __jmp_buf_tag env [1], int) of
+            // glibc: a pointer - the address of the argument, no copy of an object
+            if (cmm_lib_main != "" && is_array_type (p->item_type) && ! is_ref_decl (p)) { cc = nullptr; ref = false; ptype = nullptr; }
          }
          param = param->next;
       }

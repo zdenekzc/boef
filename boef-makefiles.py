@@ -489,6 +489,7 @@ def source_modules (base_dir) :
    d.rule ("test-weak", "cmm.bin", "sh test-weak.sh", phony = True)
    d.rule ("test-ti", "cmm.bin", "sh test-ti.sh", phony = True)
    d.rule ("test-lib-headers", "cmm.bin", "sh test-lib-headers.sh", phony = True)
+   d.rule ("test-libstdcxx", "cmm.bin", "sh test-libstdcxx.sh", phony = True)
    d.rule ("test-qt-headers", "cmm.bin", "sh test-qt-headers.sh", phony = True)
    d.rule ("quick", "test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
 

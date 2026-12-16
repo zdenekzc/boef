@@ -702,31 +702,16 @@ public:
    string item_name;
    CmmType * item_type;
    CmmDecl * item_decl;
-   string expr_alias;
    bool constructor_flag;
    bool destructor_flag;
    bool type_flag;
    bool move_statement;
    bool skip_code;
    bool move_variable;
-   string alt_assign;
-   string alt_assign_param;
-   int alt_assign_index;
-   string alt_display;
-   string alt_read;
-   string alt_store;
-   string alt_read_json;
-   string alt_write_json;
-   string alt_read_xml;
-   string alt_write_xml;
-   CmmExpr * alt_connect_expr;
-   bool alt_connect_owner;
-   string alt_connect_from;
-   string alt_connect_overload;
-   string alt_connect_signal;
-   string alt_connect_cls;
-   string alt_connect;
-   bool extra_assign;
+   CmmAltInfo * alt_info;
+
+   CmmAltInfo * alt ();
+   CmmAltInfo * alt_get ();
 
       CmmItemSect * up = nullptr;
       CmmItem * prev = nullptr;
@@ -1038,6 +1023,7 @@ public:
    bool not_propagated;
    bool allocated_text;
    bool in_postfix;
+   bool extra_assign;
    int cpp_state;
    CmmSimpleDecl * cpp_func;
    bool cpp_member;

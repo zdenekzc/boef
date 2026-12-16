@@ -1031,6 +1031,7 @@ void StrSubInput::readBuf ()
       if (bufLen > bufSize)
          bufLen = bufSize;
 
+      needBuf (bufLen);
       memcpy (buf, value.c_str () + inx, bufLen);
 
       inx += bufLen;

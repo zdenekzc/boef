@@ -69,6 +69,18 @@ def parse (name) :
     if "(" not in name or name.startswith (("vtable for", "typeinfo", "VTT for", "guard variable", "non-virtual thunk",
                                            "virtual thunk", "construction vtable", "typeinfo name")) :
        return None
+    # an instance of a function template (the name starts with its result type: "std::ostream&
+    # std::operator<< <std::char_traits<char> >(std::ostream&, char const*)"): in a library
+    # (libstdc++.so has those of the streams) - nothing to make here
+    angle = 0
+    for i, c in enumerate (name) :
+        if c == "<" : angle += 1
+        elif c == ">" : angle -= 1
+        elif c == "(" and angle == 0 : break
+        elif c == " " and angle == 0 and not name [ : i].endswith ("operator") and not name [i + 1 : ].startswith (("const", "volatile")) :
+           head = name [ : i]
+           if not head.split ("::") [-1].startswith ("operator") :
+              return None
     # the parameter list: the last top-level ( ... ) group
     depth = 0
     start = -1
@@ -125,6 +137,14 @@ def use_statement (f) :
     args = args_text (f.params)
     if f.cls == "" :
        return f.fn + " (" + args + ");"
+    if f.cls == "std" :
+       # a function of the namespace (a friend operator of an instance of a class template of
+       # libstdc++: std::operator!= (const _Rb_tree_const_iterator <...> &, ...))
+       # (a friend defined in its class is found only by its arguments: written as the operator)
+       m = re.match (r"^operator\s*(==|!=|<=|>=|<|>|\+|-)$", f.fn)
+       if m and len (f.params) == 2 :
+          return "(void) (cm_arg <" + f.params [0] + "> () " + m.group (1) + " cm_arg <" + f.params [1] + "> ());"
+       return "std::" + f.fn + " (" + args + ");"
     cv = "const " if f.const else ""
     if f.fn == cls_base_name (f.cls) :
        # constructor: as the constructor of the base of a class defined for it (the class can be
@@ -200,7 +220,7 @@ def main () :
     count = 0
     for path in includes :
         low = path.lower ()
-        if low.endswith ((".cc", ".cpp", ".c", ".moc", ".cxx")) :
+        if low.endswith ((".cc", ".cpp", ".c", ".moc", ".cxx", ".inc")) :
            continue   # the sources themselves (and code of moc included in them)
         if "/cmm/include/" in path or "/cminirt/include/" in path or "/cmm/lib/" in path :
            continue   # replacement headers of cmm
@@ -208,6 +228,14 @@ def main () :
            continue
         if "/X11/" in path :
            continue   # headers of C (Xlib: typedef XID Window; - its names collide with classes of the program)
+        # a header that is a part of one source ("... which includes this file at the place of
+        # the class", docs/refactoring.md R7): it cannot be read alone
+        try :
+           with open (path, errors = "replace") as hf :
+              if "includes this file at the place" in hf.read (600) :
+                 continue
+        except OSError :
+           pass
         out.append ("#include \"" + os.path.abspath (path) + "\"")
         count += 1
     out.append ("")
@@ -229,7 +257,7 @@ def main () :
     done = set ()
     for sym, name in zip (symbols, demangle (symbols)) :
         f = parse (name)
-        if f is None or "<" not in f.cls :
+        if f is None or ("<" not in f.cls and not (f.cls == "std" and "<" in name)) :
            continue
         if uses_local_class (name, local_names) :
            continue   # an object of a class defined only in a source: not known here

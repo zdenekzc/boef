@@ -129,37 +129,19 @@ struct CmmItem : CmmBasic <kind=itemKind>
     CmmType * item_type;
     CmmDecl * item_decl;
 
-    string expr_alias;
-
     bool constructor_flag;
     bool destructor_flag;
     bool type_flag;
-    
+
     bool move_statement; // !?
     bool skip_code;
     bool move_variable;
-    string alt_assign;
-    string alt_assign_param;
-    int alt_assign_index;
-    
-    string alt_display;
-    string alt_read;
-    string alt_store;
-    string alt_read_json;
-    string alt_write_json;
-    string alt_read_xml;
-    string alt_write_xml;
 
-    CmmExpr * alt_connect_expr;
-    bool alt_connect_owner;
-    string alt_connect_from;
-    string alt_connect_overload; // parameter types of an overloaded signal (QOverload <int>::of)
-    string alt_connect_signal;
-    string alt_connect_cls;
-    string alt_connect;
-
-    // auxiliary variables for c2py
-    bool extra_assign; // assign inside condition
+    // The rarely used values of the generators of Qt and Python are in a separate
+    // object (CmmAltInfo, cmm_decl.h), created only for items that need it.
+    CmmAltInfo * alt_info;
+    CmmAltInfo * alt ();      // for writing (the object is created)
+    CmmAltInfo * alt_get ();  // for reading (a shared empty object when the item has none)
 };
 
 struct CmmItemSect : CmmBasic <kind=itemSect>

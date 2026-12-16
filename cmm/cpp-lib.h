@@ -39,6 +39,10 @@ extern Dictionary <CmmClass *, bool> cmm_lib_named_member;   // class of a membe
 extern Dictionary <CmmClass *, CmmTemplateName *> cmm_lib_inst_name;
 extern Dictionary <string, CmmClass *> cpp_lib_implicit_copy;   // symbol of an implicit copy constructor => class
 extern Dictionary <string, CmmClass *> cpp_lib_implicit_assign; // symbol of an implicit copy assignment operator => class
+extern Dictionary <CmmClass *, bool> cmm_lib_defaulted_ctor;
+bool cpp_lib_defaulted_ctor (CmmClass * cls);   // T () = default; of the class or of its template
+extern Dictionary <CmmDecl *, string> cmm_lib_inline_ns;   // classes of an inline namespace of a header
+extern Dictionary <string, CmmTypedef *> cmm_lib_default_types;   // default values that are types
 extern Dictionary <CmmClass *, string> cmm_lib_inst_defaults;   // arguments from the defaults (texts, "\t")
 
 string cpp_lib_known_typedef (string name);   // quintptr => "y" (code of the builtin type), "" = not known
@@ -63,6 +67,11 @@ public:
    bool is_union;
    Sequence <CmmClass *> bases;
    Sequence <long> base_offsets;
+   // virtual bases (of the class and of its bases, each once): at the end of the complete object.
+   // As a base of another class the object is only its non-virtual part (nvsize bytes).
+   Sequence <CmmClass *> vbases;
+   Sequence <long> vbase_offsets;
+   long nvsize = -1;          // data size of the non-virtual part (-1: no virtual bases, dsize)
    Dictionary <CmmSimpleDecl *, long> field_offsets;   // members (a bit field: -1)
    Dictionary <CmmClass *, long> anon_offsets;         // anonymous unions and structs that are members
    Dictionary <CmmSimpleDecl *, long> bit_starts;      // bit fields: first bit (from the start of the object)
@@ -73,6 +82,11 @@ public:
 };
 
 LibLayout * cpp_lib_layout (CmmClass * cls);   // nullptr = the class has no definition
+string cpp_lib_var_symbol (CmmDecl * decl);    // symbol of a variable of a namespace of a library header
+/* offset of a base that is (in) a virtual base of the class of an object: CPP_VBASE + the offset
+   inside the virtual base; the generator adds the offset of the virtual base kept in the
+   virtual table of the object (cpp_base_offset, cpp-common.cc) */
+const long CPP_VBASE = 1L << 40;
 string cpp_lib_signature (CmmSimpleDecl * f);        // name, parameter types, const (overriding)
 long cpp_lib_vindex (CmmSimpleDecl * f);             // index in the virtual table of its class, -1 = not virtual
 long cpp_lib_dtor_vindex (CmmClass * cls);           // index of the destructor D1 (D0 is the next), -1 = none

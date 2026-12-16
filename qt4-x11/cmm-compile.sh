@@ -6,8 +6,8 @@ set -u
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$TOP/_library/qt4-x11-cmm
 OUT=$TOP/_build/qt4-x11
-MOC=${MOC:-/abc/qt-headers/_build/qt4/ref/bin/moc}
-UIC=${UIC:-/abc/qt-headers/_build/qt4/ref/bin/uic}
+MOC=${MOC:-$TOP/_build/qt4/ref/bin/moc}
+UIC=${UIC:-$TOP/_build/qt4/ref/bin/uic}
 CMM_OPTIONS=${CMM_OPTIONS:-}
 LIB_INLINE=${LIB_INLINE:---lib-inline}
 CMM_WRAP=${CMM_WRAP:-}

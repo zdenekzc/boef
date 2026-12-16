@@ -64,6 +64,7 @@ void dump_node (DumpOutput * out, string role, CmmBasic * node, DumpOptions * op
 void dump_ast (DumpOutput * out, CmmItemSect * decl_list, DumpOptions * opt, string sys_dir);
 void dump_run (CmmCompiler * parser, CmmItemSect * decl_list, DumpOptions * opt, string sys_dir);
 void dump_lowered (CmmDeclSect * decl_list, string file_name, string sys_dir);   // --dump-lowered
+extern Dictionary <string, bool> tpl_enum_names;   // names of enums: scalar arguments of templates
 string tpl_instance_text (CmmDecl * inner, string tpl_name, string alias, Sequence <string> & params, Sequence <string> & args);
 
 /* ---------------------------------------------------------------------- */

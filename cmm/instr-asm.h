@@ -186,6 +186,7 @@ protected:
     virtual void a_lea_extern (int r, string name) = 0;   // adresa funkce z libc
     /* data */
     virtual void a_data_begin (int label, bool global) = 0;
+    CmmClass * global_init_class = nullptr;   // the class whose static member is being written (global_init)
     virtual void a_data_q (long long v) = 0;
     virtual void a_data_q_label (int label) = 0;
     virtual void a_data_q_extern (string name) = 0;          // adresa funkce z knihovny (puts)
@@ -222,7 +223,6 @@ protected:
        cmm nepozna clena deklarovaneho az za metodou (samopreklad, searchScope) */
     int lab_cnt;
     string cur_func_name;                     // function being compiled (func_prologue), for messages
-    CmmSimpleDecl * cur_global_decl = nullptr; // static field whose data are being initialized
     bool wide_int;                            // --wide-int: 64bitove mezivysledky
     Dictionary <string, int> func_labels;
 
@@ -269,6 +269,7 @@ protected:
     void cpp_full_end (int mark, bool keep_result);
     void cpp_full_end_desc (int mark);
     bool cpp_gen (CmmExpr * e, int t, int avail, bool want_addr);
+    void cpp_add_base_offset (int r, long offset);
     void cpp_exec (CppNode * n, int avail);
     void cpp_call_node (CppNode * n, long self_temp, int avail);
     void cpp_push_value (CppNode * n, int avail, Sequence <int> & kinds);
@@ -288,6 +289,7 @@ protected:
     int cpp_thunk_label (string name);
     int cpp_load_args (Sequence <int> & kinds, int & nxmm);
     void cpp_derived_ctor (CmmClass * cls, Sequence <CmmExpr *> & args);
+    void cpp_derived_vtable (CmmClass * cls);   // its own copy of the tables of the base of C++
     void cpp_field_ctor (CmmClass * cls, long off, Sequence <CmmExpr *> & args);
     void cpp_derived_dtor (CmmClass * cls);
     void cpp_derived_thunks (CmmClass * cls);
@@ -295,6 +297,7 @@ protected:
     bool cpp_return (CmmExpr * e, CmmItemSect * cleanup);   // cleanup: CmmReturnCleanStat
     void cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, int r, int avail);
     void cpp_global (CmmSimpleDecl * decl, ObjLoc loc);
+    long cpp_sret_ptr = 0;             // cpp_call_node: the frame slot with the address of the place of the result
     long cpp_self_ptr = 0;             // cpp_call_node: the frame slot with the address of the object (placement new)
     ObjLoc * cpp_self_loc = nullptr;   // cpp_call_node: the object of a constructor called for a global object
     void cpp_dtor_at (CmmClass * cls, int addr_reg);
@@ -320,6 +323,7 @@ public:
 protected:
     void gen_pair (CmmExpr * a, CmmExpr * b, int t, int avail, int & ra, int & rb, int exclude = 0);
     Memory var_mem (AsmVar * v, int size = 8);
+    string extern_var_name (CmmExpr * e);
     void gen_addr (CmmExpr * e, int t, int avail);
     void gen_base_index (CmmExpr * left, bool base_is_array, CmmExpr * right, int t, int avail, int & rb, int & ri);
     void load (int t, Memory m, CmmType * type);
@@ -334,6 +338,10 @@ protected:
     void gen_binary (CmmBinaryExpr * b, int t, int avail);
     Memory lvalue (CmmExpr * e, int & areg, int avail, int prefer);
     void gen_assign (CmmBinaryExpr * b, int t, int avail);
+    Dictionary <CmmExpr *, CmmExpr *> lib_operator_calls;   // operator == (a, b) => a == b
+    CmmExpr * lib_operator_call (CmmExpr * e);
+    long lib_scalar_array (CmmType * type);
+    bool lib_plain_struct (CmmClass * sc, Sequence <CmmSimpleDecl *> & parts);
     bool lib_scalar_swap (CmmCallExpr * call, int t, int avail, bool emit);   // swap (a, b) of two pointers or integers
     void gen_inc_dec (CmmExpr * e, int t, int avail);
     void gen_call (CmmCallExpr * call, int t, int avail);
@@ -425,6 +433,7 @@ protected:
     void code_lib_dtor (CmmClass * cls, CmmSimpleDecl * defn, string sym, bool weak = false);   // destructor (D2, D1, D0)
     void lib_store_vptrs (CmmClass * cls);                                   // this->vptr of a library class
     void lib_init_args (CmmCtorInitializer * init, string name, Sequence <CmmExpr *> & args, bool & found, string tpl_name = "");
+    void lib_field_args (CmmCtorInitializer * init, CmmSimpleDecl * field, Sequence <CmmExpr *> & args, bool & found);
     string lib_tpl_name (CmmClass * cls);
     bool lib_placement_new (CmmCallExpr * call, int t, int avail);
     void code_lib_methods (bool labels_only);   // methods of library classes defined in the main file
@@ -434,10 +443,22 @@ protected:
     Dictionary <CmmSimpleDecl *, bool> dynamic_data;    // their data are zeros, the values are made at the start
     void init_global_arrays ();
     long global_arrays_bytes ();
+    CmmClass * static_object_array (CmmSimpleDecl * d);   // static T a [n] = { ... }; in a function
+    void cpp_static_local_array (CmmSimpleDecl * decl);
+    void init_object_array (CmmSimpleDecl * d);
+    long object_array_bytes (CmmSimpleDecl * d);
     void code_unit_init ();
     Sequence <CmmClass *> implicit_copy_pending;        // implicit copy constructors to make (code_implicit_copies)
     Dictionary <string, bool> implicit_copy_refused;    // symbols of those that cannot be made here
     bool implicit_copy_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <string> & symbols);
+    int implicit_copy_done = 0;
+    Sequence <CmmClass *> src_copy_pending;             // implicit copy constructors of classes of the source (code_src_copies)
+    int src_copy_done = 0;
+    Dictionary <string, int> src_copy_labels;           // symbol => label, 0 = not made here
+    bool src_copy_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <string> & symbols, int depth);
+    string src_copy_symbol (CmmClass * cls);
+    int src_copy_label (CmmClass * cls, string csym);
+    void code_src_copies ();
     void code_implicit_copies ();
     Sequence <CmmClass *> implicit_assign_pending;      // implicit copy assignment operators to make (code_implicit_assigns)
     int implicit_assign_done = 0;

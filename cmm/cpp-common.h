@@ -74,6 +74,7 @@ bool cpp_nontrivial (CmmClass * cls);
 string cpp_size (CmmClass * cls);
 string cpp_align (CmmClass * cls);
 string cpp_copy_symbol (CmmClass * cls, bool assign);
+CmmBinaryExpr * cpp_lib_operator_expr (CmmCallExpr * call);   // operator == (a, b) of a header: a == b
 CmmExpr * cpp_lib_move_arg (CmmExpr * e);   // std::move (x) of a header: x
 void cpp_lib_require_layout (CmmClass * cls);   // error: object of a library class without a computed layout   // copy constructor / copy assignment operator
 long cpp_base_offset (CmmClass * from, CmmClass * to);
@@ -116,6 +117,7 @@ CmmClass * cpp_object_class_common (CmmExpr * obj, bool ptr);
 CmmSimpleDecl * cpp_user_result_func (CmmCallExpr * call);
 CmmSimpleDecl * cpp_dtor (CmmClass * cls);
 CmmClass * cpp_base_class_common (CmmClass * cls);
+CmmClass * cpp_root_class_common (CmmClass * cls);   // over classes of the source too (--lib-headers)
 CmmClass * cpp_lookup_class (CmmClass * cls);
 string cpp_class_attr (CmmClass * cls, string name);
 CmmSimpleDecl * cpp_overridden (CmmClass * base, CmmSimpleDecl * m);

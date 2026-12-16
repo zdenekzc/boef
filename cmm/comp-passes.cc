@@ -831,12 +831,18 @@ static CmmType * typed_cast (CmmType * t, CmmPtrSpecifierSect * ptr)
 /* polozka tridy cls (i baze) podle jmena */
 CmmSimpleDecl * field_by_name (CmmClass * cls, string name)   // also comp-lower.cc
 {
-   for (; cls != nullptr; cls = base_class (cls))
+   // (guard: the bases of an instance of a template of a library header can lead back to the
+   // class - a base named by a typedef that the instance resolves to itself)
+   CmmClass * start = cls;
+   for (int guard = 0; cls != nullptr && guard < 64; guard ++, cls = base_class (cls))
+   {
+      if (guard > 0 && cls == start) break;
       if (cls->members != nullptr)
          for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
             if (CmmSimpleDecl * d = item->toSimpleDecl ())
                if (d->item_name == name && (is_field (d) || is_static_field (d)))
                   return d;
+   }
    return nullptr;
 }
 
@@ -1579,7 +1585,17 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
    cpp_current_class = func != nullptr && (func->method_implementation || member_class (func) != nullptr) ? member_class (func) : cls;
    bool save_const = cpp_current_const;
    cpp_current_const = cpp_const_method (func);
-   if (CmmExpr * moved = cpp_lib_move_arg (e))
+   if (CmmBinaryExpr * oe = cpp_lib_operator_expr (e->toCallExpr ()))
+   {
+      // operator == (a, b): the operator of the expression a == b - its type, its body on demand
+      bool member = false;
+      if (CmmSimpleDecl * f = cpp_resolve_op_common (oe, member))
+      {
+         if (CmmType * rt = decl_result_type (f)) e->item_type = rt;
+         if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);
+      }
+   }
+   else if (CmmExpr * moved = cpp_lib_move_arg (e))
    {
       if (moved->item_type != nullptr) e->item_type = moved->item_type;   // std::move (x): the object x
    }
@@ -2561,6 +2577,8 @@ static bool dynamic_init (CmmExpr * e)
          CmmType * t = v->item_type;
          while (t != nullptr && t->toDeclSpec () != nullptr) t = t->toDeclSpec ()->type_spec;
          bool is_const = t != nullptr && t->toConstSpecifier () != nullptr;
+         // (static const size_type npos of an instance of a template: const is in the specifiers)
+         if (! is_const && v->type_spec != nullptr && is_const_spec (v->type_spec)) is_const = true;
          if (! is_const) return true;           // nekonstantni promenna
          return dynamic_init (simple_init (v));   // const int B = f (1);
       }

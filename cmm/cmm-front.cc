@@ -54,9 +54,6 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       parser->incl_directories.addInclDir (sys_dir + "/cxx", system_incl);
       if (cmm_imacros == "") {
       parser->symbols.defineSymbol ("__GNUC__", "5");
-      // (the name of the function in a message of Qt, qWarning (...): not known to the lexer)
-      parser->symbols.defineSymbol ("__PRETTY_FUNCTION__", "\"\"");
-      parser->symbols.defineSymbol ("__FUNCTION__", "\"\"");
       parser->symbols.defineSymbol ("__GNUC_MINOR__", "0");
       parser->symbols.defineSymbol ("__GNUC_PATCHLEVEL__", "0");
       parser->symbols.defineSymbol ("__x86_64__", "1");
@@ -71,6 +68,10 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       parser->symbols.defineSymbol ("__EXCEPTIONS", "1");   // (Qt: otherwise QT_NO_EXCEPTIONS and other classes)
       parser->symbols.defineSymbol ("__GXX_RTTI", "1");
       }
+      // (the name of the function in a message - qWarning (...) of Qt, assert (...) of glibc: not
+      // known to the lexer)
+      parser->symbols.defineSymbol ("__PRETTY_FUNCTION__", "\"\"");
+      parser->symbols.defineSymbol ("__FUNCTION__", "\"\"");
       parser->symbols.defineSymbol ("__extension__", "");
       parser->symbols.defineSymbolWithParams ("_Pragma", "x", "");   // QT_WARNING_PUSH in Q_OBJECT
       // GNU keywords and types of the C and C++ library headers (glibc, libstdc++)
@@ -105,10 +106,17 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
    else parser->symbols.defineSymbol ("__CMM_LIB_CONTAINERS__", "1");
    parser->symbols.defineSymbol ("__CMM__", "1");
    parser->symbols.defineSymbol ("__cplusplus", "201103L");   // C-- je podmnozina C++ (#ifdef __cplusplus v hlavickach)
+   parser->symbols.defineSymbolWithParams ("__attribute", "x", "");    // (libstdc++: _GLIBCXX_ABI_TAG_CXX11 is __attribute ((__abi_tag__ ("cxx11"))))
    parser->symbols.defineSymbolWithParams ("__attribute__", "x", "");   // atributy GNU se vynechaji (Qt 2: qDebug (...) __attribute__ ((format ...)))
    if (cmm_wide_int) parser->symbols.defineSymbol ("__CMM_WIDE_INT__", "1");
    parser->symbols.defineSymbol ("__CMM_PLAIN_STRING__", "1");   // string je trida C-- (lib/cmm-containers.h), include/string je prazdna
    if (cmm_rc_string) parser->symbols.defineSymbol ("__CMM_RC_STRING__", "1");   // lib/cmm-string-rc.h
+   // the real libstdc++ (-imacros with --lib-headers): string is the real std::string of the
+   // header <string>, the only string type of the program - no class of C-- (lib/cmm-containers.h)
+   if (cmm_imacros != "" && cmm_lib_main != "") parser->symbols.defineSymbol ("__CMM_REAL_STD__", "1");
+   if (cmm_imacros != "") parser->symbols.defineSymbol ("__null", "0");   // NULL of the headers of gcc
+   // (qconfig.h of Qt tests it before any header of glibc defines it)
+   if (cmm_imacros != "") parser->symbols.defineSymbol ("__WORDSIZE", "64");
    for (int k = 0; k < defines.size (); k++)
    {
       string d = defines.get (k);
@@ -126,8 +134,14 @@ public:
    Sequence <string> * defines;
    string sys_dir;
    string inp_name;
+   // the last text and its tree: the passes of exc_lower often ask for the same text twice, and a
+   // parse of a source with the headers of a library is its whole memory once more (nothing of a
+   // tree is freed, 2026-12-14)
+   string last_text;
+   CmmDeclSect * last_list = nullptr;
    CmmDeclSect * parse (string text)
    {
+      if (last_list != nullptr && text == last_text) return last_list;
       if (getenv ("CMM_TPL_FIRST") != nullptr)   // ladeni: text prvniho pruchodu sablon
          if (FILE * ff = fopen (getenv ("CMM_TPL_FIRST"), "w"))
          {
@@ -139,10 +153,13 @@ public:
       parser->setFileName (inp_name);
       parser->include (plain_header (sys_dir));
       parser->include (sys_dir + "/cmm.h");
+      if (cmm_imacros != "") parser->include (cmm_imacros);   // (as the parser of the program: read first)
       parser->nextToken ();
       CmmDeclSect * list = parser->parse_declaration_list ();
       parser->checkEnd ();
       resolve_types (list);
+      last_text = text;
+      last_list = list;
       return list;
    }
    void throw_types (string text, Sequence <string> & keys, Sequence <string> & values) override

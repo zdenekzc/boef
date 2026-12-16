@@ -1,0 +1,29 @@
+--- a/src/gui/kernel/cmm_support.cpp
++++ b/src/gui/kernel/cmm_support.cpp
+@@ -0,0 +1,26 @@
++// cmm-only instantiation support for the Qt 4 X11 qview build.
++#include "qbasicatomic.h"
++#include "qbytearray.h"
++#include "qlist.h"
++#include "qboxlayout.h"
++#include "qtextcodec.h"
++#include "qfactoryloader_p.h"
++
++template class QList<QByteArray>;
++template class QList<QTextCodec *>;
++template class QBasicAtomicPointer<QByteArray>;
++template class QBasicAtomicPointer<QFactoryLoader>;
++
++void cmmQt4Support (QWidget * parent, const QByteArray & value)
++{
++   QBasicAtomicInt atomic = { 0 };
++   atomic.ref ();
++   atomic.deref ();
++
++   QList<QByteArray> values;
++   values.append (value);
++   QList<QByteArray> copy (values);
++
++   QVBoxLayout layout (parent);
++   layout.addWidget (parent);
++}

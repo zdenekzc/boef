@@ -50,7 +50,7 @@ fi
 cp "$TOP/qt4-x11/config/qconfig.h" "$OUT/include/QtCore/qconfig.h"
 
 # A Qt 4 moc is only a source generator; every generated .cpp is compiled by cmm.
-MOC=${MOC:-/abc/qt-headers/_build/qt4/ref/bin/moc}
+MOC=${MOC:-$TOP/_build/qt4/ref/bin/moc}
 [ -x "$MOC" ] || { echo "Qt 4 moc not found: $MOC (set MOC)"; exit 2; }
-UIC=${UIC:-/abc/qt-headers/_build/qt4/ref/bin/uic}
+UIC=${UIC:-$TOP/_build/qt4/ref/bin/uic}
 [ -x "$UIC" ] || { echo "Qt 4 uic not found: $UIC (set UIC)"; exit 2; }
