@@ -1,0 +1,3 @@
+spin 60 progress 60
+slider 40 progress 40
+result hello 1 combo 2

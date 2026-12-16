@@ -32,7 +32,7 @@ void * asm_extern_symbol (string name)
          for (int i = 0; i <= (int) list.length (); i++)
             if (i == (int) list.length () || list [i] == ':')
             {
-               if (item != "" && dlopen (item.c_str (), RTLD_NOW | RTLD_GLOBAL) == nullptr)
+               if (item != "" && dlopen (item.c_str (), RTLD_LAZY | RTLD_GLOBAL) == nullptr)
                   fprintf (stderr, "cmm: error: Cannot load library %s (CMM_LOAD)\n", item.c_str ());
                item = "";
             }

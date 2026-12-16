@@ -4,6 +4,7 @@
 #define RTLD_DEFAULT ((void *) 0)   /* jako glibc - plati i v nasm, pasm, asm64, llvm */
 void * dlsym (void * handle, const char * name);
 #define RTLD_NOW 2
+#define RTLD_LAZY 1
 #define RTLD_GLOBAL 256
 void * dlopen (const char * file, int mode);
 #endif

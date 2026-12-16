@@ -1,7 +1,7 @@
 #!/bin/sh
 # test-qview.sh (make test-qview) - IDE without a screen (QT_QPA_PLATFORM=offscreen).
-# Only the pasm backend is present: compile and run C--, report a compiler error,
-# parse a source in the IDE, and open the main window.
+# Compile and run C-- with pasm, interpret it with basic, generate and run Qt Python,
+# report a compiler error, parse a source in the IDE, and open the main window.
 
 cd "$(dirname "$0")" || exit 2
 QT_QPA_PLATFORM=offscreen; export QT_QPA_PLATFORM
@@ -21,6 +21,13 @@ then result pasm OK
 else result pasm "FAIL  ($OUT/pasm.txt, $OUT/pasm.log)"
 fi
 
+# BASIC interprets the program tree directly and returns the result of main.
+if timeout 60 $QVIEW --run-basic ../input/dama.c > $OUT/basic.txt 2> $OUT/basic.log &&
+   grep -q '^basic: main returned 0' $OUT/basic.txt
+then result basic OK
+else result basic "FAIL  ($OUT/basic.txt, $OUT/basic.log)"
+fi
+
 # A compiler error is shown with its position and does not terminate the IDE action.
 if timeout 60 $QVIEW --run-nasm ../input/error.c > $OUT/error.txt 2> $OUT/error.log &&
    grep -q 'input/error.c:5:[0-9]*: error:' $OUT/error.txt
@@ -32,6 +39,23 @@ fi
 if timeout 60 $QVIEW --run-cmm ../input/example.c > $OUT/parse.txt 2> $OUT/parse.log
 then result parse OK
 else result parse "FAIL  ($OUT/parse.txt, $OUT/parse.log)"
+fi
+
+# Qt owner blocks => Python: check the generated syntax, then run signal handlers.
+rm -f ../_output/_output.py
+if timeout 60 $QVIEW --run-py ../input/component.t > $OUT/qtpy.txt 2> $OUT/qtpy.log &&
+   [ "$(grep -c '\.connect (self\.method' ../_output/_output.py)" = 3 ] &&
+   python3 -I -m py_compile ../_output/_output.py 2>> $OUT/qtpy.log
+then result qt-py OK
+else result qt-py "FAIL  ($OUT/qtpy.txt, $OUT/qtpy.log)"
+fi
+
+rm -f ../_output/_output.py
+if timeout 60 $QVIEW --run-py ../input/converter.t > $OUT/convpy.txt 2> $OUT/convpy.log &&
+   timeout 10 python3 -I ../_output/_output.py test > $OUT/convpy.out 2>> $OUT/convpy.log &&
+   cmp -s $OUT/convpy.out ../input/converter.txt
+then result conv-py OK
+else result conv-py "FAIL  ($OUT/convpy.out, $OUT/convpy.log)"
 fi
 
 # Ordinary startup: the window runs until timeout stops it (124), without a crash.

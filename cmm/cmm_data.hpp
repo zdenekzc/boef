@@ -773,6 +773,7 @@ public:
    CmmScope * item_place;
    int item_ink;
    int item_icon;
+   int item_unit;
    clang::Decl * clang_decl;
    llvm::Value * clang_value;
    llvm::FunctionType * clang_func_type;

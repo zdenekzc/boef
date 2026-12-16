@@ -466,22 +466,24 @@ def source_modules (base_dir) :
    d.rule ("cmm_parser.cpp cmm_product.cpp cmm_lexer.cpp cmm_data.cpp", "$(BUILD)/cmm-grammar.stamp")
    # c2cpp.cc (ToCpp) neni backend: parser vypisuje sablonovym instancim (dump.cc)
    d.prog_source ("cmm_decl.cc", "comp.cc", "comp-passes.cc", "comp-lower.cc", "cmm-classes.cc",
-                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "c2cpp.cc",
+                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "c2cpp.cc", "c2py.cc",
                   "cpp-common.cc", "cpp-lib.cc", "cmm-front.cc", "cmm_main.cc")
    d.prog_source ("instr-asm.cc", "instr-asm-data.cc", "instr-asm-stat.cc", "instr-asm-class.cc",
-                  "instr-pasm.cc", "dump.cc")   # generator x86-64: seznam instrukci (pasm)
+                  "instr-pasm.cc", "basic.cc", "basic-expr.cc", "basic-ffi.cc", "dump.cc")
    d.prog_source ("cminirt-host.cc")                  # behova knihovna cminirt (cm_host_symbol)
    d.prog_source ("$(top_srcdir)/cminirt/cminirt.c")  # cminirt.c (C, gcc)
    d.ext_library ("$(top_srcdir)/asm/libpasm.a", "$(top_srcdir)/asm", "libpasm.a")
    d.ext_library ("$(top_srcdir)/utils/libutils.a", "$(top_srcdir)/utils", "libutils.a")
    d.prog_lib ("$(top_srcdir)/asm/libpasm.a", "$(top_srcdir)/utils/libutils.a")
-   d.prog_ldflags ("-ldl", "-lm", "-rdynamic")
+   d.prog_ldflags ("-lffi", "-ldl", "-lm", "-rdynamic")   # basic.cc: libffi; cminirt-host.cc: dlsym
 
    # samopreklad: cmm.bin --pasm => objekty (i knihovna pasm) => cmm-self.bin, pevny bod
    d.rule ("test-self", "cmm.bin", "sh test-self.sh", phony = True)
 
    # testy prekladace (skripty a vzory v cmm/, ../utils/tests; Qt 5 hlavicky)
    d.rule ("test-pasm", "cmm.bin", "sh test-pasm.sh", phony = True)
+   d.rule ("test-basic", "cmm.bin", "sh test-basic.sh", phony = True)
+   d.rule ("test-basic-qt", "cmm.bin", "sh test-basic-qt.sh", phony = True)
    d.rule ("test-errors", "cmm.bin", "sh test-errors.sh", phony = True)
    d.rule ("test-lowered", "cmm.bin", "sh test-lowered.sh", phony = True)
    d.rule ("test-rewind", "", "sh ../utils/tests/test-rewind.sh", phony = True)
@@ -491,7 +493,7 @@ def source_modules (base_dir) :
    d.rule ("test-lib-headers", "cmm.bin", "sh test-lib-headers.sh", phony = True)
    d.rule ("test-libstdcxx", "cmm.bin", "sh test-libstdcxx.sh", phony = True)
    d.rule ("test-qt-headers", "cmm.bin", "sh test-qt-headers.sh", phony = True)
-   d.rule ("quick", "test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
+   d.rule ("quick", "test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
 
    # -- grm, code, llvm-tools: Python nastroje (neprekladaji se) --
    # temer prazdne moduly, Makefile jen kvuli make clean (mazani __pycache__)

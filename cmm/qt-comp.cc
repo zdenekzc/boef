@@ -65,12 +65,18 @@ void CmmQtCompiler::custom_stop_class (CmmClass * cls)
          if (CmmCallExpr * c = a->attr_expr != nullptr ? a->attr_expr->toCallExpr () : nullptr)
             if (get_simple_name (c->left) == "property" && c->param_list != nullptr)
             {
-               string args [3];
+               // (three variables, not string args [3]: cmm --lib-headers has no local arrays
+               // of objects of the real std::string - docs/gcc-in-qview-build.md)
+               string arg0, arg1, arg2;
                int n = 0;
                for (CmmItem * p = c->param_list->first; p != nullptr && n < 3; p = p->next)
-                  args [n ++] = attr_text (p->toExpr ());
-               if (args [0] != "")
-                  add_property (cls, args [0], args [1], args [2]);
+               {
+                  string text = attr_text (p->toExpr ());
+                  if (n == 0) arg0 = text; else if (n == 1) arg1 = text; else arg2 = text;
+                  n ++;
+               }
+               if (arg0 != "")
+                  add_property (cls, arg0, arg1, arg2);
             }
 
    if (cls->item_name == "QTreeWidgetItem")
@@ -117,38 +123,38 @@ void CmmQtCompiler::assign_property (CmmBinaryExpr * expr)
        {
           if (name == "text")
           {
-             expr->alt_assign = set_name;
-             expr->left->alt_read = "-";
-             expr->alt_assign_index = '0';
+             expr->alt ()->alt_assign = set_name;
+             expr->left->alt ()->alt_read = "-";
+             expr->alt ()->alt_assign_index = '0';
           }
           else if (name == "icon")
           {
-             expr->alt_assign = set_name;
-             expr->alt_assign_index = '0';
-             expr->alt_assign_param = "<icon>";
+             expr->alt ()->alt_assign = set_name;
+             expr->alt ()->alt_assign_index = '0';
+             expr->alt ()->alt_assign_param = "<icon>";
           }
           else if (name == "foreground")
           {
-             expr->alt_assign = set_name;
-             expr->alt_assign_index = '0';
-             expr->alt_assign_param = "<color>";
+             expr->alt ()->alt_assign = set_name;
+             expr->alt ()->alt_assign_index = '0';
+             expr->alt ()->alt_assign_param = "<color>";
           }
           else if (name == "background")
           {
-             expr->alt_assign = set_name;
-             expr->alt_assign_index = '0';
-             expr->alt_assign_param = "<color>";
+             expr->alt ()->alt_assign = set_name;
+             expr->alt ()->alt_assign_index = '0';
+             expr->alt ()->alt_assign_param = "<color>";
           }
        }
        else if (name == "icon")
        {
-          expr->alt_assign = set_name;
-          expr->alt_assign_param = "<icon>";
+          expr->alt ()->alt_assign = set_name;
+          expr->alt ()->alt_assign_param = "<icon>";
        }
        else if (name == "shortcut")
        {
-          expr->alt_assign = set_name;
-          expr->alt_assign_param = "<shortcut>";
+          expr->alt ()->alt_assign = set_name;
+          expr->alt ()->alt_assign_param = "<shortcut>";
        }
    }
 #endif   
@@ -175,24 +181,24 @@ bool CmmQtCompiler::setup_signal (CmmExpr * expr, CmmExpr * left)
           CmmClass * cls = convClass (decl->item_context);
           if (cls != nullptr)
           {
-              expr->alt_connect_from = cls->item_name; // !?
+              expr->alt ()->alt_connect_from = cls->item_name; // !?
           }
-          expr->alt_connect_overload = signal_overload (decl);
+          expr->alt ()->alt_connect_overload = signal_overload (decl);
        
           if (CmmAccessExpr * field_expr = left->toAccessExpr ())
           {
-             expr->alt_connect_expr = field_expr->left;
-             expr->alt_connect_signal = get_simple_name (field_expr->field_name);
+             expr->alt ()->alt_connect_expr = field_expr->left;
+             expr->alt ()->alt_connect_signal = get_simple_name (field_expr->field_name);
           }
           else 
           {
-             expr->alt_connect_expr = left;
+             expr->alt ()->alt_connect_expr = left;
              CmmScope * owner = left->item_owner;
              if (owner != nullptr) 
              {
-                 expr->alt_connect_owner = true;
+                 expr->alt ()->alt_connect_owner = true;
              }
-             expr->alt_connect_signal = decl->item_name;
+             expr->alt ()->alt_connect_signal = decl->item_name;
           }
       }
    }
@@ -273,12 +279,12 @@ void CmmQtCompiler::assign_signal (CmmBinaryExpr * expr)
    
    if (ok)
    {
-      expr->alt_connect = get_simple_name (right); // !?
+      expr->alt ()->alt_connect = get_simple_name (right); // !?
 
       CmmClass * cls = getClass ();
       if (cls != nullptr)
       {
-         expr->alt_connect_cls = cls->item_name;
+         expr->alt ()->alt_connect_cls = cls->item_name;
       }
    }
 }
@@ -314,8 +320,8 @@ CmmSimpleDecl * CmmQtCompiler::with_signal (CmmWithStat * stat)
             // cout << "METHOD (3) " << method->simple_decl->body << endl;
 
             cls->additional_methods.add (method);
-            expr->alt_connect = method->item_name;
-            expr->alt_connect_cls = cls->item_name;
+            expr->alt ()->alt_connect = method->item_name;
+            expr->alt ()->alt_connect_cls = cls->item_name;
          }
       }
    }
@@ -391,68 +397,68 @@ void CmmQtCompiler::custom_field (CmmFieldExpr * expr)
    {
       if (is_subtype (target_cls, "QTextEdit"))
       {
-         expr->alt_display = "setPlainText";
+         expr->alt ()->alt_display = "setPlainText";
       }
       if (is_subtype (target_cls, "QLineEdit"))
       {
-         expr->alt_display = "setText";
+         expr->alt ()->alt_display = "setText";
       }
       if (is_subtype (target_cls, "QCheckBox"))
       {
-         expr->alt_display = "setChecked";
+         expr->alt ()->alt_display = "setChecked";
       }
       if (is_subtype (target_cls, "QSpinBox"))
       {
-         expr->alt_display = "setValue";
+         expr->alt ()->alt_display = "setValue";
       }
       if (is_subtype (target_cls, "QDoubleSpinBox"))
       {
-         expr->alt_display = "setValue";
+         expr->alt ()->alt_display = "setValue";
       }
    }
    if (name == "store")
    {
       if (is_subtype (target_cls, "QTextEdit"))
       {
-         expr->alt_store = "plainText";
+         expr->alt ()->alt_store = "plainText";
       }
       if (is_subtype (target_cls, "QLineEdit"))
       {
-         expr->alt_store = "text";
+         expr->alt ()->alt_store = "text";
       }
       if (is_subtype (target_cls, "QCheckBox"))
       {
-         expr->alt_store = "isChecked";
+         expr->alt ()->alt_store = "isChecked";
       }
       if (is_subtype (target_cls, "QSpinBox"))
       {
-         expr->alt_store = "value";
+         expr->alt ()->alt_store = "value";
       }
       if (is_subtype (target_cls, "QDoubleSpinBox"))
       {
-         expr->alt_store = "value";
+         expr->alt ()->alt_store = "value";
       }
    }
    if (name == "read")
    {
       if (is_subtype (target_cls, "QJsonObject"))
       {
-         expr->alt_read_json = "toString";
+         expr->alt ()->alt_read_json = "toString";
       }
       if (is_subtype (target_cls, "QXmlStreamAttributes"))
       {
-         expr->alt_read_xml = "toString";
+         expr->alt ()->alt_read_xml = "toString";
       }
    }
    if (name == "write")
    {
       if (is_subtype (target_cls, "QJsonObject"))
       {
-         expr->alt_write_json = "toString";
+         expr->alt ()->alt_write_json = "toString";
       }
       if (is_subtype (target_cls, "QXmlStreamAttributes"))
       {
-         expr->alt_write_xml = "toString";
+         expr->alt ()->alt_write_xml = "toString";
       }
    }
 }

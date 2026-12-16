@@ -8,22 +8,30 @@
 
 - view - mini IDE v Pythonu
 
-## cmm - prekladac z /abc/qt-headers (vetev ver2)
+## cmm - prekladac C--, generator Pythonu a BASIC interpret
 
-`cmm/` je kopie prekladace z projektu `/abc/qt-headers` (vetev s ctenim
-Qt 5 hlavicek pres `-isystem` a kompilaci casti Qt 4); jeho zdroje jsou ve
-spolecne podmnozine C++, C-- a CMini (`/abc/cmini`). Parser a produkt
-generuje **grm v Pythonu** z `cmm/cmm.g` rezimem `--gram-compat`
-(rozdeleny vystup jako gram: `cmm_data`, `cmm_lexer`, `cmm_parser`,
-`cmm_product`; gram bin se nepouziva):
+`cmm/` vychazi z `/abc/compiler/cmm` a zachovava mistni opravy pro cteni Qt 5
+hlavicek pres `-isystem` a kompilaci casti Qt 4. Parser a produkt generuje
+**grm v Pythonu** z `cmm/cmm.g` rezimem `--gram-compat` (rozdeleny vystup jako
+gram: `cmm_data`, `cmm_lexer`, `cmm_parser`, `cmm_product`; gram bin se nepouziva).
+
+Backend `pasm` vytvari objekt x86-64, `c2py` je experimentalni prevod do Pythonu
+a `basic` interpretuje strom programu a primo spousti `main` (potrebuje `libffi`).
+`basic` je interpret **stejneho jazyka C--**, nikoli programovaciho jazyka BASIC.
+Pro Qt pouziva `QUiLoader`, `QMetaType`, `QMetaObject` a `QMetaMethod`; deklarace
+mimo metaobjekty (`QTreeWidgetItem`, `QGraphicsItem`, inline metody) voli pres libffi.
 
 ```sh
-make                             # asm, utils, cmm => cmm/cmm.bin
-sh cmm/run-cmm.sh tests/examples/btree.cc
-make -C cmm quick                # testy prekladace: pasm, chyby, lowered,
-                                 # mangle, weak, ti, lib-headers (~20 s)
-make -C cmm test-qt-headers      # cteni <QtWidgets> (Qt 5 dev files)
-make -C cmm test-self            # samopreklad (pevny bod, ~5 min)
+make                                      # asm, utils, cmm => cmm/cmm.bin
+sh cmm/run-cmm.sh tests/examples/btree.cc # pasm a spusteni
+sh cmm/run-cmm.sh basic tests/examples/btree.cc
+sh cmm/run-cmm.sh py tests/examples/btree.cc
+make -C cmm quick                         # pasm, basic a dalsi regresni testy
+make -C cmm test-basic                    # samostatne 53 testu interpreteru
+make -C cmm test-basic-qt                 # 4 Qt .t priklady, signaly a PyQt kontrola
+sh cmm/run-t-basic.sh _output/tests/t-examples/button_output.cpp
+make -C cmm test-qt-headers               # cteni <QtWidgets> (Qt 5 dev files)
+make -C cmm test-self                     # samopreklad, testy pouze pasm (~5 min)
 ```
 
 Priklady `.t` -> `.cpp` (Python prekladac v /abc/grm) lze prelozit
@@ -32,6 +40,17 @@ Priklady `.t` -> `.cpp` (Python prekladac v /abc/grm) lze prelozit
 ```sh
 cmm/cmm.bin $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I/-isystem/') \
    -I /abc/grm/grm --pasm out.asm button_output.cpp
+```
+
+## qview - BASIC a Qt/Python v IDE
+
+`qview` podporuje krome `pasm` take BASIC interpret a prevod Qt owner bloku do
+Pythonu (`PyQt5`). Akce lze spustit bez otevirani okna:
+
+```sh
+qview/qview.bin --run-basic input/dama.c
+qview/qview.bin --run-py input/component.t  # vystup: _output/_output.py
+make -C qview test-qview                    # 7 testu vcetne BASIC a Qt/Python
 ```
 
 ## klanguage - jazykova podpora C-- v KDevelopu

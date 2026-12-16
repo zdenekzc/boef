@@ -476,7 +476,7 @@ protected:
     void lib_lea_vtable (int r, CmmClass * cls);
     void lib_lea_typeinfo (int r, CmmClass * cls);
     void lib_data_typeinfo (CmmClass * cls);
-    void code_lib_thunks (Sequence <LibThunk> & thunks);
+    void code_lib_thunks (Sequence <LibThunk *> & thunks);
     void code_lib_tables ();
     Sequence <CmmClass *> implicit_dtor_pending;
     Dictionary <CmmClass *, bool> implicit_dtor_refused;

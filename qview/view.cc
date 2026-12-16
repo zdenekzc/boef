@@ -129,15 +129,13 @@
    #endif
    #include "c2cpp.h"        /* ToCpp */
    #include "code-comp.h"
-   #if 0 /* qt-headers: removed backends */
+   #if 0 /* qt-headers: C++ owner-block backend remains disabled */
    #include "c2cpp-qt.h"     /* ../cmm/c2cpp-qt.h - ToQtCpp (C++ with Qt owner blocks) */
-   #include "c2py-qt.h"      /* ../cmm/c2py-qt.h - ToQtPy (Python with Qt owner blocks) */
    #endif
+   #include "c2py-qt.h"      /* ../cmm/c2py-qt.h - ToQtPy (Python with Qt owner blocks) */
    #include "code-tree.h"
    #include "code-import.h"
-   #if 0 /* qt-headers: removed backend */
    #include "basic.h"        /* cecko: ../cmm/basic.h - basic_run (--basic) */
-   #endif
    #include "cmm-classes.h"  /* cecko: resolve_program_late_names, resolve_overloads */
    #include "cmm-front.h"    /* cecko: text programu jako cmm.bin (sablony, vyjimky) */
    #include "instr-asm.h"    /* cecko: pasm_compile (--pasm) */
@@ -1610,7 +1608,7 @@ void Window::runImport ()
 
 void Window::runBasic ()
 {
-#if 0 /* qt-headers: interpreter (basic.cc) removed, only the pasm backend is left */
+#ifdef USE_CMM
     /* cecko: interpret basic.cc (cmm.bin --basic), vystup programu na stdout */
     Edit * edit = getEditor ();
     string fileName = getCurrentFileName ().toStdString ();
@@ -1673,15 +1671,8 @@ void Window::showTabs (CmmCompiler & parser)
 
 /* ---------------------------------------------------------------------- */
 
-#if 0 /* qt-headers: Qt owner-block generators (c2cpp-qt.cc, c2py-qt.cc) removed */
-/* ToQtCpp and ToQtPy are in ../cmm (c2cpp-qt.cc, c2py-qt.cc); qview adds the marks
-   of usages in the output view */
-class ViewQtCpp : public ToQtCpp
-{
-public:
-   void markUsage (CmmDecl * decl) override { output_mark_usage (this, decl); }
-};
-
+#ifdef USE_CMM
+/* ToQtPy is in ../cmm/c2py-qt.cc; qview adds the marks of usages in the output view. */
 class ViewQtPy : public ToQtPy
 {
 public:
@@ -1820,7 +1811,7 @@ void Window::runCmm ()
 
 void Window::runCmmToPy ()
 {
-   #if 0 /* qt-headers: Python generator (c2py.cc) removed */
+   #ifdef USE_CMM
       Edit * edit = getEditor ();
       if (edit != NULL)
       {

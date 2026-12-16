@@ -97,7 +97,8 @@ bool cpp_lib_anon_offset (CmmClass * obj, CmmClass * anon, long & offset);   // 
 enum LibVtKind { LV_NUMBER, LV_SYMBOL, LV_TYPEINFO };
 class LibVtItem { public: int kind; long value; string symbol; };       // item of a group of virtual tables
 class LibThunk { public: string symbol; string target; long delta; CmmSimpleDecl * decl; };   // this -= delta; jump to target
-bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequence <LibThunk> & thunks, bool & implicit_dtor);
+/* (sequences of pointers: the bootstrap compiler cmini has no sequence of objects) */
+bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem *> & items, Sequence <LibThunk *> & thunks, bool & implicit_dtor);
 void cpp_lib_secondary_vptrs (CmmClass * cls, Sequence <CmmClass *> & classes, Sequence <int> & offsets, Sequence <int> & points);
 /* bit field of a library class: offset and size (1, 2, 4, 8) of the unit it is read and written
    through, its first bit in the unit and its width; false = not a bit field */

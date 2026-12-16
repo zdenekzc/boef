@@ -1679,6 +1679,7 @@ CmmDecl::CmmDecl () :
    item_place (NULL),
    item_ink (0),
    item_icon (0),
+   item_unit (0),
    clang_decl (NULL),
    clang_value (NULL),
    clang_func_type (NULL),
@@ -4150,6 +4151,7 @@ void CmmDecl::properties (PropertyIfc * prop)
    prop->add_pointer ("item_place", this->item_place);
    prop->add_int ("item_ink", this->item_ink);
    prop->add_int ("item_icon", this->item_icon);
+   prop->add_int ("item_unit", this->item_unit);
    prop->add_unknown ("clang_decl");
    prop->add_unknown ("clang_value");
    prop->add_unknown ("clang_func_type");

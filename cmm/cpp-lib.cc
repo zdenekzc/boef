@@ -1160,6 +1160,8 @@ public:
    bool nontrivial;   // class with a non-trivial copy or destructor
    bool empty;
    LibField () : size (0), align (1), pod (true), nontrivial (false), empty (false) { }
+   // (f.reset (), not f = LibField (): the bootstrap compiler cmini has no temporary objects)
+   void reset () { size = 0; align = 1; pod = true; nontrivial = false; empty = false; }
 };
 
 static bool ll_type (CmmItem * spec, CmmDeclarator * declarator, LibField & f, int depth);
@@ -1359,7 +1361,7 @@ static bool ll_declarator (CmmDeclarator * d, LibField & f, int depth)
    {
       // (the type of the target need not be known)
       bool ref = d->toReferenceDeclarator () != nullptr;
-      f = LibField ();
+      f.reset ();
       f.size = 8;
       f.align = 8;
       f.pod = ! ref;
@@ -1435,7 +1437,7 @@ static bool ll_type (CmmItem * spec, CmmDeclarator * declarator, LibField & f, i
          for (CmmDeclarator * in = d; in != nullptr; in = in->inner_declarator)
             if (CmmBasicDeclarator * b = in->toBasicDeclarator ())
                if (b->member_pointer) member = true;
-         f = LibField ();
+         f.reset ();
          f.size = member ? 16 : 8;
          f.align = 8;
          return true;
@@ -2111,7 +2113,14 @@ static bool ll_declares_dtor (CmmClass * cls)
    whose slots of methods overridden in a class at another offset are thunks (_ZThn16_...).
    thunks: those whose method belongs to cls itself (written with the tables).
    implicit_dtor: the tables name the destructor of cls and the class does not declare it. */
-bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequence <LibThunk> & thunks, bool & implicit_dtor)
+static LibVtItem * lib_vt_item (int kind, long value, string symbol)
+{
+   LibVtItem * p = new LibVtItem;
+   p->kind = kind; p->value = value; p->symbol = symbol;
+   return p;
+}
+
+bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem *> & items, Sequence <LibThunk *> & thunks, bool & implicit_dtor)
 {
    cls = complete_class (cls);
    LibVtable * vt = ll_vtable (cls);
@@ -2119,9 +2128,9 @@ bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequenc
    implicit_dtor = false;
    LibVtItem it;
    it.kind = LV_NUMBER; it.value = 0; it.symbol = "";
-   items.add (it);
+   items.add (lib_vt_item (it.kind, it.value, it.symbol));
    it.kind = LV_TYPEINFO;
-   items.add (it);
+   items.add (lib_vt_item (it.kind, it.value, it.symbol));
    for (int k = 0; k < vt->slots.size (); k ++)
    {
       CmmSimpleDecl * m = vt->slots.get (k);
@@ -2136,7 +2145,7 @@ bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequenc
       else if (is_pure (m) || cpp_lib_special (m) == 3) it.symbol = "__cxa_pure_virtual";
       else it.symbol = cpp_lib_symbol (m);
       if (it.symbol == "") return false;
-      items.add (it);
+      items.add (lib_vt_item (it.kind, it.value, it.symbol));
    }
    Sequence <CmmClass *> sc;
    Sequence <long> so;
@@ -2147,9 +2156,9 @@ bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequenc
       long off = so.get (i);
       if (bt == nullptr || ! bt->ok) return false;
       it.kind = LV_NUMBER; it.value = - off; it.symbol = "";
-      items.add (it);
+      items.add (lib_vt_item (it.kind, it.value, it.symbol));
       it.kind = LV_TYPEINFO; it.value = 0;
-      items.add (it);
+      items.add (lib_vt_item (it.kind, it.value, it.symbol));
       for (int k = 0; k < bt->slots.size (); k ++)
       {
          string key = bt->keys.get (k);
@@ -2189,15 +2198,15 @@ bool cpp_lib_vtable_items (CmmClass * cls, Sequence <LibVtItem> & items, Sequenc
             it.symbol = "_ZThn" + IntToStr ((int) delta) + "_" + target.substr (2);
             if (own)
             {
-               LibThunk th;
-               th.symbol = it.symbol;
-               th.target = target;
-               th.delta = delta;
-               th.decl = own_decl;
+               LibThunk * th = new LibThunk;
+               th->symbol = it.symbol;
+               th->target = target;
+               th->delta = delta;
+               th->decl = own_decl;
                thunks.add (th);
             }
          }
-         items.add (it);
+         items.add (lib_vt_item (it.kind, it.value, it.symbol));
       }
    }
    return true;

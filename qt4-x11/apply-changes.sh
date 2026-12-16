@@ -1,10 +1,10 @@
 #!/bin/sh
 # Apply cmm compatibility patches to the ignored Qt X11 working tree and copy
-# the changed sources to qt4-changes (original Qt sources are not committed).
+# the changed sources to _build/qt4-changes (only patches and scripts are committed).
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$TOP/_library/qt4-x11-cmm
-CHANGES=$TOP/qt4-changes
+CHANGES=$TOP/_build/qt4-changes
 for p in "$TOP"/qt4-x11/patches/*.patch
 do
    [ -f "$p" ] || continue

@@ -12,8 +12,10 @@
 // #include "textio.h"
 // #include "cmm_parser.hpp"
 // #include "cmm_product.hpp"
+#include "c2py.h"       /* --c2py: preklad do Pythonu */
 #include "cmm-classes.h" /* cecko: --c (jako qview Run / C-- to C) */
 #include "instr-asm.h" /* pasm_compile (--pasm) */
+#include "basic.h"     /* --basic: interpret stromu programu */
 #include "dump.h" /* cecko: --dump-decl, --dump-ast (vypisy vnitrniho stavu) */
 #include "cpp-lib.h" /* --lib-symbols */
 #include "cmm-front.h" /* text programu: jednotka, sablony, vyjimky (cmm_parse_source) */
@@ -134,7 +136,9 @@ static void usage ()
    err_putln ("                              name, size, alignment, flags, bases with offsets");
    err_putln ("  --uses FILENAME             only read the program (a declaration or statement that cannot be read is skipped)");
    err_putln ("                              and write the declarations of the library headers (-isystem) it uses");
+   err_putln ("  --c2py FILENAME             c2py.cc: preklad do Pythonu (experiment)");
    err_putln ("  --pasm FILENAME.asm         instr-pasm.cc: seznam instrukci pro pasm (../asm/asmlist.h) => .asm, .o, .lst");
+   err_putln ("  --basic                     basic.cc: interpret (strom programu), spusti main");
    err_putln ("  --rc-string                 std::string jako trida C-- nad cm_string (lib/cmm-string-rc.h, vychozi)");
    err_putln ("  --plain-string              std::string jako trida s vlastnim polem znaku (lib/cmm-string.h)");
    err_putln ("  --weak-instances            template instance methods and functions as weak symbols (one copy after linking)");
@@ -231,6 +235,7 @@ static int cmm_run (int argc, char * argv [])
       }
 
       string pasm_name;
+      string py_name;       // --c2py
       string lowered_name;  // --dump-lowered
       string uses_name;     // --uses
       bool lib_headers = false;   // --lib-headers
@@ -238,6 +243,7 @@ static int cmm_run (int argc, char * argv [])
       string lib_classes_name;   // --lib-classes
       Sequence <string> incl_dirs;
       Sequence <string> defines;
+      bool basic = false;   // --basic
       DumpOptions dump;
       bool want_list_passes = false;
       bool want_lower_lifetime = false;   // --lower-lifetime: CmmDestroyStat nodes (step 2a, dump only)
@@ -286,6 +292,9 @@ static int cmm_run (int argc, char * argv [])
 
          else if (txt == "-D")
             defines.add (next_option (i, argc, argv));   // -D JMENO nebo -D JMENO=hodnota
+
+         else if (txt == "--c2py")
+            py_name = next_option (i, argc, argv);
 
          else if (txt == "--pasm")
             pasm_name = next_option (i, argc, argv);
@@ -345,7 +354,9 @@ static int cmm_run (int argc, char * argv [])
          else if (txt == "--plain-classes")
             cmm_plain_classes = true;   // tridy jako struktury a funkce (cmm-classes.cc cls_lower)
          else if (txt == "--wide-int")
-            cmm_wide_int = true;   // mezivysledky int 64bitove
+            cmm_wide_int = true;   // mezivysledky int 64bitove (pasm, basic)
+         else if (txt == "--basic")
+            basic = true;
          else
          {
             if (txt[0] == '-')
@@ -378,8 +389,8 @@ static int cmm_run (int argc, char * argv [])
 
       if (want_lower_lifetime && ! dump.any ())
          error ("--lower-lifetime is only for --dump-ast / --dump-decl (step 2a: no backend reads CmmDestroyStat yet)");
-      if (pasm_name == "" && ! dump.any () && lowered_name == "" && uses_name == "" && lib_symbols_name == "" && lib_classes_name == "")
-         error ("Missing output: --pasm FILENAME.asm (or --dump-decl, --dump-ast, --dump-lowered)");
+      if (pasm_name == "" && py_name == "" && ! basic && ! dump.any () && lowered_name == "" && uses_name == "" && lib_symbols_name == "" && lib_classes_name == "")
+         error ("Missing output: --c2py FILENAME, --pasm FILENAME.asm, --basic (or --dump-decl, --dump-ast, --dump-lowered)");
       {
          // nahradni hlavicky C-- (adresar include vedle cmm.bin) - systemove
          string self = argv [0];
@@ -401,7 +412,7 @@ static int cmm_run (int argc, char * argv [])
          if (getenv ("CMM_MANGLE") != nullptr) cmm_mangle_itanium = string (getenv ("CMM_MANGLE")) == "itanium";
          cmm_sys_include = sys_dir + "/";
          CmmInitCompiler * parser = new_parser (incl_dirs, defines, sys_dir);
-         CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, inp_name, false);
+         CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, inp_name, basic);
          cmm_lib_report ();   // -isystem: summary of the library headers
          if (lib_symbols_name != "") cpp_lib_symbols_write (decl_list, lib_symbols_name);
          if (lib_classes_name != "") cpp_lib_classes_write (decl_list, lib_classes_name);
@@ -417,14 +428,23 @@ static int cmm_run (int argc, char * argv [])
          if (! cmm_import_classes) check_imported_classes (decl_list);   // jen jasny C--
          if (getenv ("CMM_CHECK_TYPES") != nullptr) check_parser_types (decl_list);   // typy z parseru proti resolve_types (sem-types.cc)
          run_semantic_passes (decl_list, sys_dir);   // semantic passes, order: see cmm-passes.cc
-         // lifetime lowering (lower-lifetime.cc): the pasm generator has no destructor stack of its
-         // own, it runs CmmDestroyStat / CmmReturnCleanStat
-         bool lifetime_ok = pasm_name != "" || lowered_name != "";
+         // lifetime lowering (lower-lifetime.cc): the pasm generator and the basic interpreter
+         // run CmmDestroyStat / CmmReturnCleanStat (c2py leaves lifetime management to Python)
+         bool lifetime_ok = basic || pasm_name != "" || lowered_name != "";
          run_lowering (decl_list, lifetime_ok, want_lower_lifetime || lifetime_ok, lifetime_ok);   // cmm-passes.cc
          if (dump.any ()) dump_run (parser, decl_list, &dump, sys_dir);   // vypisy vnitrniho stavu (dump.cc)
          if (lowered_name != "") dump_lowered (decl_list, lowered_name, sys_dir);   // dump.cc ToLowered
 
+         if (py_name != "")
+         {
+            ToPy product;
+            product.open (py_name);
+            product.send_program (decl_list);
+            product.close ();
+            product.store ();
+         }
          if (pasm_name != "") { pasm_compile (decl_list, pasm_name, sys_dir); cmm_time ("gen-pasm"); }
+         if (basic) err_code = (int) basic_run (decl_list, sys_dir);   // navratovy kod = vysledek main
       }
    }
    else

@@ -137,8 +137,10 @@ struct CmmItem : CmmBasic <kind=itemKind>
     bool skip_code;
     bool move_variable;
 
-    // The rarely used values of the generators of Qt and Python are in a separate
-    // object (CmmAltInfo, cmm_decl.h), created only for items that need it.
+    // The rarely used values of the generators of Qt and Python (alt_assign, alt_display,
+    // alt_connect ..., extra_assign) are in a separate object (CmmAltInfo, cmm_decl.h) that
+    // exists only for the items that have some: as 16 fields here they took 480 bytes of
+    // every node of the tree (2026-12-14).
     CmmAltInfo * alt_info;
     CmmAltInfo * alt ();      // for writing (the object is created)
     CmmAltInfo * alt_get ();  // for reading (a shared empty object when the item has none)
@@ -174,6 +176,7 @@ struct CmmDecl : CmmType <kind=declKind>
 
     int item_ink = 0;
     int item_icon = 0;
+    int item_unit = 0; // cmm --dcl (cmm-app.cc): number of the top level declaration of a shared header that made this declaration
 
     clang::Decl * clang_decl;
 

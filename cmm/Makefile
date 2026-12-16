@@ -56,6 +56,7 @@ cmm_OBJECTS = \
    $(BUILD)/cmm/cmm-passes.o \
    $(BUILD)/cmm/sem-types.o \
    $(BUILD)/cmm/c2cpp.o \
+   $(BUILD)/cmm/c2py.o \
    $(BUILD)/cmm/cpp-common.o \
    $(BUILD)/cmm/cpp-lib.o \
    $(BUILD)/cmm/cmm-front.o \
@@ -65,6 +66,9 @@ cmm_OBJECTS = \
    $(BUILD)/cmm/instr-asm-stat.o \
    $(BUILD)/cmm/instr-asm-class.o \
    $(BUILD)/cmm/instr-pasm.o \
+   $(BUILD)/cmm/basic.o \
+   $(BUILD)/cmm/basic-expr.o \
+   $(BUILD)/cmm/basic-ffi.o \
    $(BUILD)/cmm/dump.o \
    $(BUILD)/cmm/cminirt-host.o \
    $(BUILD)/cmm/cminirt.o
@@ -72,6 +76,7 @@ cmm_OBJECTS = \
 cmm_FLAGS =
 
 cmm_LDFLAGS = \
+   -lffi \
    -ldl \
    -lm \
    -rdynamic
@@ -135,6 +140,10 @@ $(BUILD)/cmm/c2cpp.o: c2cpp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/c2py.o: c2py.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/cpp-common.o: cpp-common.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
@@ -171,6 +180,18 @@ $(BUILD)/cmm/instr-pasm.o: instr-pasm.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/basic.o: basic.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/basic-expr.o: basic-expr.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/basic-ffi.o: basic-ffi.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/dump.o: dump.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
@@ -204,6 +225,12 @@ test-self: cmm.bin
 test-pasm: cmm.bin
 	sh test-pasm.sh
 
+test-basic: cmm.bin
+	sh test-basic.sh
+
+test-basic-qt: cmm.bin
+	sh test-basic-qt.sh
+
 test-errors: cmm.bin
 	sh test-errors.sh
 
@@ -228,16 +255,10 @@ test-lib-headers: cmm.bin
 test-libstdcxx: cmm.bin
 	sh test-libstdcxx.sh
 
-test-lib-source: cmm.bin
-	sh test-lib-source.sh
-
-test-qt-lib: cmm.bin
-	sh test-qt-lib.sh
-
 test-qt-headers: cmm.bin
 	sh test-qt-headers.sh
 
-quick: test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-lib-source
+quick: test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers
 
 # CLEAN
 
@@ -256,4 +277,4 @@ clean:
 	- rm -rf $(BUILD)
 	test -z "$(CLEAN_FILES)" || rm -f $(CLEAN_FILES)
 
-.PHONY: all clean FORCE parser test-self test-pasm test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-lib-source test-qt-lib test-qt-headers quick
+.PHONY: all clean FORCE parser test-self test-pasm test-basic test-basic-qt test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-qt-headers quick

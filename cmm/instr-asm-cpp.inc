@@ -2345,8 +2345,8 @@ int AsmModule::lib_tables_of (CmmClass * cls)
          else if (lib_defined_here (cls, key)) state = 1;
          if (state > 0)
          {
-            Sequence <LibVtItem> items;
-            Sequence <LibThunk> thunks;
+            Sequence <LibVtItem *> items;
+            Sequence <LibThunk *> thunks;
             bool implicit = false;
             if (! cpp_lib_vtable_items (cls, items, thunks, implicit)) state = 0;
          }
@@ -2395,28 +2395,28 @@ void AsmModule::lib_data_typeinfo (CmmClass * cls)
 /* thunks of the methods of a class that this unit compiles (also its implicit destructor):
    this -= delta, jump. A thunk belongs to the code of its method - a table written by another
    object names it; weak, as the unit that writes the table can make it too. */
-void AsmModule::code_lib_thunks (Sequence <LibThunk> & thunks)
+void AsmModule::code_lib_thunks (Sequence <LibThunk *> & thunks)
 {
    bool save_local = func_local;
    bool save_weak = func_weak;
    for (int k = 0; k < thunks.size (); k ++)
    {
-      LibThunk th = thunks.get (k);
-      if (lib_symbol_labels.contains (th.symbol) || ! lib_symbol_labels.contains (th.target)) continue;
+      LibThunk * th = thunks.get (k);
+      if (lib_symbol_labels.contains (th->symbol) || ! lib_symbol_labels.contains (th->target)) continue;
       bool sret = false;
-      if (th.decl != nullptr)
+      if (th->decl != nullptr)
       {
-         CppType rt = cpp_result_type (th.decl);
+         CppType rt = cpp_result_type (th->decl);
          sret = cpp_is_object (rt) && ! rt.ref && cpp_nontrivial (rt.cls);   // this is in rsi
       }
       func_local = false;
       func_weak = true;
-      int tl = named_label (th.symbol, true);
-      lib_symbol_labels.store (th.symbol, tl);
+      int tl = named_label (th->symbol, true);
+      lib_symbol_labels.store (th->symbol, tl);
       a_func_begin (tl, label_text [tl]);
-      a_op_ri (OP_SUB, sret ? rsi : rdi, th.delta);
-      lib_lazy_use (th.target);
-      a_jmp (lib_symbol_labels.get (th.target));
+      a_op_ri (OP_SUB, sret ? rsi : rdi, th->delta);
+      lib_lazy_use (th->target);
+      a_jmp (lib_symbol_labels.get (th->target));
    }
    func_local = save_local;
    func_weak = save_weak;
@@ -2435,8 +2435,8 @@ void AsmModule::code_lib_tables ()
          here = cls->implementation_list.get (k)->body != nullptr && ! cmm_lib_file (cls->implementation_list.get (k)->src_file);
       LibLayout * l = here ? cpp_lib_layout (cls) : nullptr;
       if (l == nullptr || l->state != LL_OK || ! l->polymorphic) continue;
-      Sequence <LibVtItem> items;
-      Sequence <LibThunk> thunks;
+      Sequence <LibVtItem *> items;
+      Sequence <LibThunk *> thunks;
       bool implicit = false;
       if (cpp_lib_vtable_items (cls, items, thunks, implicit)) code_lib_thunks (thunks);
       lib_tables_of (cls);
@@ -2450,8 +2450,8 @@ void AsmModule::code_lib_tables ()
       string type = cpp_lib_vtable_symbol (cls).substr (4);
       if (state != 3)
       {
-         Sequence <LibVtItem> items;
-         Sequence <LibThunk> thunks;
+         Sequence <LibVtItem *> items;
+         Sequence <LibThunk *> thunks;
          bool implicit = false;
          cpp_lib_vtable_items (cls, items, thunks, implicit);
          if (implicit)
@@ -2466,15 +2466,15 @@ void AsmModule::code_lib_tables ()
          if (is_weak) a_data_weak (vl);
          for (int k = 0; k < items.size (); k ++)
          {
-            LibVtItem it = items.get (k);
-            if (it.kind == LV_NUMBER) a_data_q (it.value);
-            else if (it.kind == LV_TYPEINFO) a_data_q_label (lib_ti_labels [cls]);
-            else if (lib_symbol_labels.contains (it.symbol))
+            LibVtItem * it = items.get (k);
+            if (it->kind == LV_NUMBER) a_data_q (it->value);
+            else if (it->kind == LV_TYPEINFO) a_data_q_label (lib_ti_labels [cls]);
+            else if (lib_symbol_labels.contains (it->symbol))
             {
-               lib_lazy_use (it.symbol);
-               a_data_q_label (lib_symbol_labels.get (it.symbol));
+               lib_lazy_use (it->symbol);
+               a_data_q_label (lib_symbol_labels.get (it->symbol));
             }
-            else a_data_q_extern (it.symbol);
+            else a_data_q_extern (it->symbol);
          }
       }
       /* the name of the type and the type information: no base, one public base at the offset 0,

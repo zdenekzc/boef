@@ -78,14 +78,19 @@ qview_OBJECTS = \
    $(BUILD)/qview/cmm-passes.o \
    $(BUILD)/qview/sem-types.o \
    $(BUILD)/qview/c2cpp.o \
+   $(BUILD)/qview/c2py.o \
    $(BUILD)/qview/cpp-common.o \
    $(BUILD)/qview/cpp-lib.o \
    $(BUILD)/qview/qt-comp.o \
+   $(BUILD)/qview/c2py-qt.o \
    $(BUILD)/qview/instr-asm.o \
    $(BUILD)/qview/instr-asm-data.o \
    $(BUILD)/qview/instr-asm-stat.o \
    $(BUILD)/qview/instr-asm-class.o \
    $(BUILD)/qview/instr-pasm.o \
+   $(BUILD)/qview/basic.o \
+   $(BUILD)/qview/basic-expr.o \
+   $(BUILD)/qview/basic-ffi.o \
    $(BUILD)/qview/cminirt-host.o \
    $(BUILD)/qview/dump.o \
    $(BUILD)/qview/cmm-front.o \
@@ -100,6 +105,7 @@ qview_FLAGS =
 
 qview_LDFLAGS = \
    $(QT_LIBS) \
+   -lffi \
    -ldl \
    -lm
 
@@ -260,6 +266,10 @@ $(BUILD)/qview/c2cpp.o: $(top_srcdir)/cmm/c2cpp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/qview/c2py.o: $(top_srcdir)/cmm/c2py.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/qview/cpp-common.o: $(top_srcdir)/cmm/cpp-common.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
@@ -269,6 +279,10 @@ $(BUILD)/qview/cpp-lib.o: $(top_srcdir)/cmm/cpp-lib.cc
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/qview/qt-comp.o: $(top_srcdir)/cmm/qt-comp.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/c2py-qt.o: $(top_srcdir)/cmm/c2py-qt.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
@@ -289,6 +303,18 @@ $(BUILD)/qview/instr-asm-class.o: $(top_srcdir)/cmm/instr-asm-class.cc
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/qview/instr-pasm.o: $(top_srcdir)/cmm/instr-pasm.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/basic.o: $(top_srcdir)/cmm/basic.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/basic-expr.o: $(top_srcdir)/cmm/basic-expr.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/basic-ffi.o: $(top_srcdir)/cmm/basic-ffi.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 

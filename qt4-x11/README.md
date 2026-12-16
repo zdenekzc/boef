@@ -1,9 +1,9 @@
 # Qt 4.4.3 X11: pure cmm --pasm experiment
 
 The X11 sources come from `_import/qt-x11-opensource-src-4.4.3.tar.gz` (Qt 4.4.4 is not available in
-that archive or upstream). The working tree is `_library/qt4-x11-cmm`; both it and `qt4-changes` are
-ignored by Git. Only these scripts, small patches, and test programs are committed. Original Qt source
-trees are not committed.
+that archive or upstream). The working tree is `_library/qt4-x11-cmm`; generated changed-source copies
+are in `_build/qt4-changes`. Both generated trees are ignored by Git. Only these scripts, small patches
+in `patches/`, configuration, and test programs are committed. Original Qt source trees are not committed.
 
 ## Current state
 
@@ -21,8 +21,9 @@ trees are not committed.
 - `QString::sprintf` and `QString::vsprintf` currently return an empty string because cmm does not yet
   implement `va_start` / `va_arg`. This is a deliberate documented limitation, not working varargs.
 
-The changed sources are copied to `qt4-changes` under their original relative paths and also stored as
-small patches in `patches/`. `apply-changes.sh` reapplies them to a fresh working tree.
+The changed sources are copied to `_build/qt4-changes` under their original relative paths. Their
+canonical inputs for Git are the small patches in `patches/`; `apply-changes.sh` reapplies them to a
+fresh working tree.
 
 Useful commands:
 

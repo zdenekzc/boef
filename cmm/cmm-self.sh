@@ -28,11 +28,11 @@ CC=${CC:-gcc}
 LINK=${LINK:-$CC}
 CFLAGS="-std=gnu11 -g -w -I $TOP/cminirt -I $TOP/asm"
 
-# the source list must match compiler-makefiles.py (cmm_OBJECTS without cminirt-host.cc,
+# the source list must match boef-makefiles.py (cmm_OBJECTS without cminirt-host.cc,
 # which is compiled by gcc)
 SRC="../utils/conv.cc ../utils/str.cc ../utils/inf.cc ../utils/textio.cc ../utils/envio.cc
- cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc lower-lifetime.cc cmm-passes.cc sem-types.cc c2cpp.cc
- cpp-common.cc cpp-lib.cc instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc dump.cc cmm-front.cc cmm_main.cc"
+ cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc lower-lifetime.cc cmm-passes.cc sem-types.cc c2cpp.cc c2py.cc
+ cpp-common.cc cpp-lib.cc instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc basic.cc basic-expr.cc basic-ffi.cc dump.cc cmm-front.cc cmm_main.cc"
 PASM_SRC="../asm/pasmlib.c ../asm/code.c ../asm/def.c ../asm/expr.c ../asm/inst.c ../asm/key.c
  ../asm/oth.c ../asm/asmlist.c"
 
@@ -75,7 +75,7 @@ fi
 $CC $CFLAGS -x c -c cminirt-host.cc -o $O/cminirt-host.o || exit 1
 $CC $CFLAGS -c $TOP/cminirt/cminirt.c -o $O/cminirt.o || exit 1
 # -rdynamic: cm_host_symbol (dlsym) hleda symboly cminirt v cmm-self.bin (jako cmm.bin)
-$LINK -g $ldflags $objs $O/cminirt-host.o $O/cminirt.o $libs -o $O/cmm-self.bin -ldl -lm -rdynamic 2> $O/link.err ||
+$LINK -g $ldflags $objs $O/cminirt-host.o $O/cminirt.o $libs -o $O/cmm-self.bin -lffi -ldl -lm -rdynamic 2> $O/link.err ||
    { head -20 $O/link.err; exit 1; }
 ln -sfn $TOP/cmm/include $O/include   # nahradni hlavicky vedle prekladace (jako cmm/include)
 ln -sfn $TOP/cmm/lib $O/lib           # sablony Sequence, Dictionary (lib/cmm-containers.h)

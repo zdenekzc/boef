@@ -196,10 +196,14 @@ string read_source (string name)
    FILE * f = fopen (name.c_str (), "rb");
    if (f == nullptr) return result;
    // po blocich do retezce (drive result = result + radka - kvadraticky u velkych zdroju)
-   char buf [65536];
+   // (no string::append (buf, n): the bootstrap compiler cmini does not have it)
+   char buf [65536 + 1];
    size_t n;
-   while ((n = fread (buf, 1, sizeof (buf), f)) > 0)
-      result.append (buf, n);
+   while ((n = fread (buf, 1, 65536, f)) > 0)
+   {
+      buf [n] = 0;
+      result += buf;
+   }
    fclose (f);
    return result;
 }

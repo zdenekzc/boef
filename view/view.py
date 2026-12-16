@@ -93,7 +93,13 @@ class ViewWindow (MainWindow):
        menu.addSeparator ()
 
        # T files: /abc/grm's Python toolchain generates <name>_output.cpp/.py;
-       # F7 runs the .py, F8 compiles the .cpp with cmm.bin (Qt 5).
+       # F6 interprets the .cpp, F7 runs the .py, F8 compiles the .cpp (Qt 5).
+
+       act = QAction ("Run T File using C-- &Interpreter", self)
+       act.setIcon (findIcon ("text-x-c++src"))
+       act.setShortcut ("F6")
+       act.triggered.connect (self.run_t_file_basic)
+       menu.addAction (act)
 
        act = QAction ("Run &T File using Python", self)
        act.setIcon (findIcon ("text-x-script"))
@@ -331,6 +337,18 @@ class ViewWindow (MainWindow):
        root, src, cpp, py = paths
        self.runCommand ("cd " + _shell_quote (root) + " && " +
                         sys.executable + " -u " + _shell_quote (py))
+
+   def run_t_file_basic (self) :
+       "Generate .cpp + .py and interpret the .cpp with cmm.bin --basic (Qt 5)."
+       paths = self._compile_t_file ()
+       if paths == None :
+          return
+       root, src, cpp, py = paths
+       script = os.path.join (root, "cmm", "run-t-basic.sh")
+       if not os.path.isfile (script) :
+          print ("missing script:", script)
+          return
+       self.runCommand ("sh " + _shell_quote (script) + " " + _shell_quote (cpp))
 
    def run_t_file_cmm (self) :
        "Generate .cpp + .py and compile/run the .cpp with cmm.bin (Qt 5)."
