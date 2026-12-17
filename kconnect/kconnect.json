@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "kconnect",
+        "Name": "A KConnect",
+        "Description": "KConnect",
+        "Icon": "weather-clear",
+        "ServiceTypes": [
+            "KDevelop/Plugin"
+        ]
+    },
+    "X-KDevelop-Category": "Global",
+    "X-KDevelop-Mode": "GUI",
+    "X-KDevelop-LoadMode": "AlwaysOn"
+}

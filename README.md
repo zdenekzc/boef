@@ -42,6 +42,24 @@ cmm/cmm.bin $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I/-isystem/') \
    -I /abc/grm/grm --pasm out.asm button_output.cpp
 ```
 
+## kpascal - jazykova podpora MiniPas v KDevelopu
+
+`kpascal` je obdoba `klanguage` pro zjednoduseny Pascal z `kpascal/parsing/minipas.g`.
+Podporuje `program`/`unit`/`library`, deklarace konstant, typu, promennych,
+vyctu, trid, funkci a procedur, jednoduche vyrazy a prikazy, DUChain,
+navigaci, doplnovani a syntaktickou diagnostiku. Dolni zalozka **Pascal Classes**
+pouziva graficke boxy z kview pro tridy, pole, metody a dedicnost; dvojklik
+otevre deklaraci ve zdroji.
+
+```sh
+make -C kpascal -j4 install
+kpascal/start kpascal/tests/program.pas --new-session kpascal-demo
+make -C kpascal test-parser
+tests/run-kpascal.sh         # offscreen integracni test
+```
+
+Podrobnosti a aktualni omezeni: [kpascal/README.md](kpascal/README.md).
+
 ## qview - BASIC a Qt/Python v IDE
 
 `qview` podporuje krome `pasm` take BASIC interpret a prevod Qt owner bloku do

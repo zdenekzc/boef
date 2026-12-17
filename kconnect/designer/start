@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PLUGIN_DIR="$SCRIPT_DIR/../_library/lib64/qt6/plugins"
+
+make -C "$SCRIPT_DIR" install
+
+if [ -n "${QT_PLUGIN_PATH:-}" ]; then
+   export QT_PLUGIN_PATH="$PLUGIN_DIR:$QT_PLUGIN_PATH"
+else
+   export QT_PLUGIN_PATH="$PLUGIN_DIR"
+fi
+
+if command -v designer-qt6 >/dev/null 2>&1; then
+   DESIGNER=designer-qt6
+elif command -v designer6 >/dev/null 2>&1; then
+   DESIGNER=designer6
+else
+   printf '%s\n' 'Qt 6 Designer was not found (designer-qt6 or designer6).' >&2
+   exit 1
+fi
+
+exec "$DESIGNER" "$@"

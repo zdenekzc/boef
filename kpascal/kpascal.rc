@@ -1,0 +1,8 @@
+<!DOCTYPE gui SYSTEM "kpartgui.dtd">
+<gui name="kpascal" version="1">
+  <MenuBar>
+    <Menu name="help">
+      <Action name="kpascal_run" />
+    </Menu>
+  </MenuBar>
+</gui>

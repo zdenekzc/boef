@@ -16,6 +16,7 @@ subdirs:
 	$(MAKE) -C code
 	$(MAKE) -C llvm-tools
 	$(MAKE) -C klanguage
+	$(MAKE) -C kpascal
 
 ifdef USE_QT
 all: subdirs-use-qt
@@ -33,6 +34,9 @@ test-fedora-klanguage:
 test-klanguage: test-fedora-klanguage
 	$(MAKE) -C klanguage test-parser test-metadata test-sourcepatterns
 
+test-kpascal:
+	$(MAKE) -C kpascal test-parser
+
 test-qview:
 	$(MAKE) -C qview test-qview
 
@@ -49,6 +53,7 @@ test-qt4: qt4-classes
 test: all
 	$(MAKE) test-cmm
 	$(MAKE) test-klanguage
+	$(MAKE) test-kpascal
 
 # CLEAN
 
@@ -64,6 +69,7 @@ clean:
 	$(MAKE) -C code clean
 	$(MAKE) -C llvm-tools clean
 	$(MAKE) -C klanguage clean
+	$(MAKE) -C kpascal clean
 	$(MAKE) -C qview clean
 
-.PHONY: all clean subdirs subdirs-use-qt test-cmm test-fedora-klanguage test-klanguage test-qview qt4-classes test-qt4 test
+.PHONY: all clean subdirs subdirs-use-qt test-cmm test-fedora-klanguage test-klanguage test-kpascal test-qview qt4-classes test-qt4 test

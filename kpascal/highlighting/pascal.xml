@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<language name="Pascal (MiniPas)"
+          version="1"
+          kateversion="5.0"
+          section="Sources"
+          extensions="*.pas;*.pp;*.p;*.lpr"
+          mimetype="text/x-pascal"
+          casesensitive="0"
+          author="boef"
+          license="GPL-2.0-or-later">
+  <highlighting>
+    <list name="keywords">
+      <item>and</item><item>begin</item><item>class</item><item>const</item>
+      <item>div</item><item>do</item><item>downto</item><item>else</item>
+      <item>end</item><item>finalization</item><item>for</item><item>forward</item>
+      <item>function</item><item>if</item><item>implementation</item><item>in</item>
+      <item>initialization</item><item>interface</item><item>library</item>
+      <item>mod</item><item>not</item><item>or</item><item>out</item>
+      <item>private</item><item>procedure</item><item>program</item>
+      <item>protected</item><item>public</item><item>published</item>
+      <item>then</item><item>to</item><item>type</item><item>unit</item>
+      <item>until</item><item>uses</item><item>var</item><item>while</item>
+    </list>
+    <list name="values">
+      <item>true</item><item>false</item><item>nil</item>
+    </list>
+    <list name="types">
+      <item>Integer</item><item>Cardinal</item><item>LongInt</item><item>Int64</item>
+      <item>LongWord</item><item>Word</item><item>Byte</item><item>ShortInt</item>
+      <item>SmallInt</item><item>Boolean</item><item>Char</item><item>WideChar</item>
+      <item>String</item><item>AnsiString</item><item>WideString</item>
+      <item>ShortString</item><item>Real</item><item>Single</item><item>Double</item>
+      <item>Extended</item><item>Currency</item><item>Pointer</item><item>Variant</item>
+    </list>
+    <list name="attention"><item>FIXME</item><item>TODO</item><item>NOTE</item></list>
+
+    <contexts>
+      <context name="Normal" attribute="Normal Text" lineEndContext="#stay">
+        <keyword String="keywords" attribute="Keyword" context="#stay"/>
+        <keyword String="types" attribute="Data Type" context="#stay"/>
+        <keyword String="values" attribute="Constant" context="#stay"/>
+        <Detect2Chars char="/" char1="/" attribute="Comment" context="LineComment"/>
+        <DetectChar char="{" attribute="Comment" context="BraceComment" beginRegion="BraceComment"/>
+        <Detect2Chars char="(" char1="*" attribute="Comment" context="ParenComment" beginRegion="ParenComment"/>
+        <DetectChar char="&apos;" attribute="String" context="String"/>
+        <RegExpr String="\$[0-9a-fA-F]+\b" attribute="Number" context="#stay"/>
+        <RegExpr String="\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\b" attribute="Number" context="#stay"/>
+      </context>
+      <context name="String" attribute="String" lineEndContext="#stay">
+        <Detect2Chars char="&apos;" char1="&apos;" attribute="String Char" context="#stay"/>
+        <DetectChar char="&apos;" attribute="String" context="#pop"/>
+      </context>
+      <context name="LineComment" attribute="Comment" lineEndContext="#pop">
+        <keyword String="attention" attribute="Alert" context="#stay"/>
+      </context>
+      <context name="BraceComment" attribute="Comment" lineEndContext="#stay">
+        <keyword String="attention" attribute="Alert" context="#stay"/>
+        <DetectChar char="}" attribute="Comment" context="#pop" endRegion="BraceComment"/>
+      </context>
+      <context name="ParenComment" attribute="Comment" lineEndContext="#stay">
+        <keyword String="attention" attribute="Alert" context="#stay"/>
+        <Detect2Chars char="*" char1=")" attribute="Comment" context="#pop" endRegion="ParenComment"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal Text" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Data Type" defStyleNum="dsDataType"/>
+      <itemData name="Constant" defStyleNum="dsConstant"/>
+      <itemData name="Number" defStyleNum="dsDecVal"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="String Char" defStyleNum="dsSpecialChar"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="Alert" defStyleNum="dsAlert"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <keywords casesensitive="0"/>
+    <comments>
+      <comment name="singleLine" start="//"/>
+      <comment name="multiLine" start="(*" end="*)"/>
+    </comments>
+  </general>
+</language>

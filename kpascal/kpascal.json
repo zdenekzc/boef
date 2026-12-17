@@ -1,0 +1,16 @@
+{
+    "KPlugin": {
+        "Category": "Language Support",
+        "Description": "Pascal language support based on minipas.g",
+        "Icon": "text-x-pascal",
+        "Id": "kpascal",
+        "Name": "Pascal Language Support",
+        "ServiceTypes": [ "KDevelop/Plugin" ]
+    },
+    "X-KDevelop-Interfaces": [ "ILanguageSupport" ],
+    "X-KDevelop-Languages": [ "Pascal" ],
+    "X-KDevelop-Category": "Global",
+    "X-KDevelop-Mode": "GUI",
+    "X-KDevelop-LoadMode": "AlwaysOn",
+    "X-KDevelop-SupportedMimeTypes": [ "text/x-pascal" ]
+}

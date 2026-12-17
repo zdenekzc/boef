@@ -1,0 +1,8 @@
+#! /bin/sh
+
+# rm /opt/kdevelop/plugins/lib64/plugins/designer/connectionplugin.so
+# rm /opt/kdevelop/plugins/lib64/plugins/kdevplatform/34/kconnect.so
+# rm /opt/kdevelop/plugins/lib64/plugins/kdevplatform/35/kconnect.so
+
+INSTALL_DIR="_library/plugins/kdevplatform/510"
+rm ${INSTALL_DIR}/kconnect.so

@@ -1,0 +1,112 @@
+#!/bin/sh
+
+# -- custom KDE HOME directory ~/.$KDE_CODE --
+# KDE_CODE="kdevelop"
+KDE_CODE=""
+
+# -- custom KDEVELOP instalation --
+# KDEVELOP_DIR="/opt/kdevelop"
+KDEVELOP_DIR=""
+
+# -- plugin directory $PLUGINDIR/lib64/qt6/plugins/kdevplatform/VERSION --
+# PLUGIN_DIR="$KDEVELOP_DIR/plugins"
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PLUGIN_DIR="$SCRIPT_DIR/_library"
+
+if test -d /usr/lib64 ; then
+   LIB_DIR="lib64"
+else
+   LIB_DIR="lib"
+fi
+
+# subroutines
+
+insert_first () {
+   local NAME=$1
+   local NEW=$2
+   eval VALUE=\"\$$NAME\"
+
+   if test -z "$VALUE" ; then
+      export $NAME="$NEW"
+   else
+      export $NAME="$NEW:$VALUE"
+   fi
+}
+
+insert_last () {
+   local NAME=$1
+   local NEW=$2
+   eval VALUE=\"\$$NAME\"
+
+   if test -z "$VALUE" ; then
+      export $NAME="$NEW"
+   else
+      export $NAME="$VALUE:$NEW"
+   fi
+}
+
+# KDEHOME
+
+KDE_CODE="kdevelop"
+if test "$KDE_CODE" != "" ; then
+   export KDEHOME="$HOME/.$KDE_CODE"
+
+   export XDG_CONFIG_HOME=$KDEHOME/config
+   export XDG_DATA_HOME=$KDEHOME/local
+   export XDG_CACHE_HOME=$KDEHOME/cache
+
+   export KDETMP="/tmp/$KDE_CODE-$USER"
+   export KDEVARTMP="/var/tmp/$KDE_CODE-$USER"
+
+   mkdir -p $KDETMP
+   mkdir -p $KDEVARTMP
+fi
+
+# KDEVELOP
+
+if test "$KDEVELOP_DIR" != "" ; then
+   insert_first KDEDIRS $KDEVELOP_DIR
+
+   insert_first XDG_CONFIG_DIRS $KDEVELOP_DIR/etc/xdg
+   insert_last  XDG_CONFIG_DIRS /etc/xdg
+
+   insert_first XDG_DATA_DIRS $KDEVELOP_DIR/share
+   insert_last  XDG_DATA_DIRS /usr/share
+
+   insert_first PATH $KDEVELOP_DIR/bin
+   insert_first LIBRARY_PATH $KDEVELOP_DIR/$LIB_DIR
+   insert_first LD_LIBRARY_PATH $KDEVELOP_DIR/$LIB_DIR
+
+   insert_first QT_PLUGIN_PATH $KDEVELOP_DIR/$LIB_DIR/plugins
+
+   insert_first QML_IMPORT_PATH $KDEVELOP_DIR/$LIB_DIR/qml
+   insert_first QML2_IMPORT_PATH $KDEVELOP_DIR/$LIB_DIR/qml
+fi
+
+# KDEVELOP PLUGINS
+
+insert_first KDEDIRS $PLUGIN_DIR
+
+insert_first XDG_CONFIG_DIRS $PLUGIN_DIR/etc/xdg
+insert_first XDG_DATA_DIRS $PLUGIN_DIR/share
+insert_last  XDG_DATA_DIRS /usr/share
+
+insert_first PATH $PLUGIN_DIR/bin
+insert_first LIBRARY_PATH $PLUGIN_DIR/$LIB_DIR
+insert_first LD_LIBRARY_PATH $PLUGIN_DIR/$LIB_DIR
+
+insert_first QT_PLUGIN_PATH $PLUGIN_DIR/$LIB_DIR/qt6/plugins
+
+insert_first QML_IMPORT_PATH $PLUGIN_DIR/$LIB_DIR/qml
+insert_first QML2_IMPORT_PATH $PLUGIN_DIR/$LIB_DIR/qml
+
+# LOGGING
+
+# export QT_LOGGING_RULES="*.debug=false;kdevplatform.shell.debug=true"
+
+# run
+
+# export KDEV_CLANG_DISPLAY_DIAGS=1
+# export KDEV_CLANG_DISPLAY_ARGS=1
+
+exec kdevelop "$@"

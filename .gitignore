@@ -21,6 +21,21 @@ __pycache__/
 /klanguage/projectconfig/ui_projectconfig.h
 /klanguage/settings/*_moc.cpp
 
+/kconnect/_library/
+/kconnect/*_factory.cpp
+/kconnect/*_moc.cpp
+/kconnect/*_qrc.cpp
+/kconnect/designer/*_moc.cpp
+
+/kpascal/_library/
+/kpascal/_parser-test
+/kpascal/parsing/.parser.stamp
+/kpascal/*_factory.cpp
+/kpascal/*_moc.cpp
+/kpascal/*_qrc.cpp
+/kpascal/highlighting/*_moc.cpp
+/kpascal/graph/*_moc.cpp
+
 /_import/
 /_library/qt4-cmm/
 /_library/qt4-x11-cmm/
