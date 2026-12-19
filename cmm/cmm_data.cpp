@@ -4211,8 +4211,8 @@ void CmmItemSect::properties (PropertyIfc * prop)
 void CmmItemSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmItemSect::type_name ()
@@ -5052,8 +5052,8 @@ void CmmStringCont::properties (PropertyIfc * prop)
 void CmmStringCont::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmStringItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmStringCont::type_name ()
@@ -5129,8 +5129,8 @@ void CmmLambdaCaptures::properties (PropertyIfc * prop)
 void CmmLambdaCaptures::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmLambdaCapture * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmLambdaCaptures::type_name ()
@@ -5506,8 +5506,8 @@ void CmmNewTypeId::subitems (TreeIfc * tree)
       tree->add ("type_spec", type_spec);
    if (ptr != nullptr)
       tree->add ("ptr", ptr);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmNewArrayLimit * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmNewTypeId::type_name ()
@@ -6128,8 +6128,8 @@ void CmmPtrSpecifierSect::properties (PropertyIfc * prop)
 void CmmPtrSpecifierSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmPtrSpecifier * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmPtrSpecifierSect::type_name ()
@@ -6257,8 +6257,8 @@ void CmmInitList::properties (PropertyIfc * prop)
 void CmmInitList::subitems (TreeIfc * tree)
 {
    CmmInitItem::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmInitItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmInitList::type_name ()
@@ -6292,8 +6292,8 @@ void CmmAttrGroup::properties (PropertyIfc * prop)
 void CmmAttrGroup::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmAttr * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmAttrGroup::type_name ()
@@ -6309,8 +6309,8 @@ void CmmAttrSect::properties (PropertyIfc * prop)
 void CmmAttrSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmAttrGroup * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmAttrSect::type_name ()
@@ -6478,8 +6478,8 @@ void CmmEnumSect::properties (PropertyIfc * prop)
 void CmmEnumSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmEnumItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmEnumSect::type_name ()
@@ -6530,8 +6530,8 @@ void CmmBaseSect::properties (PropertyIfc * prop)
 void CmmBaseSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmBaseItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmBaseSect::type_name ()
@@ -6567,8 +6567,8 @@ void CmmCtorInitializer::properties (PropertyIfc * prop)
 void CmmCtorInitializer::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmMemberInitializer * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmCtorInitializer::type_name ()
@@ -6711,8 +6711,8 @@ void CmmTemplateParamSect::properties (PropertyIfc * prop)
 void CmmTemplateParamSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmTemplateParam * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmTemplateParamSect::type_name ()
@@ -6780,8 +6780,8 @@ void CmmTemplateArgSect::properties (PropertyIfc * prop)
 void CmmTemplateArgSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmTemplateArg * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmTemplateArgSect::type_name ()
@@ -6839,8 +6839,8 @@ void CmmHandlerSect::properties (PropertyIfc * prop)
 void CmmHandlerSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmHandlerItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmHandlerSect::type_name ()
@@ -6899,8 +6899,8 @@ void CmmExceptionSect::properties (PropertyIfc * prop)
 void CmmExceptionSect::subitems (TreeIfc * tree)
 {
    CmmBasic::subitems (tree);
-   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
-      tree->add ("item", this->items.get (subitem_inx));
+   for (CmmExceptionItem * subitem = this->first; subitem != nullptr; subitem = subitem->next)
+      tree->add ("item", subitem);
 }
 
 string CmmExceptionSect::type_name ()

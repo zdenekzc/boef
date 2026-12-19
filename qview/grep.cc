@@ -103,7 +103,9 @@ void GrepDialog::search ()
 GrepView::GrepView (WindowIfc * p_win) :
     QWidget (p_win),
     win (p_win),
+#ifndef QT_NO_PROCESS
     process (NULL),
+#endif
     branch (NULL)
 {
     initVariables ();
@@ -150,8 +152,10 @@ void GrepView::onStopProcess ()
 
 void GrepView::onStopButton ()
 {
+   #ifndef QT_NO_PROCESS
    if (process != NULL)
       process->terminate ();
+   #endif
 }
 
 void GrepView::showItem ()
@@ -180,7 +184,11 @@ void GrepView::showItem ()
 
 void GrepView::onDataReady ()
 {
+   #ifndef QT_NO_PROCESS
    QByteArray data = process->readAll ();
+   #else
+   QByteArray data;
+   #endif
    int len = data.size ();
    for (int inx = 0; inx < len; inx ++)
    {
@@ -287,6 +295,7 @@ void GrepView::grep (QString params)
    tree->clear ();
    initVariables ();
 
+   #ifndef QT_NO_PROCESS
    if (process != NULL) delete process;
 
    process = new QProcess (this);
@@ -310,6 +319,9 @@ void GrepView::grep (QString params)
    QStringList args;
    args << "-c" << "grep " + params + " -r .";
    process->start ("/bin/sh", args);
+   #else
+   (void) params;   // (no QProcess: grep is not run)
+   #endif
 }
 
 /* ---------------------------------------------------------------------- */

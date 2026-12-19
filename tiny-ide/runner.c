@@ -1,0 +1,589 @@
+/* Nonblocking cmini build and run, with clickable compiler locations. */
+#include "tiny_ide.h"
+
+static void close_child_fd(app_t *app)
+{
+    if (app->child_fd >= 0) {
+        close(app->child_fd);
+        app->child_fd = -1;
+    }
+}
+
+/* Writes n bytes of a child-side message to stderr (no varargs here). */
+static void child_write(const char *buffer, int length)
+{
+    if (length > 0) {
+        size_t n = (size_t)length < 512 ? (size_t)length : 511;
+        size_t done = 0;
+        while (done < n) {
+            ssize_t written = write(STDERR_FILENO, buffer + done, n - done);
+            if (written < 0 && errno == EINTR)
+                continue;
+            if (written <= 0)
+                break;
+            done += (size_t)written;
+        }
+    }
+}
+
+#define child_message(...) do {                                              \
+    char message_[512];                                                      \
+    child_write(message_, snprintf(message_, sizeof(message_), __VA_ARGS__)); \
+} while (0)
+
+static pid_t spawn_capture(app_t *app, char *const argv[], bool is_run)
+{
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        set_status(app, "pipe: %s", strerror(errno));
+        return -1;
+    }
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int error = errno;
+        close(pipefd[0]);
+        close(pipefd[1]);
+        errno = error;
+        set_status(app, "fork: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            close(devnull);
+        }
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        if (chdir(app->project) != 0) {
+            child_message("chdir(%s): %s\n", app->project, strerror(errno));
+            _exit(127);
+        }
+        execvp(argv[0], argv);
+        child_message("exec %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    setpgid(pid, pid);
+    close(pipefd[1]);
+    app->child = pid;
+    app->child_fd = pipefd[0];
+    app->child_active = true;
+    app->child_is_run = is_run;
+    app->child_started = now_seconds();
+    app->stop_at = 0.0;
+    app->stop_requested = false;
+    return pid;
+}
+
+static bool executable(const char *path)
+{
+    return path && access(path, X_OK) == 0;
+}
+
+static bool search_path(const char *name, char *out, size_t size)
+{
+    const char *path = getenv("PATH");
+    if (!path)
+        return false;
+    while (*path) {
+        const char *colon = strchr(path, ':');
+        size_t length = colon ? (size_t)(colon - path) : strlen(path);
+        char directory[PATH_MAX];
+        if (!length)
+            snprintf(directory, sizeof(directory), ".");
+        else if (length < sizeof(directory))
+            snprintf(directory, sizeof(directory), "%.*s", (int)length, path);
+        else
+            directory[0] = '\0';
+        char candidate[PATH_MAX];
+        if (directory[0] && path_join(candidate, sizeof(candidate), directory, name) &&
+            executable(candidate)) {
+            char resolved[PATH_MAX];
+            const char *found = realpath(candidate, resolved) ? resolved : candidate;
+            if (snprintf(out, size, "%s", found) < (int)size)
+                return true;
+        }
+        if (!colon)
+            break;
+        path = colon + 1;
+    }
+    return false;
+}
+
+static bool candidate_compiler(const char *candidate, char *out, size_t size)
+{
+    if (!candidate || !candidate[0])
+        return false;
+    if (!strchr(candidate, '/'))
+        return search_path(candidate, out, size);
+    char resolved[PATH_MAX];
+    const char *path = realpath(candidate, resolved) ? resolved : candidate;
+    return executable(path) && snprintf(out, size, "%s", path) < (int)size;
+}
+
+/* cmini.bin: the compiler for C and C++ files (CMINI overrides the search). */
+static bool find_cmini(app_t *app, char *out, size_t size)
+{
+    const char *configured = getenv("CMINI");
+    if (candidate_compiler(configured, out, size))
+        return true;
+
+#ifdef TOARU_CMINI
+    /* In ToaruOS the cmini of /extras/cmini-toaru (the ramdisk links /bin/cmini) */
+    {
+        const char *const where[] = {
+            "/extras/cmini-toaru/bin/cmini.bin",
+            "/extras/cmini-toaru/bin/cmini",
+            "/bin/cmini",
+            NULL
+        };
+        for (int i = 0; where[i]; ++i) {
+            if (candidate_compiler(where[i], out, size))
+                return true;
+        }
+    }
+#endif
+
+    char self[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (length > 0) {
+        self[length] = '\0';
+        char *slash = strrchr(self, '/');
+        if (slash) {
+            *slash = '\0';
+            const char *const relative[] = {
+                "../cmini/cmini.bin", "../../cmini/cmini/cmini.bin",
+#ifdef TOARU_CMINI
+                "../cmini-toaru/bin/cmini.bin", "../cmini-toaru/bin/cmini",
+#endif
+                NULL
+            };
+            for (int i = 0; relative[i]; ++i) {
+                char candidate[PATH_MAX];
+                if (path_join(candidate, sizeof(candidate), self, relative[i]) &&
+                    candidate_compiler(candidate, out, size))
+                    return true;
+            }
+        }
+    }
+
+    const char *const relative[] = {
+        "../cmini/cmini.bin", "../../cmini/cmini/cmini.bin", NULL
+    };
+    for (int i = 0; relative[i]; ++i) {
+        char candidate[PATH_MAX];
+        if (path_join(candidate, sizeof(candidate), app->project, relative[i]) &&
+            candidate_compiler(candidate, out, size))
+            return true;
+    }
+#ifdef TOARU_CMINI
+    if (search_path("cmini", out, size))
+        return true;
+#endif
+    return search_path("cmini.bin", out, size);
+}
+
+/* The cmini headers (ownheaders next to the compiler, or ../include in
+   /extras/cmini-toaru), if present. */
+static bool cmini_include_dir(const char *compiler, char *out, size_t size)
+{
+    char directory[PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", compiler);
+    char *slash = strrchr(directory, '/');
+    if (!slash)
+        return false;
+    *slash = '\0';
+    char stdio_header[PATH_MAX];
+    if (path_join(out, size, directory, "ownheaders") &&
+        path_join(stdio_header, sizeof(stdio_header), out, "stdio.h") &&
+        access(stdio_header, R_OK) == 0)
+        return true;
+#ifdef TOARU_CMINI
+    if (path_join(out, size, directory, "../include") &&
+        path_join(stdio_header, sizeof(stdio_header), out, "stdio.h") &&
+        access(stdio_header, R_OK) == 0)
+        return true;
+    if (snprintf(out, size, "%s", "/extras/cmini-toaru/include") < (int)size &&
+        path_join(stdio_header, sizeof(stdio_header), out, "stdio.h") &&
+        access(stdio_header, R_OK) == 0)
+        return true;
+#endif
+    return false;
+}
+
+static bool start_run(app_t *app)
+{
+    char *argv[] = { app->exe_path, NULL };
+    output_printf(app, "\n=== run %s ===\n", app->exe_path);
+    if (spawn_capture(app, argv, true) < 0) {
+        app->build_phase = BUILD_IDLE;
+        app->build_failed = true;
+        output_printf(app, "[could not start program]\n");
+        return false;
+    }
+    app->build_phase = BUILD_RUNNING;
+    set_status(app, "Running %s - Esc stops it", base_name(app->exe_path));
+    return true;
+}
+
+#ifdef TOARU_CMM
+/* ToaruOS, the compiler cmm (/abc/compiler): /extras/cmm/cmm.bin (CMM overrides it), next to
+   it toaru/predef.h and toaru/ with its headers; cmm --toaru-exe compiles the source of C
+   and links it with crt0.o, crti.o, libc.a, crtn.o of /lib by the static linker of pasm. */
+static bool find_cmm(char *out, size_t size, char *dir, size_t dir_size)
+{
+    const char *const where[] = { getenv("CMM"), "/extras/cmm/cmm.bin", "/bin/cmm", NULL, NULL };
+    for (int i = 0; i < 3; ++i) {
+        if (!candidate_compiler(where[i], out, size))
+            continue;
+        snprintf(dir, dir_size, "%s", out);
+        char *slash = strrchr(dir, '/');
+        if (slash)
+            *slash = '\0';
+        return true;
+    }
+    return false;
+}
+#endif
+
+bool start_build(app_t *app, bool then_run)
+{
+    if (app->build_phase != BUILD_IDLE) {
+        set_status(app, "A build or program is already running");
+        return false;
+    }
+    if (app->active < 0 || app->active >= app->tab_count) {
+        set_status(app, "Nothing to build - open a source file first");
+        return false;
+    }
+    tab_t *tab = &app->tabs[app->active];
+    if (tab->untitled || !tab->path[0] ||
+        tab->ed.revision != tab->ed.saved_revision) {
+        set_status(app, "Save the file before building it");
+        return false;
+    }
+    snprintf(app->build_source, sizeof(app->build_source), "%s", tab->path);
+
+    char compiler[PATH_MAX], include[PATH_MAX];
+#ifdef TOARU_CMM
+    char cmm_dir[PATH_MAX], cmm_predef[PATH_MAX], cmm_include[PATH_MAX];
+    if (!find_cmm(compiler, sizeof(compiler), cmm_dir, sizeof(cmm_dir))) {
+        output_clear(app);
+        app->show_output = true;
+        app->build_failed = true;
+        output_printf(app,
+            "cmm (/extras/cmm/cmm.bin) was not found.\n\n"
+            "Set CMM=/path/to/cmm.bin to use another one.\n");
+        set_status(app, "cmm not found - set CMM");
+        return false;
+    }
+    snprintf(cmm_predef, sizeof(cmm_predef), "%s/toaru/predef.h", cmm_dir);
+    snprintf(cmm_include, sizeof(cmm_include), "%s/toaru", cmm_dir);
+    (void) include;
+#else
+    if (!find_cmini(app, compiler, sizeof(compiler))) {
+        output_clear(app);
+        app->show_output = true;
+        app->build_failed = true;
+        output_printf(app,
+            "cmini (cmini.bin) was not found.\n\n"
+            "Build it with 'make -C cmini', or use:\n"
+            "  CMINI=/path/to/cmini.bin ./tiny-ide/tiny-ide.bin\n");
+        set_status(app, "cmini not found - build cmini or set CMINI");
+        return false;
+    }
+    bool has_include = cmini_include_dir(compiler, include, sizeof(include));
+#endif
+
+    char stem[160];
+    snprintf(stem, sizeof(stem), "%s", base_name(tab->path));
+    char *dot = strrchr(stem, '.');
+    if (dot)
+        *dot = '\0';
+    for (char *p = stem; *p; ++p)
+        if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_')
+            *p = '_';
+    if (!stem[0])
+        snprintf(stem, sizeof(stem), "program");
+    if (!path_join(app->exe_path, sizeof(app->exe_path), app->build_dir, stem)) {
+        set_status(app, "Executable path is too long");
+        return false;
+    }
+
+    char *argv[16];
+    int argc = 0;
+    argv[argc++] = compiler;
+#ifdef TOARU_CMM
+    /* a source of C: the headers of ToaruOS; another one (.cc) is C--: the headers and the
+       runtime of cmm (toaru/cminirt.o beside the compiler) */
+    size_t path_length = strlen(tab->path);
+    if (path_length > 2 && strcmp(tab->path + path_length - 2, ".c") == 0) {
+        argv[argc++] = "-imacros";
+        argv[argc++] = cmm_predef;
+        argv[argc++] = "-I";
+        argv[argc++] = cmm_include;
+        argv[argc++] = "-I";
+        argv[argc++] = "/usr/include";
+    }
+    argv[argc++] = "--toaru-exe";
+    argv[argc++] = app->exe_path;
+    argv[argc++] = tab->path;
+    argv[argc] = NULL;
+#else
+#ifdef TOARU_CMINI
+    /* ToaruOS: libc from /lib, linked by the static linker of pasm (cmini -L) */
+    argv[argc++] = "-L";
+    argv[argc++] = "/lib";
+#endif
+    if (has_include) {
+        argv[argc++] = "-I";
+        argv[argc++] = include;
+    }
+    argv[argc++] = "-o";
+    argv[argc++] = app->exe_path;
+    argv[argc++] = tab->path;
+    argv[argc] = NULL;
+#endif
+
+    output_clear(app);
+    output_printf(app, "$ %s", compiler);
+    for (int i = 1; argv[i]; ++i)
+        output_printf(app, " %s", argv[i]);
+    output_printf(app, "\n");
+    output_printf(app, "\n");
+    app->build_failed = false;
+    app->run_after_build = then_run;
+    app->build_phase = BUILD_COMPILING;
+    app->show_output = true;
+    set_status(app, then_run ? "Compiling, then running %s ..." : "Compiling %s ...",
+               base_name(tab->path));
+    if (spawn_capture(app, argv, false) < 0) {
+        app->build_phase = BUILD_IDLE;
+        app->build_failed = true;
+        output_printf(app, "[could not start compiler]\n");
+        return false;
+    }
+    return true;
+}
+
+void stop_child(app_t *app)
+{
+    if (!app->child_active)
+        return;
+    app->stop_requested = true;
+    app->stop_at = now_seconds();
+    kill(-app->child, SIGTERM);
+    kill(app->child, SIGTERM);
+    set_status(app, "Stopping ...");
+}
+
+static void reap_child(app_t *app, int status)
+{
+    close_child_fd(app);
+    app->child_active = false;
+    app->child = -1;
+    app->stop_requested = false;
+    output_flush(app);
+    bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (WIFEXITED(status))
+        output_printf(app, "\n[exit %d]\n", WEXITSTATUS(status));
+    else if (WIFSIGNALED(status))
+        output_printf(app, "\n[killed by signal %d]\n", WTERMSIG(status));
+    else
+        output_printf(app, "\n[process ended]\n");
+    output_flush(app);
+
+    if (!app->child_is_run) {
+        if (ok && app->run_after_build) {
+            app->run_after_build = false;
+            if (!start_run(app))
+                app->build_phase = BUILD_IDLE;
+        } else {
+            app->build_phase = BUILD_IDLE;
+            app->build_failed = !ok;
+            app->run_after_build = false;
+            set_status(app, ok ? "Build finished" : "Build failed - Enter on an error jumps to it");
+        }
+    } else {
+        app->build_phase = BUILD_IDLE;
+        app->build_failed = !ok;
+        set_status(app, ok ? "Program finished" : "Program failed");
+    }
+}
+
+static void drain_child(app_t *app)
+{
+    char buffer[8192];
+    for (;;) {
+        ssize_t got = read(app->child_fd, buffer, sizeof(buffer));
+        if (got > 0) {
+            output_append(app, buffer, (size_t)got);
+        } else if (got < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
+void pump_child(app_t *app)
+{
+    if (!app->child_active)
+        return;
+    drain_child(app);
+    int status = 0;
+    pid_t result = waitpid(app->child, &status, WNOHANG);
+    if (result == app->child) {
+        drain_child(app);
+        reap_child(app, status);
+        return;
+    }
+    if (result < 0 && errno != EINTR)
+        return;
+
+    double now = now_seconds();
+    if (app->stop_requested && now - app->stop_at > KILL_GRACE) {
+        kill(-app->child, SIGKILL);
+        kill(app->child, SIGKILL);
+        app->stop_requested = false;
+    } else if (app->child_is_run && !app->stop_requested &&
+               now - app->child_started > RUN_TIMEOUT) {
+        output_printf(app, "\n[timeout after %.0f s - sending SIGKILL]\n", RUN_TIMEOUT);
+        kill(-app->child, SIGKILL);
+        kill(app->child, SIGKILL);
+    }
+}
+
+void kill_child_now(app_t *app)
+{
+    if (!app->child_active)
+        return;
+    kill(-app->child, SIGKILL);
+    kill(app->child, SIGKILL);
+    int status;
+    while (waitpid(app->child, &status, 0) < 0 && errno == EINTR)
+        ;
+    close_child_fd(app);
+    app->child_active = false;
+    app->child = -1;
+}
+
+void remove_build_dir(app_t *app)
+{
+    if (!app->build_dir[0])
+        return;
+    DIR *directory = opendir(app->build_dir);
+    if (directory) {
+        dirent_t *entry;
+        while ((entry = readdir(directory)) != NULL) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+                continue;
+            char full[PATH_MAX];
+            if (path_join(full, sizeof(full), app->build_dir, entry->d_name))
+                unlink(full);
+        }
+        closedir(directory);
+    }
+    rmdir(app->build_dir);
+}
+
+/* Accept cmini/gcc diagnostics, including "In file included from ...:N:". */
+static bool parse_location(const char *line, char *path, size_t size, int *number)
+{
+    int length = (int)strlen(line);
+    for (int i = 0; i < length; ++i) {
+        if (line[i] != ':')
+            continue;
+        int j = i + 1, value = 0, digits = 0;
+        while (j < length && isdigit((unsigned char)line[j])) {
+            if (value < 10000000)
+                value = value * 10 + line[j] - '0';
+            digits++;
+            j++;
+        }
+        if (!digits || j >= length || line[j] != ':')
+            continue;
+        const char *start = line;
+        int path_length = i;
+        static const char prefix[] = "In file included from ";
+        if ((size_t)path_length > sizeof(prefix) - 1 &&
+            strncmp(line, prefix, sizeof(prefix) - 1) == 0) {
+            start += sizeof(prefix) - 1;
+            path_length -= (int)sizeof(prefix) - 1;
+        } else {
+            const char *from = NULL;
+            for (int k = 0; k + 5 < i; ++k)
+                if (strncmp(line + k, "from ", 5) == 0) {
+                    from = line + k + 5;
+                    break;
+                }
+            if (from) {
+                start = from;
+                path_length = (int)(line + i - from);
+            }
+        }
+        while (path_length > 0 && isspace((unsigned char)*start)) {
+            start++;
+            path_length--;
+        }
+        while (path_length > 0 && isspace((unsigned char)start[path_length - 1]))
+            path_length--;
+        if (path_length > 0 && (size_t)path_length < size) {
+            memcpy(path, start, (size_t)path_length);
+            path[path_length] = '\0';
+            *number = value;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool resolve_diagnostic_path(app_t *app, const char *path,
+                                    char *out, size_t size)
+{
+    if (make_existing_absolute(out, size, app->project, path))
+        return true;
+    if (app->build_source[0]) {
+        char directory[PATH_MAX];
+        snprintf(directory, sizeof(directory), "%s", app->build_source);
+        char *slash = strrchr(directory, '/');
+        if (slash) {
+            *slash = '\0';
+            if (make_existing_absolute(out, size, directory, path))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool jump_to_diagnostic(app_t *app, const char *line)
+{
+    char path[PATH_MAX], absolute[PATH_MAX];
+    int number;
+    if (!parse_location(line, path, sizeof(path), &number)) {
+        set_status(app, "No file:line location on this output line");
+        return false;
+    }
+    if (!resolve_diagnostic_path(app, path, absolute, sizeof(absolute))) {
+        set_status(app, "Cannot find diagnostic file %s", path);
+        return false;
+    }
+    if (!open_file(app, absolute))
+        return false;
+    tab_t *tab = &app->tabs[app->active];
+    editor_goto_line(&tab->ed, number, false);
+    int row, column;
+    editor_position(&tab->ed, tab->ed.cursor, &row, &column);
+    tab->ed.top_line = row > 4 ? (size_t)(row - 4) : 0;
+    tab->ed.left_column = 0;
+    app->active_focus = FOCUS_EDITOR;
+    set_status(app, "Jumped to %s:%d", base_name(absolute), number);
+    return true;
+}

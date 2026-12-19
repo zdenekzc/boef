@@ -667,9 +667,10 @@ void Scene::contextMenuEvent (QGraphicsSceneContextMenuEvent * event)
     {
         QMenu * menu = new QMenu ();
         #ifdef USE_LAMBDA   // lambda functions as slots (Qt 5; not compiled by cmm --pasm)
-           menu->addAction ("move up", [=] { moveUp (location); });
-           menu->addAction ("move down", [=] { moveDown (location); });
-           menu->addAction ("link", [=] { linkItem (location, point); });
+           // (connect and not QMenu::addAction (text, functor): that is not in Qt 4, docs/qt4.md)
+           connect (menu->addAction ("move up"), & QAction::triggered, [=] { moveUp (location); });
+           connect (menu->addAction ("move down"), & QAction::triggered, [=] { moveDown (location); });
+           connect (menu->addAction ("link"), & QAction::triggered, [=] { linkItem (location, point); });
         #endif
         #ifdef USE_PANEL
            if (Panel * panel = dynamic_cast < Panel * > (location))

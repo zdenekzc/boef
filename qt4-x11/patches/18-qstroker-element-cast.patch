@@ -1,0 +1,16 @@
+--- a/src/gui/painting/qstroker.cpp
++++ b/src/gui/painting/qstroker.cpp
+@@ -272,8 +272,11 @@
+                 break;
+             case QPainterPath::CurveToElement:
+                 {
+-                    QPointF cp2 = ((QPointF) path.elementAt(++i)) * matrix;
+-                    QPointF ep = ((QPointF) path.elementAt(++i)) * matrix;
++                    // (cmm: no (QPointF) element - the conversion operator of a library class as a cast)
++                    const QPainterPath::Element &cp2e = path.elementAt(++i);
++                    const QPainterPath::Element &epe = path.elementAt(++i);
++                    QPointF cp2 = QPointF(cp2e.x, cp2e.y) * matrix;
++                    QPointF ep = QPointF(epe.x, epe.y) * matrix;
+                     cubicTo(qt_real_to_fixed(pt.x()), qt_real_to_fixed(pt.y()),
+                             qt_real_to_fixed(cp2.x()), qt_real_to_fixed(cp2.y()),
+                             qt_real_to_fixed(ep.x()), qt_real_to_fixed(ep.y()));

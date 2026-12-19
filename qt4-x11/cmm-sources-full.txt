@@ -1,3 +1,5 @@
+3rdparty/harfbuzz/src/harfbuzz.c
+3rdparty/harfbuzz/src/harfbuzz-shaper-all.cpp
 corelib/codecs/qfontlaocodec.cpp
 corelib/codecs/qisciicodec.cpp
 corelib/codecs/qlatincodec.cpp
@@ -17,7 +19,6 @@ corelib/concurrent/qtconcurrentiteratekernel.cpp
 corelib/concurrent/qtconcurrentmap.cpp
 corelib/concurrent/qtconcurrentresultstore.cpp
 corelib/concurrent/qtconcurrentthreadengine.cpp
-corelib/concurrent/qthreadpool.cpp
 corelib/global/qglobal.cpp
 corelib/global/qlibraryinfo.cpp
 corelib/global/qmalloc.cpp
@@ -87,9 +88,7 @@ corelib/thread/qwaitcondition_unix.cpp
 corelib/tools/qbitarray.cpp
 corelib/tools/qbytearray.cpp
 corelib/tools/qbytearraymatcher.cpp
-corelib/tools/qcryptographichash.cpp
 corelib/tools/qdatetime.cpp
-corelib/tools/qdumper.cpp
 corelib/tools/qharfbuzz.cpp
 corelib/tools/qhash.cpp
 corelib/tools/qline.cpp
@@ -271,6 +270,7 @@ gui/kernel/qwidget.cpp
 gui/kernel/qwidget_qws.cpp
 gui/painting/qbackingstore.cpp
 gui/painting/qbezier.cpp
+gui/painting/qblackraster.c
 gui/painting/qbrush.cpp
 gui/painting/qcolor.cpp
 gui/painting/qcolormap_qws.cpp
@@ -279,11 +279,11 @@ gui/painting/qcssutil.cpp
 gui/painting/qcups.cpp
 gui/painting/qdrawhelper.cpp
 gui/painting/qdrawhelper_mmx3dnow.cpp
-gui/painting/qdrawhelper_mmx.cpp
 gui/painting/qdrawhelper_sse2.cpp
 gui/painting/qdrawhelper_sse3dnow.cpp
 gui/painting/qdrawhelper_sse.cpp
 gui/painting/qdrawutil.cpp
+gui/painting/qgrayraster.c
 gui/painting/qimagescale.cpp
 gui/painting/qmatrix.cpp
 gui/painting/qmemrotate.cpp
@@ -328,7 +328,6 @@ gui/text/qfont.cpp
 gui/text/qfontdatabase.cpp
 gui/text/qfontengine.cpp
 gui/text/qfontengine_ft.cpp
-gui/text/qfontengine_qpf.cpp
 gui/text/qfontengine_qws.cpp
 gui/text/qfontmetrics.cpp
 gui/text/qfont_qws.cpp

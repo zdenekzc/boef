@@ -1,0 +1,11 @@
+--- a/src/gui/painting/qdrawhelper_p.h
++++ b/src/gui/painting/qdrawhelper_p.h
+@@ -1627,7 +1627,7 @@
+                                int x, int y, int width, int height,     \
+                                int dstStride, int srcStride)            \
+     {                                                                   \
+-        qt_rectcopy(dest, src, x, y, width, height, dstStride, srcStride); \
++        qt_rectcopy<T>(dest, src, x, y, width, height, dstStride, srcStride); /* (cmm: the argument written out) */ \
+     }
+ QT_RECTCONVERT_TRIVIAL_IMPL(quint32)
+ QT_RECTCONVERT_TRIVIAL_IMPL(qrgb888)

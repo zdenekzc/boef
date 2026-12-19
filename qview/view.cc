@@ -185,7 +185,7 @@
 #endif
 
 #include <QApplication>
-#include <QFileDialog>
+#include "filedialog.h"   // QFileDialog, or an input dialog (QT_NO_FILEDIALOG)
 #include <QFileInfo>
 #include <QMessageBox>
 
@@ -202,11 +202,16 @@
 #include <QDir>
 #include <QStandardItem>
 
+#ifndef QT_NO_PROCESS   // (Qt 4.4.3 compiled by cmm with QT_NO_THREAD has no QProcess)
 #include <QProcess>
+#endif
 #include <QLibrary>
 
 #include <sys/stat.h> // mkdir
 #include <unistd.h> //sleep
+#include <sys/wait.h> // waitpid
+#include <errno.h>
+#include <string.h>
 
 #include <iostream>
 #include "inf.h" // set_error_handlers
@@ -598,10 +603,17 @@ Window::Window (WindowIfc * parent) :
    addMenuItem (runMenu, "&Python", this, SLOT (runPython ()), "Shift+F9");
    addMenuItem (runMenu, "&Shell", this, SLOT (runShell ()));
 
+   /* Project and Examples Menu (the menus of view.py of /abc/boef/view) */
+
+   addProjectMenu ();
+   addExamplesMenu ();
+
    /* Demo Menu */
 
    demoMenu = menuBar()->addMenu ("&Demo");
+   #if QT_VERSION >= 0x050100
    demoMenu->setToolTipsVisible (true);
+   #endif
 
 
    /* Tabs Menu */
@@ -1111,7 +1123,7 @@ void Window::showEditor (TreeItem * node)
 
 void Window::openFile ()
 {
-   QString fileName = QFileDialog::getOpenFileName (this, "Open file");
+   QString fileName = askOpenFileName (this, "Open file");
    if (fileName != "")
       openEditor (fileName);
 }
@@ -1286,6 +1298,7 @@ void Window::showDesigner ()
                QFile::copy (source, target);
             }
 
+         #ifndef QT_NO_PROCESS
          QProcessEnvironment env = QProcessEnvironment::systemEnvironment ();
          env.insert ("QT_PLUGIN_PATH", plugin_dir);
 
@@ -1303,6 +1316,7 @@ void Window::showDesigner ()
             #endif
          #else
             proc->start ("designer6", args);
+         #endif
          #endif
       }
    #endif
@@ -1716,7 +1730,7 @@ void Window::runCmm ()
                cout << "CLANG IMPORT" << endl;
                string import_file_name = "../input/test/header.cc"; // !?
                string_list import_options = file_options (import_file_name);
-               import_options.insert (import_options.begin (), import_file_name);
+               import_options.insertFirst (import_file_name);
                parser.import_clang_classes (import_options);
                cout << "END OF CLANG IMPORT" << endl;
             }
@@ -1837,7 +1851,7 @@ void Window::runCmmToPy ()
             parser.nextToken ();
             decl_list = parser.parse_declaration_list ();
 
-            #if QT_VERSION >= 0x050400
+            #if 1   // (was QT_VERSION >= 0x050400; the translation does not depend on the version of Qt)
             {
                 // ToPy product;
                 // ToInitPy product;
@@ -2260,7 +2274,7 @@ void Window::runClangJit ()
          // libraries.push_back ("/usr/lib/libc++.so.1.0");
          // libraries.push_back ("/usr/lib/libc++abi.so.1.0");
 
-         options.insert (options.begin (), fileName.toStdString ());
+         options.insertFirst (fileName.toStdString ());
 
          compileAndRun (options,
                         libraries,
@@ -2289,7 +2303,7 @@ void Window::runClangJitNew ()
          // libraries.push_back ("/usr/lib/libc++.so.1.0");
          // libraries.push_back ("/usr/lib/libc++abi.so.1.0");
 
-         options.insert (options.begin (), fileName.toStdString ());
+         options.insertFirst (fileName.toStdString ());
 
          compileAndRun_new (options,
                             libraries,
@@ -2356,6 +2370,7 @@ void Window::runCommandLineAssembler ()
       args << "-l" <<  str (listingFileName);
 
       cout << "nasm" << args.join (" ") << endl;
+      #ifndef QT_NO_PROCESS
       QProcess proc (this);
       int code = proc.execute ("nasm", args); // blocking
       cout << "nasm code " << code << endl;
@@ -2382,6 +2397,7 @@ void Window::runCommandLineAssembler ()
          }
       }
 
+      #endif
       /*
       QProcess proc (this);
       proc.execute ("../_output/a.out", QStringList ()); // blocking
@@ -2429,8 +2445,10 @@ void Window::runCommandLineCompiler ()
       info->clear ();
       info->runCommand (cmd);
 
+      #ifndef QT_NO_PROCESS
       QProcess proc (this);
       proc.execute ("../_output/a.out", QStringList ()); // blocking
+      #endif
       // proc.start ("../_output/a.out", QStringList ()); // non blocking
 
       cout << "O.K." << endl;
@@ -2527,9 +2545,11 @@ void Window::runPython ()
       QStringList args;
       args << fileName;
       // cout << "python " << args.join (",").toStdString () << endl;
+      #ifndef QT_NO_PROCESS
       QProcess proc (qApp);
       // proc.start ("python", args);
       int code = proc.execute ("python", args);
+      #endif
       // cout << "code " << code << endl;
    }
 }
@@ -2560,13 +2580,180 @@ void Window::runShell ()
    {
       QStringList args;
       args << fileName;
+      #ifndef QT_NO_PROCESS
       QProcess proc (qApp);
       proc.execute ("bash", args);
+      #endif
       // proc.start ("bash", args);
    }
 }
 
 /* ---------------------------------------------------------------------- */
+
+/* Project: the file of the editor compiled by the compiler cmm as a program of its own and run,
+   its output in the output pane (Run with C-- of view.py). The programs are started by fork and
+   exec, their standard and error output read from a pipe - no QProcess (a Qt without threads
+   has none) and no shell (/bin/sh of ToaruOS does not know 2>&1):
+      Linux:    sh ROOT/cmm/run-cmm.sh pasm FILE   (cmm --pasm, the link, the run)
+      ToaruOS:  /extras/cmm/cmm.bin --toaru-exe /tmp/qview-run FILE, then /tmp/qview-run */
+
+void Window::addProjectMenu ()
+{
+   projectMenu = menuBar()->addMenu ("&Project");
+   addMenuItem (projectMenu, "&Run with C--", this, SLOT (projectRunCmm ()), "Ctrl+F9");
+   addMenuItem (projectMenu, "&Compile with C--", this, SLOT (projectCompileCmm ()), "Ctrl+F7");
+}
+
+void Window::projectRunCmm () { projectCommand (true); }
+void Window::projectCompileCmm () { projectCommand (false); }
+
+/* run a program, its output line by line into the output pane; the exit code (-1: not started) */
+static int runProgram (Info * info, QStringList args)
+{
+   info->append ("$ " + args.join (" "));
+   QApplication::processEvents ();
+   QList <QByteArray> bytes;
+   for (int i = 0; i < args.size (); i ++) bytes.append (args.at (i).toLocal8Bit ());
+   char * * argv = new char * [args.size () + 1];
+   for (int i = 0; i < args.size (); i ++) argv [i] = bytes [i].data ();
+   argv [args.size ()] = NULL;
+   int fd [2];
+   if (pipe (fd) != 0)
+   {
+      delete [] argv;
+      info->append ("[could not start the command]");
+      return -1;
+   }
+   pid_t pid = fork ();
+   if (pid < 0)
+   {
+      close (fd [0]); close (fd [1]);
+      delete [] argv;
+      info->append ("[could not start the command]");
+      return -1;
+   }
+   if (pid == 0)
+   {
+      dup2 (fd [1], 1);
+      dup2 (fd [1], 2);
+      close (fd [0]); close (fd [1]);
+      execvp (argv [0], argv);
+      const char * msg = "cannot run the program\n";
+      if (write (2, msg, strlen (msg)) < 0) { }
+      _exit (127);
+   }
+   close (fd [1]);
+   delete [] argv;
+   QByteArray rest;
+   char buf [1024];
+   for (;;)
+   {
+      ssize_t n = read (fd [0], buf, sizeof (buf));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      rest += QByteArray (buf, int (n));   // (no append (const char *, int) in Qt 4.4)
+      int pos;
+      while ((pos = rest.indexOf ('\n')) >= 0)
+      {
+         QString text = QString::fromLocal8Bit (rest.left (pos).constData ());
+         while (text.endsWith ("\r")) text.chop (1);
+         info->append (text);
+         rest = rest.mid (pos + 1);
+      }
+      QApplication::processEvents ();
+   }
+   close (fd [0]);
+   if (rest.size () > 0) info->append (QString::fromLocal8Bit (rest.constData ()));
+   int status = 0;
+   int code = -1;
+   if (waitpid (pid, & status, 0) == pid) code = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f);
+   info->append ("[exit " + QString::number (code) + "]");
+   QApplication::processEvents ();
+   return code;
+}
+
+void Window::projectCommand (bool run)
+{
+   Edit * edit = getEditor ();
+   if (edit == NULL) return;
+   QString fileName = getEditorFileName (edit);
+   if (fileName == "") return;
+   fileName = QFileInfo (fileName).absoluteFilePath ();
+   QStringList args;
+   #ifdef __toaru__
+      QString exe = "/tmp/qview-run";
+      args << "/extras/cmm/cmm.bin";
+      if (fileName.endsWith (".c"))
+         args << "-imacros" << "/extras/cmm/toaru/predef.h" << "-I" << "/extras/cmm/toaru" << "-I" << "/usr/include";
+      args << "--toaru-exe" << exe << fileName;
+      if (runProgram (info, args) == 0 && run)
+         runProgram (info, QStringList () << exe);
+   #else
+      QString root = projectRoot != "" ? projectRoot : QString ("..");
+      if (run)
+         args << "sh" << root + "/cmm/run-cmm.sh" << "pasm" << fileName;
+      else
+         args << root + "/cmm/cmm.bin" << "--pasm" << "/tmp/qview-compile.asm" << fileName;
+      runProgram (info, args);
+   #endif
+}
+
+/* Examples: the files named in tools.ini (beside the program, in the working directory, or in
+   ../qview): a submenu for every section, an item opens the file in the editor */
+
+void Window::addExamplesMenu ()
+{
+   examplesMenu = NULL;
+   QStringList places;
+   places << "tools.ini" << "../qview/tools.ini" << QCoreApplication::applicationDirPath () + "/tools.ini"
+          << QCoreApplication::applicationDirPath () + "/../../../qview/tools.ini";
+   QString iniName;
+   for (int i = 0; i < places.size () && iniName == ""; i ++)
+      if (QFile::exists (places.at (i))) iniName = places.at (i);
+   if (iniName == "") return;
+   projectRoot = QFileInfo (QFileInfo (iniName).absolutePath () + "/..").absoluteFilePath ();
+   QFile file (iniName);
+   if (! file.open (QIODevice::ReadOnly)) return;
+   examplesMenu = menuBar()->addMenu ("E&xamples");
+   QMenu * sub = NULL;
+   bool in_files = false;
+   while (! file.atEnd ())
+   {
+      QString raw = QString::fromLocal8Bit (file.readLine ().constData ());
+      QString line = raw.trimmed ();
+      if (line == "" || line.startsWith ("#")) continue;
+      if (line.startsWith ("["))
+      {
+         sub = examplesMenu->addMenu (line.mid (1, line.length () - 2));
+         in_files = false;
+      }
+      else if (line.startsWith ("title") && line.contains ("="))
+      {
+         if (sub != NULL) sub->setTitle (line.mid (line.indexOf ("=") + 1).trimmed ());
+         in_files = false;
+      }
+      else if (line.startsWith ("files") && line.contains ("="))
+         in_files = true;
+      else if (in_files && sub != NULL)
+      {
+         QAction * act = new QAction (QFileInfo (line).fileName (), this);
+         act->setData (line);
+         connect (act, SIGNAL (triggered ()), this, SLOT (openExample ()));
+         sub->addAction (act);
+      }
+   }
+}
+
+void Window::openExample ()
+{
+   QAction * act = dynamic_cast <QAction*> (sender ());
+   if (act != nullptr)
+   {
+      QString path = act->data ().toString ();
+      if (! QFileInfo (path).isAbsolute ()) path = projectRoot + "/" + path;
+      openEditor (path);
+   }
+}
 
 void Window::openDemo ()
 {
@@ -2583,7 +2770,7 @@ void Window::openDemo ()
 void Window::openJsonFile ()
 {
    #ifdef USE_QDEMO
-      QString fileName = QFileDialog::getOpenFileName (this, "Open JSON file");
+      QString fileName = askOpenFileName (this, "Open JSON file");
       if (fileName != "")
       {
          QFile f (fileName);
@@ -2604,7 +2791,7 @@ void Window::openJsonFile ()
 void Window::saveJsonFile ()
 {
    #ifdef USE_QDEMO
-      QString fileName = QFileDialog::getSaveFileName (this, "Save JSON file");
+      QString fileName = askSaveFileName (this, "Save JSON file");
       if (fileName != "")
       {
          QFile f (fileName);
@@ -2624,7 +2811,7 @@ void Window::saveJsonFile ()
 void Window::openXmlFile ()
 {
    #ifdef USE_QDEMO
-      QString fileName = QFileDialog::getOpenFileName (this, "Open XML file");
+      QString fileName = askOpenFileName (this, "Open XML file");
       if (fileName != "")
       {
          QFile f (fileName);
@@ -2645,7 +2832,7 @@ void Window::openXmlFile ()
 void Window::saveXmlFile ()
 {
    #ifdef USE_QDEMO
-      QString fileName = QFileDialog::getSaveFileName (this, "Save XML file");
+      QString fileName = askSaveFileName (this, "Save XML file");
       if (fileName != "")
       {
          QFile f (fileName);
@@ -2665,7 +2852,7 @@ void Window::saveXmlFile ()
 void Window::showXmlTree ()
 {
    #ifdef USE_QDEMO
-      QString fileName = QFileDialog::getOpenFileName (this, "Show XML tree");
+      QString fileName = askOpenFileName (this, "Show XML tree");
       if (fileName != "")
       {
          tree->clear ();

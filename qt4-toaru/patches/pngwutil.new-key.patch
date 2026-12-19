@@ -1,0 +1,11 @@
+--- a/src/3rdparty/libpng/pngwutil.c
++++ b/src/3rdparty/libpng/pngwutil.c
+@@ -1324,7 +1324,7 @@
+    if (key_len > 79)
+    {
+       png_warning(png_ptr, "keyword length must be 1 - 79 characters");
+-      new_key[79] = '\0';
++      (*new_key)[79] = '\0';   /* (an error of libpng 1.2: new_key is a png_charpp) */
+       key_len = 79;
+    }
+ 

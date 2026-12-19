@@ -1,0 +1,32 @@
+--- a/src/gui/painting/qdrawhelper.cpp
++++ b/src/gui/painting/qdrawhelper.cpp
+@@ -1922,7 +1922,8 @@
+ 
+     for (int i = 0; i < length; ++i) {
+         uint d = dest[i];
+-#define MIX(mask) (qMin(((qint64(s)&mask) + (qint64(d)&mask)), qint64(mask)))
++// (cmm: qMin of an expression - the value of a sum for const T & is not passed)
++#define MIX(mask) ((((qint64(s)&mask) + (qint64(d)&mask)) < qint64(mask)) ? ((qint64(s)&mask) + (qint64(d)&mask)) : qint64(mask))
+         d = (MIX(AMASK) | MIX(RMASK) | MIX(GMASK) | MIX(BMASK));
+ #undef MIX
+         coverage.store(&dest[i], d);
+@@ -1944,7 +1945,8 @@
+         uint d = dest[i];
+         uint s = src[i];
+ 
+-#define MIX(mask) (qMin(((qint64(s)&mask) + (qint64(d)&mask)), qint64(mask)))
++// (cmm: qMin of an expression - the value of a sum for const T & is not passed)
++#define MIX(mask) ((((qint64(s)&mask) + (qint64(d)&mask)) < qint64(mask)) ? ((qint64(s)&mask) + (qint64(d)&mask)) : qint64(mask))
+         d = (MIX(AMASK) | MIX(RMASK) | MIX(GMASK) | MIX(BMASK));
+ #undef MIX
+ 
+@@ -2173,7 +2175,8 @@
+ */
+ static inline int darken_op(int dst, int src, int da, int sa)
+ {
+-    return (qMin(src * da, dst * sa) + src * (255 - da) + dst * (255 - sa)) >> 8;
++    const int cmm_a = src * da, cmm_b = dst * sa;   // (cmm: qMin of variables)
++    return (qMin(cmm_a, cmm_b) + src * (255 - da) + dst * (255 - sa)) >> 8;
+ }
+ 
+ template <typename T>

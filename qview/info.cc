@@ -303,7 +303,11 @@ void Info::commandOneLine (QByteArray line)
 
 void Info::commandDataReady ()
 {
+    #ifndef QT_NO_PROCESS
     QByteArray data = process.readAll ();
+    #else
+    QByteArray data;
+    #endif
     // for (char c : data)
     int cnt = data.size ();
     for (int inx = 0; inx < cnt; inx ++)
@@ -335,6 +339,7 @@ void Info::runCommand (QString cmd)
 {
    // process = new QProcess (win);
 
+   #ifndef QT_NO_PROCESS
    process.setProcessChannelMode (QProcess::MergedChannels);
    // process.readyRead { commandDataReady (); }
    // process.readyRead = commandDataReady;
@@ -347,6 +352,9 @@ void Info::runCommand (QString cmd)
    QStringList args;
    args << "-c" << cmd;
    process.start ("/bin/sh", args);
+   #else
+   commandOneLine ("RUN " + cmd.toLatin1() + " - not run (no QProcess)");
+   #endif
 }
 
 void Info::addText (const char * txt, int len)

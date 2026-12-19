@@ -83,32 +83,7 @@ string cm_str_cat_std (const char * a, int na, const char * b, int nb)
    return r;
 }
 
-/* ---- std::vector <std::string> (the only instance qview uses: string_list of opt.h) ---- */
-
-void cm_vector_ctor (string_list * self) CM_SYM ("_ZNSt6vectorISsEC1Ev");
-void cm_vector_ctor (string_list * self) { new (self) string_list (); }
-
-void cm_vector_copy (string_list * self, const string_list & other) CM_SYM ("_ZNSt6vectorISsEC1ERKS0_");
-void cm_vector_copy (string_list * self, const string_list & other) { new (self) string_list (other); }
-
-void cm_vector_dtor (string_list * self) CM_SYM ("_ZNSt6vectorISsED1Ev");
-void cm_vector_dtor (string_list * self) { self->~string_list (); }
-
-string_list & cm_vector_assign (string_list * self, const string_list & other) CM_SYM ("_ZNSt6vectorISsEaSERKS0_");
-string_list & cm_vector_assign (string_list * self, const string_list & other) { * self = other; return * self; }
-
-unsigned long cm_vector_size (const string_list * self) CM_SYM ("_ZNKSt6vectorISsE4sizeEv");
-unsigned long cm_vector_size (const string_list * self) { return self->size (); }
-
-void cm_vector_push_back (string_list * self, const string & value) CM_SYM ("_ZNSt6vectorISsE9push_backERKSs");
-void cm_vector_push_back (string_list * self, const string & value) { self->push_back (value); }
-
-string & cm_vector_index (string_list * self, unsigned long inx) CM_SYM ("_ZNSt6vectorISsEixEm");
-string & cm_vector_index (string_list * self, unsigned long inx) { return (* self) [inx]; }
-
-/* add_list of opt.h (inline: g++ names it with the real std::vector) */
-void cm_add_list (string_list & target, string_list list) CM_SYM ("_Z8add_listRSt6vectorISsES0_");
-void cm_add_list (string_list & target, string_list list) { target.insert (target.end (), list.begin (), list.end ()); }
+/* (string_list of opt.h is a Sequence <string> since 2026-12-16: no methods of std::vector here) */
 
 /* ---- streams: std::ifstream, std::stringstream (read_file, read_compile_options of opt.cc) ---- */
 

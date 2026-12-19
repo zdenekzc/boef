@@ -8,7 +8,9 @@
    #include <QMouseEvent>
 #endif
 
+#ifndef QT_NO_PROCESS   // (Qt 4.4.3 compiled by cmm with QT_NO_THREAD has no QProcess)
 #include <QProcess>
+#endif
 
 #include "ifc.h"
 
@@ -61,7 +63,9 @@ class Info: public QTextEdit
 
       QColor red, green, blue, gray, norm, brown, orange, yellow, cornflowerblue;
 
+   #ifndef QT_NO_PROCESS
       QProcess process;
+   #endif
       QString directory;
       QByteArray buffer;
 };

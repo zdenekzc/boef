@@ -1,0 +1,92 @@
+--- a/src/gui/image/qpixmapcache.cpp
++++ b/src/gui/image/qpixmapcache.cpp
+@@ -108,13 +108,14 @@
+     }
+ };
+ 
+-class QPMCache : public QObject, public QCache<qint64, QDetachedPixmap>
++// (cmm: a class of a source has one base class - the cache is a member, not a second base)
++class QPMCache : public QObject
+ {
+     Q_OBJECT
+ public:
+     QPMCache()
+         : QObject(0),
+-          QCache<qint64, QDetachedPixmap>(cache_limit * 1024),
++          cache(cache_limit * 1024),
+           id(0), ps(0), t(false) { }
+     ~QPMCache() { }
+ 
+@@ -123,8 +124,11 @@
+     bool remove(const QString &key);
+ 
+     QPixmap *object(const QString &key) const;
++    void setMaxCost(int m) { cache.setMaxCost(m); }
++    void clear() { cache.clear(); }
+ 
+ private:
++    QCache<qint64, QDetachedPixmap> cache;
+     QHash<QString, qint64> cacheKeys;
+     int id;
+     int ps;
+@@ -147,22 +151,22 @@
+ 
+ void QPMCache::timerEvent(QTimerEvent *)
+ {
+-    int mc = maxCost();
+-    bool nt = totalCost() == ps;
+-    setMaxCost(nt ? totalCost() * 3 / 4 : totalCost() -1);
+-    setMaxCost(mc);
+-    ps = totalCost();
++    int mc = cache.maxCost();
++    bool nt = cache.totalCost() == ps;
++    cache.setMaxCost(nt ? cache.totalCost() * 3 / 4 : cache.totalCost() -1);
++    cache.setMaxCost(mc);
++    ps = cache.totalCost();
+ 
+     QHash<QString, qint64>::iterator it = cacheKeys.begin();
+     while (it != cacheKeys.end()) {
+-        if (!contains(it.value())) {
++        if (!cache.contains(it.value())) {
+             it = cacheKeys.erase(it);
+         } else {
+             ++it;
+         }
+     }
+ 
+-    if (!size()) {
++    if (!cache.size()) {
+         killTimer(id);
+         id = 0;
+     } else if (nt != t) {
+@@ -174,18 +178,18 @@
+ 
+ QPixmap *QPMCache::object(const QString &key) const
+ {
+-    return QCache<qint64, QDetachedPixmap>::object(cacheKeys.value(key, -1));
++    return cache.object(cacheKeys.value(key, -1));
+ }
+ 
+ 
+ bool QPMCache::insert(const QString& key, const QPixmap &pixmap, int cost)
+ {
+     qint64 cacheKey = pixmap.cacheKey();
+-    if (QCache<qint64, QDetachedPixmap>::object(cacheKey)) {
++    if (cache.object(cacheKey)) {
+         cacheKeys.insert(key, cacheKey);
+         return true;
+     }
+-    bool success = QCache<qint64, QDetachedPixmap>::insert(cacheKey, new QDetachedPixmap(pixmap), cost);
++    bool success = cache.insert(cacheKey, new QDetachedPixmap(pixmap), cost);
+     if (success) {
+         cacheKeys.insert(key, cacheKey);
+         if (!id) {
+@@ -200,7 +204,7 @@
+ {
+     qint64 cacheKey = cacheKeys.value(key, -1);
+     cacheKeys.remove(key);
+-    return QCache<qint64, QDetachedPixmap>::remove(cacheKey);
++    return cache.remove(cacheKey);
+ }
+ 
+ Q_GLOBAL_STATIC(QPMCache, pm_cache)

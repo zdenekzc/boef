@@ -15,7 +15,8 @@
 
 /* ---------------------------------------------------------------------- */
 
-#if QT_VERSION >= 0x040400
+// (QT_NO_FILESYSTEMMODEL: a Qt configured without threads - qt4-x11/config/qconfig.h - has QDirModel only)
+#if QT_VERSION >= 0x040400 && ! defined (QT_NO_FILESYSTEMMODEL)
    #define USE_FILE_SYS_MODEL
 #endif
 

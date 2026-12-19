@@ -11,7 +11,11 @@
 #include <QToolTip>
 #include <QLineEdit>
 
-#include <QFileDialog>
+#include "filedialog.h"   // QFileDialog, or an input dialog (QT_NO_FILEDIALOG)
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QDir>
 #include <QMessageBox>
 #include <QTextStream>
 
@@ -1887,7 +1891,7 @@ bool Edit::isModifiedOnDisk ()
 
 void Edit::openFile ()
 {
-    QString fileName = QFileDialog::getOpenFileName (this, "Open File");
+    QString fileName = askOpenFileName (this, "Open File");
     if (fileName != "")
         readFile (fileName);
 }
@@ -1899,7 +1903,7 @@ void Edit::saveFile ()
 
 void Edit::saveFileAs ()
 {
-    QString fileName = QFileDialog::getSaveFileName (this, "Save File As", origFileName);
+    QString fileName = askSaveFileName (this, "Save File As", origFileName);
     if (fileName != "")
         writeFile (fileName);
 }

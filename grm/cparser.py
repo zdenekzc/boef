@@ -953,7 +953,17 @@ class CParser (ToParser) :
           # prvky seznamu: pole items (Sequence <T *>, vzdy vyplnene
           # parserem); intruzivni first/next nejsou u prvku ve vice
           # seznamech (listPairOk) a potom by deti chybelo
+          # gram (old_lists): the elements by first / next - the passes of the compiler (comp.cc,
+          # lowering) link and unlink the elements there, the field items is then not up to date
+          # (a statement moved by a pass was visited at its old place too, and walkers looped)
+          list_elem = ""
+          if self.old_lists and self.cpp and self.listPairOk (cls, self.list_owner.get (cls, "")) :
+             list_elem = self.list_owner.get (cls, "")
           for field in type.field_list :
+             if field.is_list and field.field_name == "items" and list_elem != "" :
+                self.putLn ("   for (" + list_elem + " * subitem = this->first; subitem != nullptr; subitem = subitem->next)")
+                self.putLn ("      tree->add (\"item\", subitem);")
+                break
              if field.is_list and field.field_name == "items" :
                 self.putLn ("   for (int subitem_inx = 0; subitem_inx < this->" +
                             field.field_name + ".size (); subitem_inx++)")

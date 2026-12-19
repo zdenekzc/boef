@@ -43,6 +43,26 @@ cmm/cmm.bin $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I/-isystem/') \
    -I /abc/grm/grm --pasm out.asm button_output.cpp
 ```
 
+## Qt 4.4.3 pro X11 a ToaruOS prelozene cmm
+
+Prevzato z `/abc/compiler` (2026-12-19). Zdroje Qt nejsou v Gitu: archivy
+`_import/qt-x11-opensource-src-4.4.3.tar.gz` a `qt-embedded-linux-opensource-src-4.4.3.tar.gz`.
+
+```sh
+# X11: cele Qt (509 zdroju) cmm --pasm, qview s prekladacem uvnitr (menu Examples, Project)
+CMM_SOURCES_FILE=$PWD/qt4-x11/cmm-sources-full.txt CMM_RESULT=$PWD/_build/qt4-x11/full-cmm-classes.txt \
+   JOBS=6 bash qt4-x11/build-cmm-classes.sh
+sh qt4-x11/build-qview.sh                      # _build/qt4-x11/qview/qview.bin
+# ToaruOS: system cely z cmm (toaru-compile/), Qt Embedded (QWS) z cmm, qedit / qview v QEMU
+START=none sh tests/build-toaru-cmm.sh
+CHECK=1 sh tests/build-toaru-qt4.sh            # qedit
+APP=qview sh tests/build-toaru-qt4.sh          # qview na plose ToaruOS
+```
+
+Podrobnosti: `qt4-x11/README.md`, `qt4-toaru/README.md` (starsi varianta s Qt z g++:
+`qt4-toaru/README-hybrid.md`), `toaru-compile/README.md`. Potrebuje zdroje a ISO ToaruOS,
+cross gcc a tcc z `/abc/tiny` a moc / uic Qt 4 (`_build/qt4/ref/bin` nebo zaloha v `/big/backup`).
+
 ## kpascal - jazykova podpora MiniPas v KDevelopu
 
 `kpascal` je obdoba `klanguage` pro zjednoduseny Pascal z `kpascal/parsing/minipas.g`.

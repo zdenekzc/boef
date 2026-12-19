@@ -68,6 +68,9 @@ private :
     QMenu * viewMenu;
     QMenu * runMenu;
     QMenu * demoMenu;
+    QMenu * projectMenu;    // Project: run the file of the editor with the compiler cmm (as view.py of /abc/boef/view)
+    QMenu * examplesMenu;   // Examples: the files of tools.ini
+    QString projectRoot;    // the directory above the one of tools.ini (the paths of tools.ini start there)
     QMenu * tabsMenu;
     QMenu * jumpMenu;
 
@@ -135,6 +138,9 @@ private:
     void readFile (Edit * edit, QString fileName);
 
     void addMenuItem (QMenu * menu, QString title, QObject * obj, const char * slot, const char * shortcut = NULL, const char * note = NULL);
+    void addProjectMenu ();
+    void addExamplesMenu ();
+    void projectCommand (bool run);
 
     void addView (QString title, QWidget * widget);
     void addTab (QWidget * widget, QString title) override { tabs->addTab (widget, title); tabs->setCurrentWidget (widget); }
@@ -310,6 +316,9 @@ public slots:
     void runShell ();
 
     void openDemo ();
+    void openExample ();
+    void projectRunCmm ();
+    void projectCompileCmm ();
 
     void openJsonFile ();
     void saveJsonFile ();

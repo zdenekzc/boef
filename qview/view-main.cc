@@ -33,6 +33,11 @@ USING_NAMESPACE
 /* ---------------------------------------------------------------------- */
 
 #include <QStyleFactory>
+#ifdef USE_CMFB
+   #include "cmfb-qws.h"
+   #include <QDesktopWidget>
+   #include <QWSServer>
+#endif
 
 int main (int argc, char * argv [])
 {
@@ -44,7 +49,13 @@ int main (int argc, char * argv [])
 
     /* application */
 
-    QApplication app (argc, argv);
+    #ifdef USE_CMFB
+       /* Qt 4.4.3 for Embedded Linux (QWS) on the cmfb backend (../qt4-toaru/cmfb/cmfb-qws.cpp) */
+       cmfb_qt_init ();
+       QApplication app (argc, argv, QApplication::GuiServer);
+    #else
+       QApplication app (argc, argv);
+    #endif
 
     QDir dir;
     // dir.cd ("src"); // !?
@@ -173,7 +184,16 @@ int main (int argc, char * argv [])
        setup_redirection (w.getInfo());
     #endif
 
-    w.resize (1200, 800);
+    #ifdef USE_CMFB
+       /* the screen of QWS is the window of the desktop: the main window fills it, without the
+          title bar of Qt (the decorations are the ones of the desktop) and without the mouse
+          cursor of QWS (the desktop draws its own) */
+       w.setWindowFlags (Qt::FramelessWindowHint);
+       w.setGeometry (QApplication::desktop ()->screenGeometry ());
+       QWSServer::setCursorVisible (false);
+    #else
+       w.resize (1200, 800);
+    #endif
     w.show ();
 
     /* cecko: qview.bin --run-c | --run-nasm | --run-basic | --run-cmm | --run-py SOUBOR - akce Run bez obsluhy

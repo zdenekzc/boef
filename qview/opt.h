@@ -7,7 +7,7 @@
 #include "std.h"
 
 #include <string>
-#include <vector>
+#include "sequence.h"
 using std::string;
 
 #include <QStringList>
@@ -18,14 +18,16 @@ class EnvInput;
 
 /* ---------------------------------------------------------------------- */
 
-typedef std::vector <string> string_list;
+/* (a Sequence, not a std::vector: in a build by cmm with the real libstdc++ the methods of an
+   instance of std::vector are code of g++ - docs/gcc-in-qview-build.md part 4) */
+typedef Sequence <string> string_list;
 
 string list_to_string (string_list list);
 string_list string_to_list (const string txt);
 
 inline void add_list (string_list & target, string_list list)
 {
-    target.insert (target.end (), list.begin (), list.end ());
+    for (int i = 0; i < list.size (); i ++) target.add (list [i]);
 }
 
 /* ---------------------------------------------------------------------- */

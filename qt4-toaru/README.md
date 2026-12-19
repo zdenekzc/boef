@@ -1,163 +1,91 @@
-# Qt 4.4.3 pro ToaruOS (hybridní nástroj)
+# Qt 4.4.3 and qedit for ToaruOS, compiled by cmm
 
-Cíl: Qt 4.4.3 (Embedded/QWS) přeložené pro ToaruOS a běžící v něm; nejdřív malá okna
-(`hello4`), potom qview. Tady jsou soubory, které k tomu vznikly při pokusech v
-`/tmp/toaru-exp` a v `/abc/qt-headers`.
+(boef: the older port with Qt built by g++ - `hybrid/`, `scripts/`, `tests/` - is described in
+`README-hybrid.md`.)
 
-## Stav
-
-* `hello4` (okno s labelem, řádkem a tlačítkem) **běží v ToaruOS** a srovnávací test
-  prošel: texty `W`, `Wo`, … `World`, první hash obrazovky `8310e6c7` je shodný s
-  referenčním hostitelským během, klik na tlačítko dorazil (`clicked, text "World"`),
-  label se změnil na `Hello World`.
-  Druhý hash (`e0946e9c` místo `8c097827`) se liší – na obrazovce je v tom okamžiku
-  jiný stav blikajícího kurzoru/fokusu než v referenci; obsah oken je správný
-  (`tests/hello4-toaru.png`).
-* **qview běží v grafickém desktopu ToaruOS** (Yutani, tapeta, panel;
-  `tests/qview-toaru.png`): menu File/Edit/View/Run/Demo/Tabs/Jump, postranní panely
-  Project/Classes/Navigator/Tree/Input/Variables/Files, editor s taby. Okno qview je
-  skutečné okno Yutani – `cmfb/cmfb-yutani.c` (frame buffer = backing buffer okna,
-  `yutani_flip_region`, `yutani_poll_async`; klient Yutani ze zdrojů ToaruOS
-  `src/lib/`). Postaveno s `USE_CMM` (integrace překladače: `cmm/comp.cc`,
-  `cmm/qt-comp.cc`, `c2cpp.cc`, `cmm_parser/product/lexer` z qt-headers), ale bez
-  `USE_QT5`, `USE_DBUS`, `USE_XLIB`, `USE_QT_IMPORT` (QUiLoader je v QtUiTools, které
-  Qt4 build nemá) a bez odstraněných backendů `c2c*`, `c2py*`, `basic*`.
-  qview úpravy pro Qt4/ToaruOS jsou v `patches/qview-qt4-toaru.patch`
-  (`QMenu::setToolTipsVisible` jen pro Qt5, QUiLoader pod `USE_CMM`, `USE_CMFB`:
-  `cmfb_qt_init()` + `QApplication::GuiServer`).
-  build: `TOARU_QTBUILD=... TOARU_SRC=... sh scripts/build-qview.sh`
-  (výsledek `qview-toaru.bin`, `BACKEND=yutani|mem`).
-* Qt je statické, QWS v jednom procesu (`QT_NO_QWS_MULTIPROCESS`), displej přes
-  `cmfb` (`cmfb-yutani.c` = okno desktopu, `cmfb-mem.c` = paměť a skript pro testy).
-* Z Qt se staví jen `libQtCore.a` a `libQtGui.a` (bez WebKitu, Phononu, SVG,
-  OpenGL, D-Bus, FreeType, accessibility, Qt3 support; QPF bitmapové fonty).
-  Linuxové QWS ovladače vyřazuje configure (`-no-gfx-linuxfb`, `-no-gfx-multiscreen`,
-  `-no-kbd-tty`, `-no-mouse-pc`, `-no-mouse-linuxtp`), takže se Makefily nemusí
-  filtrovat.
-* Z Qt se staví jen `libQtCore.a` a `libQtGui.a` (bez WebKitu, Phononu, SVG,
-  OpenGL, D-Bus, FreeType, accessibility, Qt3 support; QPF bitmapové fonty).
-
-## Jak to funguje
-
-### Dynamické linkování a dekorace
-
-qview je **dynamický** ToaruOS program (built `hybrid/toaru-gxx-dyn`): hostitelský
-g++ překládá, Qt a libstdc++/libgcc zůstávají statické, ale libc je `libc.so` a program
-startuje přes `/lib/ld.so` na adrese `0x40000000` (ld.so je na `0x3F000000`). Jen
-takový program má funkční `dlopen` — statická `libc.a` obsahuje jen stub, skutečný
-`dlopen` je v ld.so. Tomu odpovídá i `libtoaru_decorations.so`, která načítá téma
-`libtoaru_decor-fancy.so` přes `dlopen`.
-
-- Ze stock ramdisku se do `$SYSROOT/dyn` extrahuje `libc.so`, `ld.so`, `libm.so`,
-  všechny `libtoaru_*.so` a `libgcc_s.so` (dělá `make-sysroot.sh`/`run-toaru.sh`).
-- `qsort.o` z `compat/` se přidává i do dynamického odkazu: `libc.so` má stejný
-  rozbitý qsort jako `libc.a` (kopie pivotu) a Qt by se zacyklil.
-- Qt okno je `Qt::FramelessWindowHint`; rám kreslí `cmfb-yutani.c` do horních
-  `decor_bounds.top_height` řádků Yutani okna (`render_decorations`), Qt kreslí
-  do bufferu posunutého o titulní lištu a `cmfb_flush` posouvá souřadnice.
-  Myš v liště dostává `decor_handle_event()` (tažení, tlačítka, resize), zbytek Qt.
-
-## Qt 4.4.3 pro ToaruOS (statická část)
-
-Hybridní nástroj (`hybrid/toaru-gcc`, `hybrid/toaru-gxx`): překládá **hostitelský
-gcc/g++** (současný C++ v režimu `gnu++98 -fpermissive`, jak Qt 4.4.3 potřebuje) proti
-**hlavičkám ToaruOS** a linkuje s **cílovým runtime z cross gcc_local** (libstdc++,
-libgcc, crtbegin/crtend) a s **libc ToaruOS** ze sysrootu. Výsledek je statický ELF
-na adrese `0x3F000000`, zarovnaný `toaru-elfpad.py` (kernel ToaruOS mapuje PT_LOAD
-stránkově).
-
-Bez hybridu by šel použít i samotný `gcc_local` (cross gcc 10.3.0 x86_64-pc-toaru),
-ale hybrid je rychlejší a používá současný kompilátor; runtime je stejně cílový.
-
-### Co Qt 4.4.3 na ToaruOS potřebovalo
-
-`compat/toaru-compat.c` (do `libtoaru-compat.a`, linkuje se před `libc.a`):
-
-* pthready: condition variables nad mutexem a `usleep`, `pthread_self` přes `gettid`,
-  klíče/once, cancel/detach/sched stuby;
-* `select`/`pselect` nad `poll` (ToaruOS má 32bitový `fd_set`), `sysconf`
-  (`_SC_CLK_TCK = 1000000`, protože `times()` v ToaruOS vrací **mikrosekundy** –
-  bez toho Qt posouvá časovače do minulosti a ty vyhoří hned);
-* `mmap`/`munmap`: ToaruOS nemá mapování souborů, soukromé mapování je tedy
-  `malloc` + `pread` (QPF fonty se mapují read-only);
-* `sincos`/`sincosf`, `getgrgid`, inotify/shm/fenv/dl stuby, hlavičkové doplňky.
-
-`compat/toaru-qsort.c` nahrazuje `qsort` v `libc.a` (archivní člen `qsort.o`):
-libc ToaruOS předává komparátoru **kopii pivotu**; Qt `qt_cmp_si` řadí stejné klíče
-podle adresy prvku, s kopií na zásobníku dostane nekonzistentní pořadí a quicksort
-libc se zacyklí (reprodukováno i na hostiteli). Nahrazení je heapsort, který
-porovnává jen prvky v poli.
-
-`patches/qeventdispatcher_unix.pipe-drain.patch`: `fcntl(F_SETFL, O_NONBLOCK)` v
-ToaruOS nic nedělá (jen F_GETFD/F_SETFD), takže „vysávání“ budicí roury
-`while (read(...) > 0);` zablokuje. Stačí jedno `read` (flag `wakeUps` zaručuje
-zápis).
-
-`cmfb/cmfb-mem.c` (přejato z `/abc/qt-headers/qt4/`, upraveno pro ToaruOS):
-
-* skript se parsuje ručně (`words()`), protože `sscanf` v ToaruOS umí jen `%d`/`%u`
-  (žádné `%s`/`%*s`);
-* příkaz `b64`: vypíše RGB pixely jako base64 (`b64 W H` … `b64 end`) – snímek
-  obrazovky přes sériovou linku z headless VM; `scripts/b64-to-ppm.py` z logu udělá
-  PPM.
-
-### Mkspec a build Qt
-
-`mkspec/qmake.conf` + `qplatformdefs.h` se vloží do zdrojů Qt jako
-`mkspecs/qws/linux-toaru-g++/`. `QMAKE_CC/CXX` ukazují na `$(TOARU_QT_BIN)/toaru-gcc`
-a `toaru-gxx`, takže při `make` musí být `TOARU_QT_BIN` v prostředí (např.
-`/abc/boef/qt4-toaru/hybrid`).
-
-Konfigurace (shadow build):
+Qt 4.4.3 for Embedded Linux (QWS) - QtCore and QtGui - and the editor `../qedit` compiled by
+`cmm --pasm` for ToaruOS 2.3.2 and running in its desktop, in the system that
+`../tests/build-toaru-cmm.sh` makes (kernel, libc, libraries and programs by cmm).
 
 ```sh
-export TOARU_QT_BIN=/abc/boef/qt4-toaru/hybrid
-export TOARU_GCC_LOCAL=/abc/tiny/_library/gcc_local
-export TOARU_SYSROOT=/tmp/toaru-exp/sysroot-flat
-export LD_LIBRARY_PATH=$TOARU_GCC_LOCAL/x86_64-pc-linux-gnu/x86_64-pc-toaru/lib:$TOARU_GCC_LOCAL/lib
-$QT_SRC/configure -embedded toaru -confirm-license -static -release -fast \
-   -no-qt3support -no-webkit -no-phonon -no-phonon-backend -no-svg -no-xmlpatterns \
-   -no-opengl -no-openssl -no-dbus -no-nis -no-cups -no-iconv -no-glib -no-accessibility \
-   -no-freetype -qt-zlib -no-libtiff -no-libmng -no-libjpeg -qt-libpng -no-gif \
-   -no-mmx -no-3dnow -no-sse -no-sse2 -nomake examples -nomake demos -nomake tools \
-   -nomake docs -depths 32 -D QT_NO_QWS_MULTIPROCESS -prefix <install>
-make -j4 sub-moc sub-rcc sub-uic
-make -j4 sub-corelib sub-gui
+START=none sh tests/build-toaru-cmm.sh    # the system (once)
+sh tests/build-toaru-qt4.sh               # Qt, qedit, the ramdisk, QEMU with the desktop and qedit
+CHECK=1 sh tests/build-toaru-qt4.sh       # without a window: a screenshot, FAIL when qedit fell
 ```
 
-Linuxové QWS ovladače, které ToaruOS nemá, vyřadí už configure:
-`-no-gfx-linuxfb -no-gfx-multiscreen -no-kbd-tty -no-mouse-pc -no-mouse-linuxtp`
-(ověřeno: `qscreenlinuxfb_qws.cpp`, `qmousepc_qws.cpp`, `qmouselinuxtp_qws.cpp`
-v Makefile nejsou). Dnotify (`qfilesystemwatcher_dnotify.cpp`) se naopak zkompiluje
-díky doplněným konstantám v `sysroot/include` (`F_NOTIFY`, `DN_*`, `SIGIO`, `si_fd`,
-`dirfd`); za běhu `fcntl` vrátí -1, takže QFileSystemWatcher jen nemá dnotify engine.
-`cmfb_qt_init` nastavuje `QWS_DISPLAY=cmfb`, `QWS_KEYBOARD=none`,
-`QWS_MOUSE_PROTO=none`, takže se žádný linuxový ovladač nevytváří.
+`APP=qview` before these commands (and before `build-qedit.sh`, `install-qedit.sh`) takes
+**qview** in place of qedit: the editor of `../qview` with the compiler cmm inside (its sources,
+the sources of `../cmm` and the assemblers, all by cmm), with the menus Examples (the files of
+`/extras/qview/tools.ini`: the programs of `/extras/examples`) and Project (the file of the
+editor compiled by `/extras/cmm/cmm.bin --toaru-exe` and run, its output in the output pane).
+It opens its window in the desktop of ToaruOS (2026-12-19). What ToaruOS does not have - libffi,
+`open_memstream` (the interpreter of the menu Run) - is in `compat/toaru-ffi-stub.c`.
+Tried in QEMU with the keys sent by its monitor (2026-12-19): Alt+X opens the menu Examples,
+`jezdec.cc` of its submenu opens in a tab, Ctrl+F9 (Project / Run with C--) compiles it by the
+cmm of the system and runs it - the output pane ends with `O.K.` and `[exit 0]`; the same with
+`hello.c` of the C examples, and with `dama.cc` chosen and run by the mouse. The programs
+are started by fork and exec with a pipe (no QProcess in a Qt without threads; `/bin/sh` of
+ToaruOS does not know `2>&1`, so no popen).
 
-## Jeden příkaz: tests/run-toaru.sh
+State (2026-12-19): **585 of the 588 sources of Qt are compiled by cmm**, 3 by g++ for now
+(`qdrawhelper.cpp`, `qcryptographichash.cpp`, `qdumper.cpp`); qedit, the screen driver, the
+window of the desktop, the additions to the libc and the runtime are compiled by cmm. qedit
+opens its window in the desktop of ToaruOS (a window of Yutani with the decorations of the
+system): the menu bar, the docks, the tabs, the editor with the colours of the syntax.
+The main window fills the window of the desktop (`CMFB_SIZE`), without the title bar and the
+mouse cursor of QWS. The keyboard and the mouse work (the menus, the shortcuts; tried in QEMU:
+keys by `sendkey` of its monitor, the mouse by `input-send-event` of QMP with absolute
+positions - `mouse_move` of the monitor does not reach the absolute mouse of ToaruOS).
+Not tried yet: the dialogs.
 
-```sh
-./tests/run-toaru.sh          # vše: sysroot, Qt, qview, ramdisk+kernel(+ISO), QEMU
-VISIBLE=0 ./tests/run-toaru.sh  # jen artefakty, QEMU se nespustí
-```
+The method is the one of `/abc/boef/qt4-toaru` (Qt by g++) and `/abc/tiny/qt5-toaru`; the
+files of the port come from the first.
 
-Skript ohlásí chybějící balíčky s hintem na instalaci, stáhne ISO 2.3.2 (md5),
-z ISO vytáhne `libc.a`, `crt*.o` a zdroje Yutani klienta, postaví sysroot
-(`build-compat.sh`), Qt (`build-qt.sh`), qview (`build-qview.sh`, BACKEND=yutani),
-zabalí `qview-toaru.bin` + fonty + `qview-desktop.sh` do `/extras` ramdisku
-(`_build/ramdisk.tgz`), připraví `_build/kernel.mb` a případně `_build/toaru-qt.iso`,
-a spustí viditelný QEMU s desktopem a oknem qview. Zastavení:
-`kill $(cat _build/qemu.pid)`.
+| file | what |
+|------|------|
+| `setup.sh` | the sources (`_import/qt-embedded-linux-opensource-src-4.4.3.tar.gz` => `_build/qt4-toaru-src`), the patches, the include tree `_build/qt4-toaru/include` |
+| `config/qconfig.h`, `qconfig.cpp` | the configuration: QWS in one process (`QT_NO_QWS_MULTIPROCESS`), 32 bits of colour, bitmap fonts (QPF), one thread (`QT_NO_THREAD`), no codecs of Asia, printer, MDI, effects, ... (the reductions of `../qt4-x11/config`) |
+| `cmm-sources.txt` | the 588 sources: the `SOURCES` of the Makefiles of that configuration, the outputs of moc (`moc/DIR/moc_x.cpp`) and of rcc |
+| `cmm-compile.sh`, `build-cmm-classes.sh` | one source / all of them by cmm => `_build/qt4-toaru/cmm/*.o`, `cmm-classes.txt` |
+| `gxx-compile.sh` | a source by the g++ of the host with the same headers => `_build/qt4-toaru/gxx/*.o`: for the sources that cmm does not compile yet, and for the search of a bug (`QT_GXX="name ..."` of `build-qedit.sh` takes these objects in place of the ones of cmm - they link together) |
+| `build-qedit.sh` | qedit and the platform files by cmm, the link => `_build/qt4-toaru/qedit/qedit.bin` |
+| `install-qedit.sh` | `/extras/qedit` (the program, `qedit-desktop.sh`), `/extras/qt4/lib/fonts`, `/extras/input` in the tree of the ramdisk |
+| `cmfb/` | `cmfb-qws.cpp` (the screen, mouse and keyboard driver of QWS over `cmfb.h`), `cmfb-yutani.c` (a window of the desktop of ToaruOS with its decorations), `cmfb-mem.c` (memory, for tests) |
+| `compat/` | `toaru-compat.c` (condition variables, select over poll, mmap of files, ...), `toaru-qsort.c` (the qsort of the libc gives the comparison a copy of the pivot), `toaru-cxx-init.cc` (the streams of libstdc++) |
+| `sysroot/include/` | the headers of ToaruOS with the additions of the port |
+| `kr2ansi.py` | the function definitions of the old style of C of zlib rewritten for cmm |
+| `patches/` | the changes of the sources of Qt (the port; what cmm does not compile; errors of the sources) |
 
-Starší skripty pro testy paměťového backendu (`cmfb-mem.c`) zůstávají:
-`scripts/build-hello4.sh`, `scripts/build-qview.sh` s `BACKEND=mem` a
-`scripts/run-headless.sh` (headless, skriptované události, snímek přes `b64`).
+How it is compiled and linked:
 
-## Co dál
+* cmm reads the headers of ToaruOS (`sysroot/include`, with `../toaru-compile/include` before
+  them: `_cheader.h` with `__redirect (stat, __statns)` as cmm reads it) and the headers of the
+  libstdc++ of the cross gcc for ToaruOS (`TOARU_GCC_LOCAL`, gcc 10.3; its predefined macros
+  are asked once: `_build/qt4-toaru/predef.h`). The compiler driver of that gcc compiles nothing.
+* the link (GNU ld): a dynamic program at 0x40000000 with `/lib/ld.so`, `crt0.o` / `crti.o` /
+  `crtn.o` and `libc.so`, `libtoaru_yutani.so`, `libtoaru_decorations.so` of cmm, `libm.so`
+  of the ISO, and statically `libstdc++.a`, `libgcc.a`, `libgcc_eh.a`, `crtbegin.o`, `crtend.o`
+  of the cross gcc.
 
-* qview: doladit Qt4 chování nad reálným Yutani oknem (klávesy/myš, menu, dialogy).
-* hello4: druhý hash po kliknutí (`e0946e9c` vs `8c097827`) – stav blikajícího
-  kurzoru/fokusu v okamžiku snímku.
-* qview File Open: vlastní dialog nad `QDir` (seznam, Up/Open/Cancel) místo
-  `QFileDialog`; ten v Qt 4.4 používá vláknový `QFileSystemModel`/`QFileInfoGatherer`,
-  na kterém qview padal. Dialog je součástí `patches/qview-qt4-toaru.patch`.
+A program linked without `-fPIC` objects (libstdc++.a, crtbegin.o) refers to the variables of
+`libc.so` (`stderr`, `stdout`, `errno`) through copy relocations; the linker needs the sizes of
+these symbols. The assembler of cmm (`../asm/code.c`) gives the PUBLIC symbols of data segments
+the type object and a size (before: size 0, `stderr` of the program was an empty variable and
+`qFatal` fell in `fprintf`).
+
+An error of the libc of ToaruOS found with qview: `fseek` left the position of the last read
+of the buffer and `ftell` answered it (`QFile::readLine`: lines of `tools.ini` joined);
+`../toaru-compile/patch-kernel.py` corrects `fseek`.
+
+Known limits (2026-12-19):
+
+* a call through a pointer to a method kept in a member (`((d->engine)->*(d->fillrect_func))
+  (rt, brush)` of `QPainter::fillRect`, a short cut of QWS) passes the address of the member
+  as the object: the short cut is switched off (`patches/qpaintengine_raster.no-fillrect-backdoor.patch`).
+* a function template with explicit specializations for `const T *` called with a `T *`
+  (`eff_alpha_2 (a, dest)` of `qdrawhelper.cpp`), `qbswap` specializations calling each other
+  (`qcryptographichash.cpp`), an ambiguous `operator <<` (`qdumper.cpp`): by g++ for now.
+* a variable declared in the condition of `if` stays known after the statement
+  (`cmfb-qws.cpp`: the name was changed).
+* an array defined in a header that a source of C includes gets its data only where it is
+  used (`trees.h` of zlib: `kr2ansi.py` puts it into the source).

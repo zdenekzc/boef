@@ -9,7 +9,9 @@
 #include <QComboBox>
 #include <QDialog>
 
+#ifndef QT_NO_PROCESS   // (Qt 4.4.3 compiled by cmm with QT_NO_THREAD has no QProcess)
 #include <QProcess>
+#endif
 
 #include "ifc.h"
 
@@ -37,7 +39,9 @@ class GrepView: public QWidget
    private:
       WindowIfc * win;
 
+   #ifndef QT_NO_PROCESS
       QProcess * process;
+   #endif
 
       QTreeWidget * tree;
       QPushButton * stopButton;

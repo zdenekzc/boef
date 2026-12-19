@@ -1,0 +1,13 @@
+--- a/src/gui/painting/qpaintengine_raster.cpp
++++ b/src/gui/painting/qpaintengine_raster.cpp
+@@ -797,7 +797,9 @@
+             d->paint_unclipped = true;
+     }
+ 
+-    painter()->d_func()->fillrect_func = static_cast<QPainterPrivate::FillRectBackdoor>(&QRasterPaintEngine::fastFillRect);
++    // (cmm: no call through a pointer to a method kept in a member - ((d->engine)->*(d->fillrect_func))
++    //  (rt, brush) of QPainter::fillRect - yet; without the short cut fillRect draws the rectangle)
++    // painter()->d_func()->fillrect_func = static_cast<QPainterPrivate::FillRectBackdoor>(&QRasterPaintEngine::fastFillRect);
+     d->inverseScale = qreal(1);
+ 
+ #if defined(Q_WS_WIN)

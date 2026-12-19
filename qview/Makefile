@@ -340,6 +340,10 @@ $(BUILD)/qview/cmm-app.o: $(top_srcdir)/cmm/cmm-app.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/qview/cmm-app.o: $(top_srcdir)/cmm/cmm-app.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/qview/cminirt.o: $(top_srcdir)/cminirt/cminirt.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@

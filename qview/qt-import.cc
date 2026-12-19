@@ -186,6 +186,18 @@ void CmmImportCompiler::foreign_qt_property (CmmClass * cls_decl, QMetaProperty 
    // cout << "  PROPERTY " << var->name << endl;
 }
 
+/* the name of a method of a meta object (Qt 4 has only the signature: "valueChanged(int)") */
+static QByteArray method_name (const QMetaMethod & m)
+{
+   #if QT_VERSION < 0x050000
+      QByteArray text = m.signature ();
+      int inx = text.indexOf ('(');
+      return inx >= 0 ? text.left (inx) : text;
+   #else
+      return m.name ();
+   #endif
+}
+
 /* overloaded signal (QSpinBox::valueChanged (int) and (QString)): parameter types of the
    first signal with this name in the meta object (CmmQtCompiler::signal_overload reads
    them from the declarations of the gcc plugin header) */
@@ -196,13 +208,13 @@ string CmmImportCompiler::signal_overload (CmmSimpleDecl * signal)
    const QMetaObject * meta = signal->qt_info->qt_method.enclosingMetaObject ();
    if (meta == nullptr)
       return "";
-   QByteArray name = signal->qt_info->qt_method.name ();
+   QByteArray name = method_name (signal->qt_info->qt_method);
    int count = 0;
    QMetaMethod first;
    for (int inx = 0; inx < meta->methodCount (); inx ++)
    {
       QMetaMethod m = meta->method (inx);
-      if (m.methodType () == QMetaMethod::Signal && m.name () == name)
+      if (m.methodType () == QMetaMethod::Signal && method_name (m) == name)
       {
          if (count == 0) first = m;
          count ++;
@@ -213,7 +225,7 @@ string CmmImportCompiler::signal_overload (CmmSimpleDecl * signal)
    string result = "";
    for (QByteArray t : first.parameterTypes ())
    {
-      string type = t.toStdString ();
+      string type = t.constData ();   // (QByteArray::toStdString is not in Qt 4)
       bool simple = type.find ('*') != string::npos ||
                     type == "int" || type == "bool" || type == "double" || type == "float" ||
                     type == "qreal" || type == "uint" || type == "long" || type == "qint64";
@@ -228,15 +240,9 @@ void CmmImportCompiler::foreign_qt_function (CmmClass * cls_decl, QMetaMethod me
 {
    CmmSimpleDecl * func = new CmmSimpleDecl;
    func->is_function = true;
-   #if QT_VERSION < 0x050000
-      func->item_name = method.signature();
-   #else
-       #if QT_VERSION < 0x050500
-          func->item_name = method.name().data();
-       #else
-          func->item_name = method.name().toStdString();
-       #endif
-   #endif
+   // (Qt 4: the name was the whole signature, "triggered(bool)", and no signal of a Qt block
+   // was found)
+   func->item_name = method_name (method).constData ();
 
    func->qt_info = new QtInfo;
    func->qt_info->qt_method = method;

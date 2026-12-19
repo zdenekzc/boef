@@ -7,14 +7,36 @@
 #include <QHash>
 #include <QString>
 #include <QList>
+#include <QStringList>
 #include <QColor>
 #include <QVector>
 #include <QPointF>
 #include <QRectF>
+#include <QChar>
+#include <QBrush>
+#include <QSizePolicy>
 #include <stdio.h>
+
+// a global object (its destructor is called by a function made at the end of the unit) and
+// a list passed by value (the implicit copy constructor of QStringList calls the one of its base)
+QHash <QString, int> table;
+
+int total (QStringList names)
+{
+   int n = 0;
+   for (int i = 0; i < names.size (); i ++) n += names.at (i).length () + table [names.at (i)];
+   return n;
+}
 
 int main ()
 {
+   table [QString ("ab")] = 10;
+   table [QString ("cde")] = 20;
+   QStringList names;
+   names.append (QString ("ab"));
+   names.append (QString ("cde"));
+   printf ("total %d %d\n", total (names), table.size ());
+
    QHash <QString, int *> h;
    int x = 3, y = 4;
    h [QString ("a")] = & x;
@@ -63,5 +85,23 @@ int main ()
    QList <QRectF> rects2 (rects);
    rects2 [1] = QRectF (10, 20, 30, 40);
    printf ("rects %d %d %d %d\n", rects.size (), (int) rects.at (1).width (), (int) rects2.at (0).height (), (int) rects2.at (1).x ());
+
+   // constructors of QColor: a delegating one (const char *), an array member with its items
+   // (ushort array [5] of QColor::CT), a method with overloads called in a constructor defined
+   // outside of the class; operators of QChar that call another operator by its name
+   QColor named ("red");
+   QColor hex (QString ("#102030"));
+   QChar ca ('a'), cb ('b');
+   printf ("named %d %d %d %d\n", named.red (), named.green (), hex.green (), hex.blue ());
+   printf ("chars %d %d %d %d\n", (int) (ca != cb), (int) (ca >= cb), (int) (ca <= cb), (int) (cb >= cb));
+
+   // QBrush::color () and style (): the layout of QBrushData (its reference count is a QAtomicInt,
+   // an atomic integer); QSizePolicy (...): bits {...}, a struct of bit fields in an anonymous union
+   QBrush brush (Qt::red);
+   QSizePolicy policy (QSizePolicy::Expanding, QSizePolicy::Fixed);
+   QSizePolicy button (QSizePolicy::Minimum, QSizePolicy::Preferred, QSizePolicy::PushButton);
+   printf ("brush %d %d\n", brush.color ().red (), (int) brush.style ());
+   printf ("policy %d %d %d %d %d\n", (int) policy.horizontalPolicy (), (int) policy.verticalPolicy (), policy.horizontalStretch (),
+           (int) button.controlType (), (int) button.verticalPolicy ());
    return 0;
 }

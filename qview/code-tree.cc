@@ -56,26 +56,27 @@ CodeTreeItem::CodeTreeItem (QTreeWidgetItem * parent, QString text) :
 
 void CodeTreeItem::contextMenu (QMenu * menu)
 {
-    #ifdef USE_LAMBDA   // lambda functions as slots (Qt 5; not compiled by cmm --pasm)
+    #ifdef USE_LAMBDA   // lambda functions as slots
+       // (connect and not QMenu::addAction (text, functor): that is not in Qt 4, docs/qt4.md)
        if (linked_grammar != "")
        {
           Tree * tree = dynamic_cast <Tree *> (treeWidget ());
           if (tree != nullptr)
           {
-             menu->addAction ("show grammar", [=] { findGrammar (tree, this); } );
+             QObject::connect (menu->addAction ("show grammar"), & QAction::triggered, [=] { findGrammar (tree, this); } );
           }
        }
 
        #ifdef USE_CLANG_AST
        if (obj_clang != nullptr)
        {
-          menu->addAction ("dump clang declaration", [=] { dumpClangDeclaration (obj_clang); } );
-          menu->addAction ("print clang declaration", [=] { printClangDeclaration (obj_clang); } );
+          QObject::connect (menu->addAction ("dump clang declaration"), & QAction::triggered, [=] { dumpClangDeclaration (obj_clang); } );
+          QObject::connect (menu->addAction ("print clang declaration"), & QAction::triggered, [=] { printClangDeclaration (obj_clang); } );
        }
 
        if (obj_clang_stmt != nullptr)
        {
-          menu->addAction ("dump clang statement", [=] { dumpClangStatement (obj_clang_stmt); } );
+          QObject::connect (menu->addAction ("dump clang statement"), & QAction::triggered, [=] { dumpClangStatement (obj_clang_stmt); } );
        }
        #endif
     #endif

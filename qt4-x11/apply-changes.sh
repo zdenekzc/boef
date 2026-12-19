@@ -3,7 +3,7 @@
 # the changed sources to _build/qt4-changes (only patches and scripts are committed).
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
-SRC=$TOP/_library/qt4-x11-cmm
+SRC=${QT4_X11_SRC:-$TOP/_build/qt4-x11-src}
 CHANGES=$TOP/_build/qt4-changes
 for p in "$TOP"/qt4-x11/patches/*.patch
 do

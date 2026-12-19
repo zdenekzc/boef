@@ -2,10 +2,18 @@
 # Prepare generated include trees for a pure cmm --pasm Qt X11 build (no g++).
 set -e
 TOP=$(cd "$(dirname "$0")/.." && pwd)
-SRC=$TOP/_library/qt4-x11-cmm
+SRC=${QT4_X11_SRC:-$TOP/_build/qt4-x11-src}
 OUT=$TOP/_build/qt4-x11
-mkdir -p "$OUT/include" "$OUT/cmm" "$OUT/moc" "$OUT/x11inc"
+# The sources of Qt 4.4.3 for X11: unpacked once from the archive (not in Git).
+ARCHIVE=${QT4_X11_ARCHIVE:-$TOP/_import/qt-x11-opensource-src-4.4.3.tar.gz}
+[ -f "$ARCHIVE" ] || ARCHIVE=${BOEF:-$TOP}/_import/qt-x11-opensource-src-4.4.3.tar.gz
+if [ ! -d "$SRC/src/corelib" ]
+then
+   [ -f "$ARCHIVE" ] || { echo "missing $SRC and the archive $ARCHIVE (set QT4_X11_ARCHIVE)"; exit 2; }
+   mkdir -p "$SRC.tmp" && tar -xzf "$ARCHIVE" -C "$SRC.tmp" --strip-components=1 && mv "$SRC.tmp" "$SRC"
+fi
 [ -d "$SRC/src/corelib" ] || { echo "missing $SRC"; exit 2; }
+mkdir -p "$OUT/include" "$OUT/cmm" "$OUT/moc" "$OUT/x11inc"
 ln -sfn /usr/include/X11 "$OUT/x11inc/X11"
 
 # Parallel compilations share one idempotent setup.
@@ -47,10 +55,14 @@ then
    find "$SRC/src/gui" -type f -name '*_p.h' -exec ln -sf '{}' "$OUT/include/QtGui/private/" \;
    touch "$OUT/include/.complete"
 fi
-cp "$TOP/qt4-x11/config/qconfig.h" "$OUT/include/QtCore/qconfig.h"
+cmp -s "$TOP/qt4-x11/config/qconfig.h" "$OUT/include/QtCore/qconfig.h" || cp "$TOP/qt4-x11/config/qconfig.h" "$OUT/include/QtCore/qconfig.h"   # (kept when the same: the output of moc depends on its time)
+cp "$TOP/qt4-x11/config/qconfig.cpp" "$OUT/include/QtCore/qconfig.cpp"   # (included by qlibraryinfo.cpp)
 
 # A Qt 4 moc is only a source generator; every generated .cpp is compiled by cmm.
-MOC=${MOC:-$TOP/_build/qt4/ref/bin/moc}
+# (the tools of Qt 4.4.3 built by g++: the reference build of /abc/boef, or its backup)
+TOOLS=${BOEF:-$TOP}/_build/qt4/ref/bin
+[ -x "$TOOLS/moc" ] || TOOLS=/big/backup/boef-qt-03/_build/qt-toaru/bin
+MOC=${MOC:-$TOOLS/moc}
 [ -x "$MOC" ] || { echo "Qt 4 moc not found: $MOC (set MOC)"; exit 2; }
-UIC=${UIC:-$TOP/_build/qt4/ref/bin/uic}
+UIC=${UIC:-$TOOLS/uic}
 [ -x "$UIC" ] || { echo "Qt 4 uic not found: $UIC (set UIC)"; exit 2; }

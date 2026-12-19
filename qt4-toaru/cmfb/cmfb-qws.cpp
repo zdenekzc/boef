@@ -84,7 +84,7 @@ public:
     {
         int width = 640;
         int height = 480;
-        if (const char * size = getenv ("CMFB_SIZE")) sscanf (size, "%dx%d", & width, & height);
+        if (const char * env_size = getenv ("CMFB_SIZE")) sscanf (env_size, "%dx%d", & width, & height);   // (not "size": cmm keeps the name of a condition after its statement, and size is a member)
         unsigned int * pixels = cmfb_open (width, height);
         if (pixels == 0) return false;
         data = (uchar *) pixels;

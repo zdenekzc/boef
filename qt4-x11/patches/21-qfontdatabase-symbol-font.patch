@@ -1,0 +1,19 @@
+--- a/src/gui/text/qfontdatabase_x11.cpp
++++ b/src/gui/text/qfontdatabase_x11.cpp
+@@ -1240,6 +1240,8 @@
+ #endif
+ }
+ 
++#ifndef QT_NO_FONTCONFIG
++// (cmm: FreeType is included only with fontconfig, and only the code with fontconfig calls it)
+ static void checkSymbolFont(QtFontFamily *family)
+ {
+     if (!family || family->symbol_checked || family->fontFilename.isEmpty())
+@@ -1268,6 +1270,7 @@
+     }
+     f->release(id);
+ }
++#endif // QT_NO_FONTCONFIG
+ 
+ static void checkSymbolFonts(const QString &family = QString())
+ {
