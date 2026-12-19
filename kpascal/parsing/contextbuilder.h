@@ -25,10 +25,12 @@ public:
       const KDevelop::IndexedString & url, Node * node,
       KDevelop::ReferencedTopDUContext updateContext = KDevelop::ReferencedTopDUContext ());
 
-   void visitModule (MiniPasModule * item) override;
-   void visitClass (MiniPasTypeDecl * declaration, MiniPasClassType * type) override;
-   void visitEnum (MiniPasTypeDecl * declaration, MiniPasEnumType * type) override;
-   void visitFuncDecl (MiniPasFuncDecl * item) override;
+   void visitModule (TModule * item) override;
+   void visitClass (TTypeDecl * declaration, TClassType * type) override;
+   void visitInterface (TTypeDecl * declaration, TInterfaceType * type) override;
+   void visitRecord (TTypeDecl * declaration, TRecordType * type) override;
+   void visitEnum (TTypeDecl * declaration, TEnumType * type) override;
+   void visitFuncDecl (TProcDecl * item) override;
 
 protected:
    PascalEditorIntegrator * m_editor;

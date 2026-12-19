@@ -1275,6 +1275,16 @@ void EnvInput::getSimpleToken () // @@
    else if (inpCh == '.')                          // NUMBER or PERIOD
       getNumber (opt.pascalNumbers);
 
+   else if (inpCh == '$' && opt.pascalNumbers)     // Pascal: hexadecimal number $FF
+      getNumber (true);
+
+   else if (inpCh == quote1 && opt.pascalStrings)  // Pascal: 'it''s'#13#10
+      getPascalString ();
+
+   else if (inpCh == '#' && opt.pascalStrings && inp != NULL &&
+            (isDigit ((char) inp->peekCh ()) || inp->peekCh () == '$'))   // Pascal: #13, #$0A
+      getPascalString ();
+
    else if (inpCh == quote1)                       // CHARACTER
       getChar (opt.pascalStrings);
 

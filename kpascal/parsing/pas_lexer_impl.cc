@@ -1,21 +1,25 @@
-#include "minipas_ide_parser.h"
+/* pas_lexer_impl.cc - the methods of the lexer of pas.g that the generator leaves to us:
+   the position of a node and the translation of a token of EnvInput to a symbol of the
+   grammar. Keywords are case-insensitive (BEGIN, Begin), identifiers keep their text. */
+
+#include "pas_parser.hpp"
 #include "str.h"
 
 OPEN_NAMESPACE
 
-void MiniPasLexer::storeLocation (CmmBasic * loc)
+void PasLexer::storeLocation (CmmBasic * loc)
 {
    loc->src_file = getTokenFileInx ();
    loc->src_line = getTokenLine ();
    loc->src_col = getTokenCol ();
 }
 
-void MiniPasLexer::translate ()
+void PasLexer::translate ()
 {
    switch (tokenKind)
    {
       case nameToken:
-         symbol = keyword (tokenTxt);
+         symbol = keyword (lowerCase (tokenTxt));
          if (symbol == NONE) symbol = IDENT;
          break;
       case numberToken:
@@ -45,12 +49,6 @@ void MiniPasLexer::translate ()
    if (opt.showTokens)
       info ("read symbol=" + conv (symbol) + " : tokenKind=" +
             tokenKindToStr (tokenKind) + " : tokenTxt=" + tokenTxt);
-}
-
-int MiniPasIdeParser::keyword (string param)
-{
-   /* Klicova slova jsou case-insensitive, ale readIdent vrati puvodni text. */
-   return MiniPasLexer::keyword (lowerCase (param));
 }
 
 CLOSE_NAMESPACE

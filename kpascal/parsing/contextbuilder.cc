@@ -69,16 +69,16 @@ KDevelop::RangeInRevision PascalContextBuilder::editorFindRange (Node * from, No
 
 KDevelop::QualifiedIdentifier PascalContextBuilder::identifierForNode (Node * item)
 {
-   return KDevelop::QualifiedIdentifier (QString::fromStdString (itemName (dynamic_cast<MiniPasItem *> (item))));
+   return KDevelop::QualifiedIdentifier (QString::fromStdString (itemName (item)));
 }
 
 void PascalContextBuilder::startVisiting (Node * item)
 {
-   if (item != nullptr && item->kind == moduleDecl)
-      visitProject (static_cast<MiniPasModule *> (item));
+   if (TModule * module = item != nullptr ? item->toTModule () : nullptr)
+      visitProject (module);
 }
 
-void PascalContextBuilder::visitModule (MiniPasModule * item)
+void PascalContextBuilder::visitModule (TModule * item)
 {
    if (item == nullptr) return;
    openContext (item, editor ()->findContextRange (item, true),
@@ -87,7 +87,7 @@ void PascalContextBuilder::visitModule (MiniPasModule * item)
    closeContext ();
 }
 
-void PascalContextBuilder::visitClass (MiniPasTypeDecl * declaration, MiniPasClassType * type)
+void PascalContextBuilder::visitClass (TTypeDecl * declaration, TClassType * type)
 {
    if (declaration == nullptr || type == nullptr) return;
    openContext (declaration, editor ()->findContextRange (declaration, type->with_body),
@@ -96,7 +96,25 @@ void PascalContextBuilder::visitClass (MiniPasTypeDecl * declaration, MiniPasCla
    closeContext ();
 }
 
-void PascalContextBuilder::visitEnum (MiniPasTypeDecl * declaration, MiniPasEnumType * type)
+void PascalContextBuilder::visitInterface (TTypeDecl * declaration, TInterfaceType * type)
+{
+   if (declaration == nullptr || type == nullptr) return;
+   openContext (declaration, editor ()->findContextRange (declaration, true),
+                KDevelop::DUContext::Class, declaration);
+   PascalVisitor::visitInterface (declaration, type);
+   closeContext ();
+}
+
+void PascalContextBuilder::visitRecord (TTypeDecl * declaration, TRecordType * type)
+{
+   if (declaration == nullptr || type == nullptr) return;
+   openContext (declaration, editor ()->findContextRange (declaration, true),
+                KDevelop::DUContext::Class, declaration);
+   PascalVisitor::visitRecord (declaration, type);
+   closeContext ();
+}
+
+void PascalContextBuilder::visitEnum (TTypeDecl * declaration, TEnumType * type)
 {
    if (declaration == nullptr || type == nullptr) return;
    openContext (declaration, editor ()->findRange (declaration),
@@ -105,7 +123,7 @@ void PascalContextBuilder::visitEnum (MiniPasTypeDecl * declaration, MiniPasEnum
    closeContext ();
 }
 
-void PascalContextBuilder::visitFuncDecl (MiniPasFuncDecl * item)
+void PascalContextBuilder::visitFuncDecl (TProcDecl * item)
 {
    if (item == nullptr) return;
    openContext (item, editor ()->findContextRange (item, item->body != nullptr),

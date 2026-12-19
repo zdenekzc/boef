@@ -1,15 +1,14 @@
 #ifndef PASCAL_NODE_H
 #define PASCAL_NODE_H
 
-#include "minipas_parser.hpp"
+#include "pas_parser.hpp"
 
 namespace Pascal
 {
 
-typedef MiniPasBasic Node;
-typedef MiniPasItem TDecl;
-typedef MiniPasItemSect TDeclList;
-typedef MiniPasModule TProject;
+/* the tree of pas.g: every node is a CmmBasic (src_file, src_line, src_col); the kind of a
+   node is given by the conversion functions (toTClassType () ...), pas.g has no kind field */
+typedef CmmBasic Node;
 
 } // namespace Pascal
 

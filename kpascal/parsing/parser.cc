@@ -1,6 +1,6 @@
 #include "parser.h"
 
-#include "minipas_ide_parser.h"
+#include "pas_parser.hpp"
 #include "inf.h"
 
 #include <language/editor/documentrange.h>
@@ -35,10 +35,10 @@ Node * PascalParser::parse (const QString & contents, const KDevelop::IndexedStr
    m_sourceLines = contents.count (QLatin1Char ('\n')) + 1;
    if (qEnvironmentVariableIsSet ("KPASCAL_TOKENS"))
       qDebug () << "KPascal source" << contents.size () << contents.left (32);
-   MiniPasModule * module = nullptr;
+   TModule * module = nullptr;
 
    /* EnvInput pouziva globalni chybovy stav; serializace zabrani kolizim
-      soubeznych MiniPas parse jobu. */
+      soubeznych Pascal parse jobu. */
    static QMutex errorMutex;
    QMutexLocker errorLock (& errorMutex);
 
@@ -49,7 +49,7 @@ Node * PascalParser::parse (const QString & contents, const KDevelop::IndexedStr
 
    if (setjmp (error_jump) == 0)
    {
-      MiniPasIdeParser parser;
+      PasParser parser;
       parser.opt.lowerCaseIdentifiers = false;
       parser.opt.pascalNumbers = true;
       parser.opt.pascalStrings = true;
@@ -77,11 +77,11 @@ Node * PascalParser::parse (const QString & contents, const KDevelop::IndexedStr
                              last_error_line, last_error_column + 1)));
       m_problems.append (problem);
 
-      module = new MiniPasModule;
-      module->kind = moduleDecl;
-      module->module_kind = ProgramModule;
-      module->src_line = last_error_line;
-      module->src_col = last_error_column;
+      // (an empty program: the tree after the first error is not kept)
+      TProgramModule * program = new TProgramModule;
+      program->src_line = last_error_line;
+      program->src_col = last_error_column;
+      module = program;
    }
 
    std::memcpy (error_jump, savedJump, sizeof (jmp_buf));

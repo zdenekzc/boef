@@ -14,8 +14,10 @@ class PascalTypeBuilder : public TypeBuilderBase
 public:
    PascalTypeBuilder ();
 
-   void visitClass (MiniPasTypeDecl * declaration, MiniPasClassType * type) override;
-   void visitFuncDecl (MiniPasFuncDecl * item) override;
+   void visitClass (TTypeDecl * declaration, TClassType * type) override;
+   void visitInterface (TTypeDecl * declaration, TInterfaceType * type) override;
+   void visitRecord (TTypeDecl * declaration, TRecordType * type) override;
+   void visitFuncDecl (TProcDecl * item) override;
 
 protected:
    KDevelop::AbstractType::Ptr typeForName (const string & name);

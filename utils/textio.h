@@ -234,6 +234,7 @@ class CharInput
       virtual void Init ();
 
       virtual void readBuf ();
+      int peekCh (); // the character after inpCh, -1 at the end (Pascal: the number 1 of 1..5)
       void readData (void * adr, size_t size);
 
       void getCh ();
@@ -463,6 +464,7 @@ class TextInput : public RewindInput
       void getNumber (bool pascal_number);
       void getChar (bool pascal_string);
       void getString (bool pascal_string);
+      void getPascalString ();
 
       void storeSeparator (char ch);
       void storeLongSeparator (string s);
@@ -471,6 +473,20 @@ class TextInput : public RewindInput
       void skipLine ();
       void getComment ();
       void getPascalComment ();
+
+      // Pascal conditional compilation in comments: {$IFDEF X} {$IFNDEF X} {$ELSE} {$ENDIF}
+      // {$DEFINE X} {$UNDEF X} (FPC is defined); an inactive branch is skipped as a comment
+      string pascal_defines;          // ";FPC;X;" (upper case)
+      static const int pascal_cond_max = 32;
+      bool pascal_cond_active [pascal_cond_max];
+      bool pascal_cond_taken [pascal_cond_max];
+      int pascal_cond_depth;
+      void pascalDirective (string text);
+      bool pascalActive ();
+      void skipInactivePascal ();
+   public:
+      void definePascal (string name); // {$DEFINE name} before the source
+   protected:
       void getLineComment ();
 
       void getTextLine ();

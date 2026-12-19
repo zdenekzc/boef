@@ -17,62 +17,51 @@ PascalUseBuilder::PascalUseBuilder (PascalEditorIntegrator * editor,
    setEditor (editor);
 }
 
-void PascalUseBuilder::visitConstDecl (MiniPasConstDecl * item)
+void PascalUseBuilder::visitConstDecl (TConstDecl * item)
 {
-   if (item != nullptr) visitExpression (item->value);
+   if (item != nullptr) visitTree (item->val);
 }
 
-void PascalUseBuilder::visitVarDecl (MiniPasVarDecl * item)
+void PascalUseBuilder::visitVarDecl (TVarDecl * item)
 {
-   if (item != nullptr) visitExpression (item->init);
+   if (item != nullptr) visitTree (item->ini);
 }
 
-void PascalUseBuilder::visitParamDecl (MiniPasParamDecl * item)
+void PascalUseBuilder::visitParamDecl (TParamItem * item)
 {
-   if (item != nullptr) visitExpression (item->init);
+   if (item != nullptr) visitTree (item->ini);
 }
 
-void PascalUseBuilder::visitStatementList (MiniPasItemSect * items)
+void PascalUseBuilder::visitStatementList (TStatSeq * items)
 {
-   if (items == nullptr) return;
-   for (MiniPasItem * item : items->items)
-      if (item != nullptr && item->kind == statementItem)
-         visitStatement (static_cast<MiniPasStatement *> (item));
+   visitTree (items);
 }
 
-void PascalUseBuilder::visitStatement (MiniPasStatement * item)
+namespace
 {
-   if (item == nullptr) return;
-   visitExpression (item->expression);
-   visitExpression (item->second);
-   visitExpression (item->third);
-   visitStatementList (item->body);
-   visitStatement (item->statement);
-   visitStatement (item->else_statement);
+   class UseWalker : public TreeIfc
+   {
+   public:
+      explicit UseWalker (PascalUseBuilder * builder) : m_builder (builder) {}
+      void add (string, CmmBasic * value) override { m_builder->visitTree (value); }
+   private:
+      PascalUseBuilder * m_builder;
+   };
 }
 
-void PascalUseBuilder::visitExpressions (MiniPasItemSect * items)
-{
-   if (items == nullptr) return;
-   for (MiniPasItem * item : items->items)
-      if (item != nullptr && item->kind == expressionItem)
-         visitExpression (static_cast<MiniPasExpr *> (item));
-}
-
-void PascalUseBuilder::visitExpression (MiniPasExpr * item)
+void PascalUseBuilder::visitTree (Node * item)
 {
    if (item == nullptr) return;
-   if (item->expr_kind == IdentifierExpr)
-      visitName (item);
-
-   // FieldExpr->name je nazev clenu; bez typove analyzy leve strany jej
-   // nepripojujeme k nahodne deklaraci se stejnym jmenem.
-   visitExpression (item->left);
-   visitExpression (item->right);
-   visitExpressions (item->arguments);
+   if (TIdentExpr * name = item->toTIdentExpr ())
+   {
+      visitName (name);
+      return;
+   }
+   UseWalker walker (this);
+   item->subitems (& walker);
 }
 
-void PascalUseBuilder::visitName (MiniPasExpr * item)
+void PascalUseBuilder::visitName (TIdentExpr * item)
 {
    if (item == nullptr || item->name.empty ()) return;
    const KDevelop::QualifiedIdentifier id (QString::fromStdString (item->name));

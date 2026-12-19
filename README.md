@@ -63,9 +63,9 @@ Podrobnosti: `qt4-x11/README.md`, `qt4-toaru/README.md` (starsi varianta s Qt z 
 `qt4-toaru/README-hybrid.md`), `toaru-compile/README.md`. Potrebuje zdroje a ISO ToaruOS,
 cross gcc a tcc z `/abc/tiny` a moc / uic Qt 4 (`_build/qt4/ref/bin` nebo zaloha v `/big/backup`).
 
-## kpascal - jazykova podpora MiniPas v KDevelopu
+## kpascal - jazykova podpora Pascalu v KDevelopu
 
-`kpascal` je obdoba `klanguage` pro zjednoduseny Pascal z `kpascal/parsing/minipas.g`.
+`kpascal` je obdoba `klanguage` pro Pascal z `kpascal/parsing/pas.g` (gramatika `/abc/grm/lang/pas.g`).
 Podporuje `program`/`unit`/`library`, deklarace konstant, typu, promennych,
 vyctu, trid, funkci a procedur, jednoduche vyrazy a prikazy, DUChain,
 navigaci, doplnovani a syntaktickou diagnostiku. Dolni zalozka **Pascal Classes**

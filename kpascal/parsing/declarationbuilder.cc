@@ -28,68 +28,88 @@ void PascalDeclarationBuilder::closeDeclaration ()
    DeclarationBuilderBase::closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitModule (MiniPasModule * item)
+void PascalDeclarationBuilder::visitModule (TModule * item)
 {
    if (item == nullptr) return;
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
    KDevelop::Declaration * declaration = openDefinition<KDevelop::Declaration> (
-      KDevelop::QualifiedIdentifier (QString::fromStdString (item->name)), editor ()->findRange (item));
+      KDevelop::QualifiedIdentifier (QString::fromStdString (moduleName (item))), editor ()->findRange (item));
    declaration->setDeclarationIsDefinition (true);
    declaration->setKind (KDevelop::Declaration::Namespace);
+   lock.unlock ();
    DeclarationBuilderBase::visitModule (item);
+   lock.lock ();
    closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitTypeDecl (MiniPasTypeDecl * item)
+void PascalDeclarationBuilder::declareClass (TTypeDecl * item,
+                                             KDevelop::ClassDeclarationData::ClassType classType,
+                                             bool definition, TType * parent)
 {
-   if (item == nullptr || item->definition == nullptr) return;
+   KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
+   KDevelop::ClassDeclaration * declaration = openDefinition<KDevelop::ClassDeclaration> (
+      KDevelop::QualifiedIdentifier (QString::fromStdString (item->name)), editor ()->findRange (item));
+   declaration->setDeclarationIsDefinition (definition);
+   declaration->setKind (KDevelop::Declaration::Type);
+   declaration->setClassType (classType);
+   declaration->clearBaseClasses ();
+   if (! typeName (parent).empty ())
+   {
+      KDevelop::BaseClassInstance base;
+      base.baseClass = KDevelop::IndexedType (typeForName (typeName (parent)));
+      base.access = KDevelop::Declaration::Public;
+      declaration->addBaseClass (base);
+   }
+   lock.unlock ();
+
+   const KDevelop::Declaration::AccessPolicy previous = m_currentAccess;
+   m_currentAccess = KDevelop::Declaration::Public;
+   DeclarationBuilderBase::visitTypeDecl (item);
+   m_currentAccess = previous;
+
+   lock.lock ();
+   closeDeclaration ();
+}
+
+void PascalDeclarationBuilder::visitTypeDecl (TTypeDecl * item)
+{
+   if (item == nullptr || item->typ == nullptr) return;
    const KDevelop::QualifiedIdentifier id (QString::fromStdString (item->name));
    const KDevelop::RangeInRevision range = editor ()->findRange (item);
-   KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
 
-   if (MiniPasClassType * type = item->definition->toMiniPasClassType ())
+   if (TClassType * type = item->typ->toTClassType ())
+      declareClass (item, KDevelop::ClassDeclarationData::Class, type->with_body, type->parent);
+   else if (item->typ->toTInterfaceType () != nullptr)
+      declareClass (item, KDevelop::ClassDeclarationData::Interface, true, nullptr);
+   else if (item->typ->toTRecordType () != nullptr)
+      declareClass (item, KDevelop::ClassDeclarationData::Struct, true, nullptr);
+   else if (item->typ->toTEnumType () != nullptr)
    {
-      KDevelop::ClassDeclaration * declaration = openDefinition<KDevelop::ClassDeclaration> (id, range);
-      declaration->setDeclarationIsDefinition (type->with_body);
-      declaration->setKind (KDevelop::Declaration::Type);
-      declaration->setClassType (KDevelop::ClassDeclarationData::Class);
-      declaration->clearBaseClasses ();
-      if (! type->parent.empty ())
-      {
-         KDevelop::BaseClassInstance base;
-         base.baseClass = KDevelop::IndexedType (typeForName (type->parent));
-         base.access = KDevelop::Declaration::Public;
-         declaration->addBaseClass (base);
-      }
-
-      const KDevelop::Declaration::AccessPolicy previous = m_currentAccess;
-      m_currentAccess = KDevelop::Declaration::Public;
-      DeclarationBuilderBase::visitTypeDecl (item);
-      m_currentAccess = previous;
-      closeDeclaration ();
-   }
-   else if (item->definition->toMiniPasEnumType () != nullptr)
-   {
+      KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
       KDevelop::Declaration * declaration = openDefinition<KDevelop::Declaration> (id, range);
       KDevelop::EnumerationType::Ptr type (new KDevelop::EnumerationType ());
       type->setDataType (KDevelop::IntegralType::TypeInt);
       declaration->setAbstractType (type);
       declaration->setKind (KDevelop::Declaration::Type);
+      lock.unlock ();
       DeclarationBuilderBase::visitTypeDecl (item);
+      lock.lock ();
       closeDeclaration ();
    }
-   else if (MiniPasAliasType * alias = item->definition->toMiniPasAliasType ())
+   else
    {
+      // alias, string, array, set, pointer, subrange, procedural type, class of
+      KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
       KDevelop::Declaration * declaration = openDefinition<KDevelop::Declaration> (id, range);
       KDevelop::TypeAliasType::Ptr type (new KDevelop::TypeAliasType ());
-      type->setType (typeForName (alias->name));
+      type->setType (typeForName (typeName (item->typ)));
       declaration->setAbstractType (type);
       declaration->setKind (KDevelop::Declaration::Type);
       closeDeclaration ();
    }
 }
 
-void PascalDeclarationBuilder::visitEnumItem (MiniPasEnumItem * item)
+void PascalDeclarationBuilder::visitEnumItem (TEnumItem * item)
 {
    if (item == nullptr) return;
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
@@ -100,7 +120,7 @@ void PascalDeclarationBuilder::visitEnumItem (MiniPasEnumItem * item)
    closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitConstDecl (MiniPasConstDecl * item)
+void PascalDeclarationBuilder::visitConstDecl (TConstDecl * item)
 {
    if (item == nullptr) return;
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
@@ -108,49 +128,60 @@ void PascalDeclarationBuilder::visitConstDecl (MiniPasConstDecl * item)
       KDevelop::QualifiedIdentifier (QString::fromStdString (item->name)), editor ()->findRange (item));
    declaration->setDeclarationIsDefinition (true);
    declaration->setKind (KDevelop::Declaration::Instance);
-   declaration->setAbstractType (typeForName (item->type_id.empty () ? "mixed" : item->type_id));
+   declaration->setAbstractType (typeForName (typeName (item->typ)));
    closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitVarDecl (MiniPasVarDecl * item)
+void PascalDeclarationBuilder::declareInstance (Node * node, const string & name, TType * type)
 {
-   if (item == nullptr || item->names == nullptr) return;
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
-   for (MiniPasItem * entry : item->names->items)
-   {
-      if (entry == nullptr || entry->kind != nameItem) continue;
-      MiniPasName * name = static_cast<MiniPasName *> (entry);
-      KDevelop::QualifiedIdentifier id (QString::fromStdString (name->name));
-      KDevelop::Declaration * declaration = nullptr;
-      if (currentDeclaration<KDevelop::ClassDeclaration> () != nullptr)
-         declaration = openDefinition<KDevelop::ClassMemberDeclaration> (id, editor ()->findRange (name));
-      else
-         declaration = openDefinition<KDevelop::Declaration> (id, editor ()->findRange (name));
+   KDevelop::QualifiedIdentifier id (QString::fromStdString (name));
+   KDevelop::Declaration * declaration = nullptr;
+   if (currentDeclaration<KDevelop::ClassDeclaration> () != nullptr)
+      declaration = openDefinition<KDevelop::ClassMemberDeclaration> (id, editor ()->findRange (node));
+   else
+      declaration = openDefinition<KDevelop::Declaration> (id, editor ()->findRange (node));
 
-      declaration->setDeclarationIsDefinition (true);
-      declaration->setKind (KDevelop::Declaration::Instance);
-      declaration->setAbstractType (typeForName (item->type_id));
-      if (KDevelop::ClassMemberDeclaration * member =
-             dynamic_cast<KDevelop::ClassMemberDeclaration *> (declaration))
-      {
-         member->setAccessPolicy (m_currentAccess);
-      }
-      closeDeclaration ();
+   declaration->setDeclarationIsDefinition (true);
+   declaration->setKind (KDevelop::Declaration::Instance);
+   declaration->setAbstractType (typeForName (typeName (type)));
+   if (KDevelop::ClassMemberDeclaration * member =
+          dynamic_cast<KDevelop::ClassMemberDeclaration *> (declaration))
+   {
+      member->setAccessPolicy (m_currentAccess);
    }
+   closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitParamDecl (MiniPasParamDecl * item)
+void PascalDeclarationBuilder::visitVarDecl (TVarDecl * item)
 {
-   if (item == nullptr || item->names == nullptr) return;
+   if (item == nullptr) return;
+   for (TVarItem * name = item->first; name != nullptr; name = name->next)
+      declareInstance (name, name->name, item->typ);
+}
+
+void PascalDeclarationBuilder::visitFieldDecl (TFieldDecl * item)
+{
+   if (item == nullptr) return;
+   for (TFieldItem * name = item->first; name != nullptr; name = name->next)
+      declareInstance (name, name->name, item->typ);
+}
+
+void PascalDeclarationBuilder::visitPropertyDecl (TPropertyDecl * item)
+{
+   if (item != nullptr) declareInstance (item, item->name, item->typ);
+}
+
+void PascalDeclarationBuilder::visitParamDecl (TParamItem * item)
+{
+   if (item == nullptr) return;
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
-   for (MiniPasItem * entry : item->names->items)
+   for (TParamIdent * name = item->first; name != nullptr; name = name->next)
    {
-      if (entry == nullptr || entry->kind != nameItem) continue;
-      MiniPasName * name = static_cast<MiniPasName *> (entry);
       KDevelop::Declaration * declaration = openDefinition<KDevelop::Declaration> (
          KDevelop::QualifiedIdentifier (QString::fromStdString (name->name)), editor ()->findRange (name));
       declaration->setKind (KDevelop::Declaration::Instance);
-      KDevelop::AbstractType::Ptr type = typeForName (item->type_id);
+      KDevelop::AbstractType::Ptr type = typeForName (typeName (item->typ));
       declaration->setAbstractType (type);
       closeDeclaration ();
 
@@ -159,20 +190,23 @@ void PascalDeclarationBuilder::visitParamDecl (MiniPasParamDecl * item)
    }
 }
 
-void PascalDeclarationBuilder::visitFuncDecl (MiniPasFuncDecl * item)
+void PascalDeclarationBuilder::visitFuncDecl (TProcDecl * item)
 {
    if (item == nullptr) return;
-   const KDevelop::QualifiedIdentifier id (QString::fromStdString (functionName (item)));
-   const KDevelop::RangeInRevision range = editor ()->findRange (item->function_name);
+   const KDevelop::QualifiedIdentifier id (QString::fromStdString (procName (item)));
+   const KDevelop::RangeInRevision range = editor ()->findRange (item->proc_name != nullptr ?
+                                                                   static_cast<Node *> (item->proc_name) : item);
    KDevelop::DUChainWriteLocker lock (KDevelop::DUChain::lock ());
 
-   if (currentDeclaration<KDevelop::ClassDeclaration> () != nullptr && functionOwner (item).empty ())
+   if (currentDeclaration<KDevelop::ClassDeclaration> () != nullptr && procOwner (item).empty ())
    {
       KDevelop::ClassFunctionDeclaration * declaration =
          openDefinition<KDevelop::ClassFunctionDeclaration> (id, range);
       declaration->setAccessPolicy (m_currentAccess);
       declaration->setKind (KDevelop::Declaration::Type);
       declaration->setDeclarationIsDefinition (item->body != nullptr);
+      declaration->setStatic (item->a_static);
+      declaration->setIsAbstract (item->a_abstract);
    }
    else
    {
@@ -180,20 +214,23 @@ void PascalDeclarationBuilder::visitFuncDecl (MiniPasFuncDecl * item)
       declaration->setKind (KDevelop::Declaration::Type);
       declaration->setDeclarationIsDefinition (item->body != nullptr);
    }
+   lock.unlock ();
 
    DeclarationBuilderBase::visitFuncDecl (item);
+
+   lock.lock ();
    closeDeclaration ();
 }
 
-void PascalDeclarationBuilder::visitVisibility (MiniPasVisibility * item)
+void PascalDeclarationBuilder::visitVisibility (TComponentsItem_acs access)
 {
-   if (item == nullptr) return;
-   switch (item->access)
+   switch (access)
    {
       case PrivateAccess: m_currentAccess = KDevelop::Declaration::Private; break;
       case ProtectedAccess: m_currentAccess = KDevelop::Declaration::Protected; break;
       case PublicAccess:
-      case PublishedAccess: m_currentAccess = KDevelop::Declaration::Public; break;
+      case PublishedAccess:
+      case AutomatedAccess: m_currentAccess = KDevelop::Declaration::Public; break;
    }
 }
 

@@ -629,7 +629,9 @@ class Grammar (Lexer) :
           self.method_list.append (m)
 
        if no_param:
+          # <execute_no_param m>: called and declared without the node (m ())
           m.param_type = ""
+          m.no_param = True
        if reference:
           m.reference = True
 

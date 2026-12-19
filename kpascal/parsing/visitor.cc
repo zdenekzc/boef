@@ -3,106 +3,158 @@
 namespace Pascal
 {
 
-void PascalVisitor::visitProject (MiniPasModule * item)
+void PascalVisitor::visitProject (TModule * item)
 {
    visitModule (item);
 }
 
-void PascalVisitor::visitElement (MiniPasItem * item)
+void PascalVisitor::visitModule (TModule * item)
 {
    if (item == nullptr) return;
-   switch (item->kind)
+   if (TUnitModule * unit = item->toTUnitModule ())
    {
-      case itemSect: visitSubitems (static_cast<MiniPasItemSect *> (item)); break;
-      case moduleDecl: visitModule (static_cast<MiniPasModule *> (item)); break;
-      case typeDecl: visitTypeDecl (static_cast<MiniPasTypeDecl *> (item)); break;
-      case constDecl: visitConstDecl (static_cast<MiniPasConstDecl *> (item)); break;
-      case varDecl: visitVarDecl (static_cast<MiniPasVarDecl *> (item)); break;
-      case funcDecl: visitFuncDecl (static_cast<MiniPasFuncDecl *> (item)); break;
-      case paramDecl: visitParamDecl (static_cast<MiniPasParamDecl *> (item)); break;
-      case visibilityKind: visitVisibility (static_cast<MiniPasVisibility *> (item)); break;
-      default: break;
+      visitDeclGroup (unit->intf_decl);
+      visitDeclGroup (unit->impl_decl);
+      visitStatementList (unit->init);
+      visitStatementList (unit->finish);
+   }
+   else if (TProgramModule * program = item->toTProgramModule ())
+   {
+      visitDeclGroup (program->impl_decl);
+      visitStatementList (program->init);
+   }
+   else if (TLibraryModule * library = item->toTLibraryModule ())
+   {
+      visitDeclGroup (library->impl_decl);
+      visitStatementList (library->init);
    }
 }
 
-void PascalVisitor::visitSubitems (MiniPasItemSect * items)
+void PascalVisitor::visitDeclGroup (TDeclGroup * items)
 {
    if (items == nullptr) return;
-   for (MiniPasItem * item : items->items)
-      visitElement (item);
+   for (TDeclSect * item = items->first; item != nullptr; item = item->next)
+      visitDeclSect (item);
 }
 
-void PascalVisitor::visitModule (MiniPasModule * item)
+void PascalVisitor::visitDeclSect (TDeclSect * item)
 {
    if (item == nullptr) return;
-   visitSubitems (item->interface_decl);
-   visitSubitems (item->implementation_decl);
-   visitStatementList (item->init);
-   visitStatementList (item->finish);
+   if (TConstSect * sect = item->toTConstSect ())
+   {
+      for (TConstDecl * decl = sect->first; decl != nullptr; decl = decl->next)
+         visitConstDecl (decl);
+   }
+   else if (TTypeSect * sect = item->toTTypeSect ())
+   {
+      for (TTypeDecl * decl = sect->first; decl != nullptr; decl = decl->next)
+         visitTypeDecl (decl);
+   }
+   else if (TVarSect * sect = item->toTVarSect ())
+   {
+      for (TVarDecl * decl = sect->first; decl != nullptr; decl = decl->next)
+         visitVarDecl (decl);
+   }
+   else if (TProcDecl * proc = item->toTProcDecl ())
+      visitFuncDecl (proc);
+   else if (TFieldDecl * field = item->toTFieldDecl ())
+      visitFieldDecl (field);
+   else if (TPropertyDecl * property = item->toTPropertyDecl ())
+      visitPropertyDecl (property);
 }
 
-void PascalVisitor::visitTypeDecl (MiniPasTypeDecl * item)
+void PascalVisitor::visitTypeDecl (TTypeDecl * item)
 {
-   if (item == nullptr || item->definition == nullptr) return;
-   if (MiniPasClassType * type = item->definition->toMiniPasClassType ())
+   if (item == nullptr || item->typ == nullptr) return;
+   if (TClassType * type = item->typ->toTClassType ())
       visitClass (item, type);
-   else if (MiniPasEnumType * type = item->definition->toMiniPasEnumType ())
+   else if (TInterfaceType * type = item->typ->toTInterfaceType ())
+      visitInterface (item, type);
+   else if (TRecordType * type = item->typ->toTRecordType ())
+      visitRecord (item, type);
+   else if (TEnumType * type = item->typ->toTEnumType ())
       visitEnum (item, type);
 }
 
-void PascalVisitor::visitClass (MiniPasTypeDecl *, MiniPasClassType * type)
+void PascalVisitor::visitClass (TTypeDecl *, TClassType * type)
 {
-   if (type != nullptr) visitSubitems (type->members);
+   if (type != nullptr) visitComponents (type->components);
 }
 
-void PascalVisitor::visitEnum (MiniPasTypeDecl *, MiniPasEnumType * type)
+void PascalVisitor::visitInterface (TTypeDecl *, TInterfaceType * type)
 {
-   if (type == nullptr) return;
-   for (int i = 0; i < type->items.size (); ++ i)
+   if (type != nullptr) visitComponents (type->components);
+}
+
+void PascalVisitor::visitComponents (TComponetsSect * items)
+{
+   if (items == nullptr) return;
+   for (TComponentsItem * item = items->first; item != nullptr; item = item->next)
    {
-      MiniPasItem * item = type->items.get (i);
-      if (item != nullptr && item->kind == enumItem)
-         visitEnumItem (static_cast<MiniPasEnumItem *> (item));
+      visitVisibility (item->acs);
+      visitDeclGroup (item->members);
    }
 }
 
-void PascalVisitor::visitEnumItem (MiniPasEnumItem *)
+void PascalVisitor::visitRecord (TTypeDecl *, TRecordType * type)
+{
+   if (type == nullptr || type->fields == nullptr) return;
+   visitVisibility (PublicAccess);
+   for (TFieldDecl * field = type->fields->first; field != nullptr; field = field->next)
+      visitFieldDecl (field);
+}
+
+void PascalVisitor::visitEnum (TTypeDecl *, TEnumType * type)
+{
+   if (type == nullptr || type->elements == nullptr) return;
+   for (TEnumItem * item = type->elements->first; item != nullptr; item = item->next)
+      visitEnumItem (item);
+}
+
+void PascalVisitor::visitEnumItem (TEnumItem *)
 {
 }
 
-void PascalVisitor::visitConstDecl (MiniPasConstDecl *)
+void PascalVisitor::visitConstDecl (TConstDecl *)
 {
 }
 
-void PascalVisitor::visitVarDecl (MiniPasVarDecl *)
+void PascalVisitor::visitVarDecl (TVarDecl *)
 {
 }
 
-void PascalVisitor::visitFuncDecl (MiniPasFuncDecl * item)
+void PascalVisitor::visitFieldDecl (TFieldDecl *)
+{
+}
+
+void PascalVisitor::visitPropertyDecl (TPropertyDecl *)
+{
+}
+
+void PascalVisitor::visitFuncDecl (TProcDecl * item)
 {
    if (item == nullptr) return;
-   visitParamList (item->params);
-   visitSubitems (item->local);
+   visitParamList (item->param_list);
+   visitDeclGroup (item->local);
    visitStatementList (item->body);
 }
 
-void PascalVisitor::visitParamList (MiniPasItemSect * items)
+void PascalVisitor::visitParamList (TParamSect * items)
 {
    if (items == nullptr) return;
-   for (MiniPasItem * item : items->items)
-      if (item != nullptr && item->kind == paramDecl)
-         visitParamDecl (static_cast<MiniPasParamDecl *> (item));
+   for (TParamItem * item = items->first; item != nullptr; item = item->next)
+      visitParamDecl (item);
 }
 
-void PascalVisitor::visitParamDecl (MiniPasParamDecl *)
+void PascalVisitor::visitParamDecl (TParamItem *)
 {
 }
 
-void PascalVisitor::visitStatementList (MiniPasItemSect *)
+void PascalVisitor::visitStatementList (TStatSeq *)
 {
 }
 
-void PascalVisitor::visitVisibility (MiniPasVisibility *)
+void PascalVisitor::visitVisibility (TComponentsItem_acs)
 {
 }
 

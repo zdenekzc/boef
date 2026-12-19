@@ -4,17 +4,17 @@ LIBRARY = kpascal.so
 FACTORY = languagesupport_factory.cpp
 UTILS = ../utils
 GRM_DIR = ../grm
-GRAMMAR = parsing/minipas.g
+GRAMMAR = parsing/pas.g
 
 GENERATED = \
-   parsing/minipas_data.hpp parsing/minipas_data.cpp \
-   parsing/minipas_lexer.hpp parsing/minipas_lexer.cpp \
-   parsing/minipas_parser.hpp parsing/minipas_parser.cpp
+   parsing/pas_data.hpp parsing/pas_data.cpp \
+   parsing/pas_lexer.hpp parsing/pas_lexer.cpp \
+   parsing/pas_parser.hpp parsing/pas_parser.cpp
 
 OBJECTS = \
    parsing/parsesession.o parsing/editorintegrator.o \
-   parsing/minipas_data.o parsing/minipas_lexer.o parsing/minipas_parser.o \
-   parsing/minipas_lexer_impl.o parsing/parser.o parsing/visitor.o \
+   parsing/pas_data.o parsing/pas_lexer.o parsing/pas_parser.o \
+   parsing/pas_lexer_impl.o parsing/parser.o parsing/visitor.o \
    parsing/contextbuilder.o parsing/typebuilder.o parsing/declarationbuilder.o \
    parsing/usebuilder.o parsing/ducontext.o \
    parsejob.o languagesupport.o \
@@ -66,12 +66,12 @@ languagesupport.o: languagesupport_factory.cpp
 kpascal_qrc.cpp: kpascal.qrc
 	$(RCC) $< -o $@ --name kpascal
 
-# Parser MiniPas z minipas.g (pocatecni podmnozina /abc/grm/lang/pas.g).
+# Parser Pascalu z pas.g (gramatika /abc/grm/lang/pas.g s volbami kpascal).
 parsing/.parser.stamp: $(GRAMMAR) $(wildcard $(GRM_DIR)/*.py)
 	cd $(GRM_DIR) && python3 cparser.py --cpp --gram-compat --mark-type 'InputItem *' \
 	   --namespace-open OPEN_NAMESPACE --namespace-close CLOSE_NAMESPACE \
-	   --header ../kpascal/parsing/minipas_parser.hpp \
-	   --code ../kpascal/parsing/minipas_parser.cpp ../kpascal/parsing/minipas.g
+	   --header ../kpascal/parsing/pas_parser.hpp \
+	   --code ../kpascal/parsing/pas_parser.cpp ../kpascal/parsing/pas.g
 	touch $@
 
 $(GENERATED): parsing/.parser.stamp
@@ -90,13 +90,13 @@ $(LIBRARY): $(OBJECTS) $(UTIL_OBJECTS)
 $(UTILS)/libutils.a: FORCE
 	$(MAKE) -C $(UTILS) libutils.a
 
-PARSER_TEST_SOURCES = parsing/minipas_data.cpp parsing/minipas_lexer.cpp \
-   parsing/minipas_parser.cpp parsing/minipas_lexer_impl.cc parsing/test-minipas-parser.cc
+PARSER_TEST_SOURCES = parsing/pas_data.cpp parsing/pas_lexer.cpp \
+   parsing/pas_parser.cpp parsing/pas_lexer_impl.cc parsing/test-pas-parser.cc
 
 test-parser: $(GENERATED) $(UTILS)/libutils.a
 	$(CXX) -std=c++17 -w -I parsing -I $(UTILS) $(PARSER_TEST_SOURCES) \
 	   $(UTILS)/libutils.a -o _parser-test
-	./_parser-test tests/program.pas tests/unit.pas tests/library.pas
+	./_parser-test tests/program.pas tests/unit.pas tests/library.pas tests/full.pas
 	./_parser-test --expect-error tests/invalid.pas
 
 KDEV_PLUGIN_VERSION = $(shell sed -n 's/^set(KDEV_PLUGIN_VERSION \([0-9][0-9]*\)).*/\1/p' /usr/lib64/cmake/KDevPlatform/KDevPlatformConfig.cmake)

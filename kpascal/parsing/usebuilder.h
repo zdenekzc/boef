@@ -16,16 +16,16 @@ public:
 
    using UseBuilderBase::newUse;
 
-   void visitConstDecl (MiniPasConstDecl * item) override;
-   void visitVarDecl (MiniPasVarDecl * item) override;
-   void visitParamDecl (MiniPasParamDecl * item) override;
-   void visitStatementList (MiniPasItemSect * items) override;
+   void visitConstDecl (TConstDecl * item) override;
+   void visitVarDecl (TVarDecl * item) override;
+   void visitParamDecl (TParamItem * item) override;
+   void visitStatementList (TStatSeq * items) override;
 
-private:
-   void visitStatement (MiniPasStatement * item);
-   void visitExpression (MiniPasExpr * item);
-   void visitExpressions (MiniPasItemSect * items);
-   void visitName (MiniPasExpr * item);
+   /* every TIdentExpr of a subtree (statements, expressions) - through the generated
+      subitems: the name of a field (a.b), of a record constant or of on E: ... is a
+      string in its node, not a TIdentExpr, and is left out */
+   void visitTree (Node * item);
+   void visitName (TIdentExpr * item);
 
    KDevelop::ReferencedTopDUContext m_top;
 };

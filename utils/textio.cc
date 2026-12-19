@@ -859,6 +859,21 @@ void CharInput::readBuf ()
    bufPos = 0;
 }
 
+int CharInput::peekCh ()
+{
+   if (bufPos < bufLen)
+      return (unsigned char) buf [bufPos];
+   if (inpFile != NULL)
+   {
+      int c = getc (inpFile);
+      if (c != EOF) ungetc (c, inpFile);
+      return c == EOF ? -1 : c;
+   }
+   if (inpTextMode && inpTextPos < inpText.length ())
+      return (unsigned char) inpText [inpTextPos];
+   return -1;
+}
+
 void CharInput::readData (void * adr, size_t size)
 {
    size_t step;
@@ -1658,6 +1673,9 @@ void TextInput::Init ()
 
    text_storage.reset ();
 
+   pascal_defines = ";FPC;";
+   pascal_cond_depth = 0;
+
    dupl_directives = false;
    directive_storage.reset ();
 
@@ -1795,7 +1813,10 @@ void TextInput::getNumber (bool pascal_number)
       hex = true;
 
       while (isHexDigit (inpCh))
-      nextCh ();
+      {
+         any_digit = true; // ($FF: a number token)
+         nextCh ();
+      }
    }
 
    if (! hex)
@@ -1806,7 +1827,8 @@ void TextInput::getNumber (bool pascal_number)
          nextCh ();
       }
 
-      if (inpCh == '.')
+      // Pascal: 1..5 - the number ends before the range ".."
+      if (inpCh == '.' && ! (pascal_number && any_digit && inp != NULL && inp->peekCh () == '.'))
       {
          nextCh (); // decimal point
          floating_point = true;
@@ -1866,7 +1888,14 @@ void TextInput::getNumber (bool pascal_number)
    else
    {
       if (pascal_number && inpCh == '.')
-         storeLongSeparator ("..");
+      {
+         // Pascal range "..": the second period belongs to the token (text_storage has both)
+         nextCh ();
+         tokenTxt = "..";
+         tokenVal = "";
+         tokenSym = 0;
+         tokenKind = separatorToken;
+      }
       else
          storeSeparator ('.');
    }
@@ -1983,6 +2012,70 @@ void TextInput::getChar (bool pascal_string)
 
    if (pascal_string)
       tokenKind = stringToken;
+}
+
+/* Pascal: one string literal of quoted parts and character codes - 'it''s', #13, #$0A,
+   'a'#13#10'b' (a doubled quote in a part is the quote itself) */
+void TextInput::getPascalString ()
+{
+   bool any = false;
+   for (;;)
+   {
+      if (inpCh == quote1)
+      {
+         textCh (); // skip quote
+         for (;;)
+         {
+            if (inpEof || inpCh == cr || inpCh == lf)
+               error ("String exceeds line");
+            if (inpCh == quote1)
+            {
+               if (inp != NULL && inp->peekCh () == quote1)
+               {
+                  textCh ();
+                  textCh ();
+                  value_storage.put (quote1);
+                  continue;
+               }
+               break;
+            }
+            value_storage.put (inpCh);
+            textCh ();
+         }
+         textCh (); // skip quote
+         any = true;
+      }
+      else if (inpCh == '#' && inp != NULL && (isDigit ((char) inp->peekCh ()) || inp->peekCh () == '$'))
+      {
+         textCh (); // skip #
+         int n = 0;
+         if (inpCh == '$')
+         {
+            textCh ();
+            while (isHexDigit (inpCh))
+            {
+               n = n * 16 + (isDigit (inpCh) ? inpCh - '0' : (inpCh | 0x20) - 'a' + 10);
+               textCh ();
+            }
+         }
+         else
+            while (isDigit (inpCh))
+            {
+               n = n * 10 + (inpCh - '0');
+               textCh ();
+            }
+         value_storage.put ((char) n);
+         any = true;
+      }
+      else
+         break;
+   }
+   if (! any) error ("String expected");
+
+   tokenTxt = text_storage.to_string (); // with quotes and character codes
+   tokenVal = value_storage.to_string (); // the value
+   tokenSym = 0;
+   tokenKind = stringToken;
 }
 
 void TextInput::getString (bool pascal_string)
@@ -2205,11 +2298,18 @@ void TextInput::getPascalComment ()
    {
       spaceCh (); // skip braces
 
+      string directive = "";
+      bool is_directive = (inpCh == '$');
       while (! inpEof && inpCh != '}')
+      {
+         if (is_directive) directive = directive + inpCh;
          spaceCh ();
+      }
 
       if (! inpEof)
       spaceCh (); // skip braces
+
+      if (is_directive) pascalDirective (directive.substr (1));
    }
    else if (inpCh == '(')
    {
@@ -2219,15 +2319,21 @@ void TextInput::getPascalComment ()
       {
          spaceCh (); // skip asterisk
 
+         string directive = "";
+         bool is_directive = (inpCh == '$');
          char prev = ' ';
          while (! inpEof && ! (prev == '*' && inpCh == ')'))
          {
+            if (is_directive) directive = directive + inpCh;
             prev = inpCh;
             spaceCh ();
          }
 
          if (! inpEof)
             spaceCh (); // skip parenthesis
+
+         if (is_directive)
+            pascalDirective (directive.substr (1, directive.length () > 1 ? directive.length () - 2 : 0));   // (without $ and *)
       }
       else parenthesis = true; // PARENTHESIS
    }
@@ -2238,11 +2344,101 @@ void TextInput::getPascalComment ()
       storeSeparator ('(');
    else
    {
+      skipInactivePascal (); // (an inactive branch of $IFDEF belongs to the comment)
       tokenTxt = text_storage.to_string ();
       tokenVal = "";
       tokenSym = 0;
       tokenKind = commentToken;
    }
+}
+
+/* Pascal conditional compilation (as lang/pascal/view/lexerunit.pas of grm) */
+
+void TextInput::pascalDirective (string text)
+{
+   size_t i = 0;
+   string name = "";
+   while (i < text.length () && (isLetterOrDigit (text [i])))
+   {
+      name = name + text [i];
+      i ++;
+   }
+   name = upperCase (name);
+   while (i < text.length () && text [i] == ' ') i ++;
+   string arg = "";
+   while (i < text.length () && isLetterOrDigit (text [i]))
+   {
+      arg = arg + text [i];
+      i ++;
+   }
+   arg = upperCase (arg);
+   bool defined = pascal_defines.find (";" + arg + ";") != string::npos;
+
+   if (name == "IFDEF" || name == "IFNDEF")
+   {
+      if (pascal_cond_depth >= pascal_cond_max) error ("Too many nested $IFDEF");
+      bool active = (name == "IFDEF") == defined;
+      pascal_cond_active [pascal_cond_depth] = active;
+      pascal_cond_taken [pascal_cond_depth] = active;
+      pascal_cond_depth ++;
+   }
+   else if (name == "ELSE")
+   {
+      if (pascal_cond_depth == 0) error ("$ELSE without $IFDEF");
+      int n = pascal_cond_depth - 1;
+      pascal_cond_active [n] = ! pascal_cond_taken [n];
+      pascal_cond_taken [n] = true;
+   }
+   else if (name == "ENDIF")
+   {
+      if (pascal_cond_depth == 0) error ("$ENDIF without $IFDEF");
+      pascal_cond_depth --;
+   }
+   else if (pascalActive ())
+   {
+      if (name == "DEFINE" && ! defined)
+         pascal_defines = pascal_defines + arg + ";";
+      else if (name == "UNDEF" && defined)
+      {
+         size_t pos = pascal_defines.find (";" + arg + ";");
+         pascal_defines = pascal_defines.substr (0, pos + 1) + pascal_defines.substr (pos + arg.length () + 2);
+      }
+   }
+}
+
+void TextInput::definePascal (string name)
+{
+   pascal_defines = pascal_defines + upperCase (name) + ";";
+}
+
+bool TextInput::pascalActive ()
+{
+   for (int i = 0; i < pascal_cond_depth; i ++)
+      if (! pascal_cond_active [i]) return false;
+   return true;
+}
+
+/* the text of an inactive branch: skipped up to the directive that makes it active
+   (strings and comments are recognized, directives in comments are processed) */
+void TextInput::skipInactivePascal ()
+{
+   while (! inpEof && ! pascalActive ())
+   {
+      int next = inp != NULL ? inp->peekCh () : -1;
+      if (inpCh == '{' || (inpCh == '(' && next == '*') || (inpCh == '/' && next == '/'))
+         getPascalComment ();
+      else if (inpCh == quote1)
+      {
+         spaceCh ();
+         while (! inpEof && inpCh != quote1 && inpCh != cr && inpCh != lf)
+            spaceCh ();
+         if (inpCh == quote1) spaceCh ();
+      }
+      else
+         spaceCh ();
+   }
+   if (inpEof && ! pascalActive ())
+      error ("Missing $ENDIF");
 }
 
 /* ---------------------------------------------------------------------- */

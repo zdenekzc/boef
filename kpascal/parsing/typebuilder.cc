@@ -1,4 +1,5 @@
 #include "typebuilder.h"
+#include "astutils.h"
 
 #include <language/duchain/types/delayedtype.h>
 #include <language/duchain/types/functiontype.h>
@@ -16,6 +17,8 @@ PascalTypeBuilder::PascalTypeBuilder () : TypeBuilderBase ()
 
 KDevelop::AbstractType::Ptr PascalTypeBuilder::typeForName (const string & name)
 {
+   if (name.empty ())   // (a type without a name: record, array of a record ...)
+      return KDevelop::AbstractType::Ptr (new KDevelop::IntegralType (KDevelop::IntegralType::TypeMixed));
    string lower = name;
    std::transform (lower.begin (), lower.end (), lower.begin (),
                    [] (unsigned char c) { return static_cast<char> (std::tolower (c)); });
@@ -48,7 +51,7 @@ KDevelop::AbstractType::Ptr PascalTypeBuilder::typeForName (const string & name)
    return delayed;
 }
 
-void PascalTypeBuilder::visitClass (MiniPasTypeDecl * declaration, MiniPasClassType * type)
+void PascalTypeBuilder::visitClass (TTypeDecl * declaration, TClassType * type)
 {
    KDevelop::StructureType::Ptr structure (new KDevelop::StructureType ());
    openType (structure);
@@ -57,12 +60,30 @@ void PascalTypeBuilder::visitClass (MiniPasTypeDecl * declaration, MiniPasClassT
    closeType ();
 }
 
-void PascalTypeBuilder::visitFuncDecl (MiniPasFuncDecl * item)
+void PascalTypeBuilder::visitInterface (TTypeDecl * declaration, TInterfaceType * type)
+{
+   KDevelop::StructureType::Ptr structure (new KDevelop::StructureType ());
+   openType (structure);
+   TypeBuilderBase::visitInterface (declaration, type);
+   updateCurrentType ();
+   closeType ();
+}
+
+void PascalTypeBuilder::visitRecord (TTypeDecl * declaration, TRecordType * type)
+{
+   KDevelop::StructureType::Ptr structure (new KDevelop::StructureType ());
+   openType (structure);
+   TypeBuilderBase::visitRecord (declaration, type);
+   updateCurrentType ();
+   closeType ();
+}
+
+void PascalTypeBuilder::visitFuncDecl (TProcDecl * item)
 {
    if (item == nullptr) return;
    KDevelop::FunctionType::Ptr function (new KDevelop::FunctionType ());
    openType (function);
-   function->setReturnType (typeForName (item->is_function ? item->result_type : "void"));
+   function->setReturnType (typeForName (isFunction (item) ? typeName (item->answer) : "void"));
    TypeBuilderBase::visitFuncDecl (item);
    updateCurrentType ();
    closeType ();
