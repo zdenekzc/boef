@@ -150,6 +150,8 @@ string toBasic_kind (CmmBasic_kind value)
       case templateNormalParam: return "templateNormalParam";
       case stringCont: return "stringCont";
       case stringItem: return "stringItem";
+      case lambdaCaptures: return "lambdaCaptures";
+      case lambdaCapture: return "lambdaCapture";
       case newTypeId: return "newTypeId";
       case newArrayLimit: return "newArrayLimit";
       case cvSpecifier: return "cvSpecifier";
@@ -158,6 +160,7 @@ string toBasic_kind (CmmBasic_kind value)
       case typeid_Kind: return "typeid_Kind";
       case initializerKind: return "initializerKind";
       case initItem_Kind: return "initItem_Kind";
+      case initDesignated: return "initDesignated";
       case initSimple: return "initSimple";
       case initList: return "initList";
       case attrKind: return "attrKind";
@@ -681,6 +684,26 @@ CmmLambdaExpr * CmmBasic::conv_CmmLambdaExpr ()
 }
 
 CmmLambdaExpr * CmmBasic::toLambdaExpr ()
+{
+      return NULL;
+}
+
+CmmLambdaCaptures * CmmBasic::conv_CmmLambdaCaptures ()
+{
+      return NULL;
+}
+
+CmmLambdaCaptures * CmmBasic::toLambdaCaptures ()
+{
+      return NULL;
+}
+
+CmmLambdaCapture * CmmBasic::conv_CmmLambdaCapture ()
+{
+      return NULL;
+}
+
+CmmLambdaCapture * CmmBasic::toLambdaCapture ()
 {
       return NULL;
 }
@@ -1251,6 +1274,16 @@ CmmInitItem * CmmBasic::conv_CmmInitItem ()
 }
 
 CmmInitItem * CmmBasic::toInitItem ()
+{
+      return NULL;
+}
+
+CmmInitDesignated * CmmBasic::conv_CmmInitDesignated ()
+{
+      return NULL;
+}
+
+CmmInitDesignated * CmmBasic::toInitDesignated ()
 {
       return NULL;
 }
@@ -2467,7 +2500,11 @@ CmmThisExpr * CmmThisExpr::toThisExpr ()
 }
 
 CmmLambdaExpr::CmmLambdaExpr () :
-   by_reference (false),
+   captures (NULL),
+   has_parameters (false),
+   parameters (NULL),
+   a_mutable (false),
+   result_type (NULL),
    body (NULL)
 {
       kind = lambdaExpr;
@@ -2479,6 +2516,41 @@ CmmLambdaExpr * CmmLambdaExpr::conv_CmmLambdaExpr ()
 }
 
 CmmLambdaExpr * CmmLambdaExpr::toLambdaExpr ()
+{
+      return this;
+}
+
+CmmLambdaCaptures::CmmLambdaCaptures () :
+   items ()
+{
+      kind = lambdaCaptures;
+}
+
+CmmLambdaCaptures * CmmLambdaCaptures::conv_CmmLambdaCaptures ()
+{
+      return this;
+}
+
+CmmLambdaCaptures * CmmLambdaCaptures::toLambdaCaptures ()
+{
+      return this;
+}
+
+CmmLambdaCapture::CmmLambdaCapture () :
+   by_copy (false),
+   by_reference (false),
+   name (""),
+   a_this (false)
+{
+      kind = lambdaCapture;
+}
+
+CmmLambdaCapture * CmmLambdaCapture::conv_CmmLambdaCapture ()
+{
+      return this;
+}
+
+CmmLambdaCapture * CmmLambdaCapture::toLambdaCapture ()
 {
       return this;
 }
@@ -2779,8 +2851,8 @@ CmmNoexceptExpr * CmmNoexceptExpr::toNoexceptExpr ()
 }
 
 CmmNewExpr::CmmNewExpr () :
+   place (NULL),
    type1 (NULL),
-   type2 (NULL),
    init_list (NULL)
 {
       kind = newExpr;
@@ -2967,7 +3039,8 @@ CmmSwitchStat * CmmSwitchStat::toSwitchStat ()
 }
 
 CmmCaseStat::CmmCaseStat () :
-   case_expr (NULL)
+   case_expr (NULL),
+   case_high (NULL)
 {
       kind = caseStat;
 }
@@ -3425,6 +3498,25 @@ CmmInitItem * CmmInitItem::conv_CmmInitItem ()
 }
 
 CmmInitItem * CmmInitItem::toInitItem ()
+{
+      return this;
+}
+
+CmmInitDesignated::CmmInitDesignated () :
+   name (""),
+   index (NULL),
+   sub_name (""),
+   value (NULL)
+{
+      kind = initDesignated;
+}
+
+CmmInitDesignated * CmmInitDesignated::conv_CmmInitDesignated ()
+{
+      return this;
+}
+
+CmmInitDesignated * CmmInitDesignated::toInitDesignated ()
 {
       return this;
 }
@@ -5003,13 +5095,23 @@ string CmmThisExpr::type_name ()
 void CmmLambdaExpr::properties (PropertyIfc * prop)
 {
    CmmExpr::properties (prop);
-   prop->add_bool ("by_reference", this->by_reference);
+   prop->add_pointer ("captures", this->captures);
+   prop->add_bool ("has_parameters", this->has_parameters);
+   prop->add_pointer ("parameters", this->parameters);
+   prop->add_bool ("a_mutable", this->a_mutable);
+   prop->add_pointer ("result_type", this->result_type);
    prop->add_pointer ("body", this->body);
 }
 
 void CmmLambdaExpr::subitems (TreeIfc * tree)
 {
    CmmExpr::subitems (tree);
+   if (captures != nullptr)
+      tree->add ("captures", captures);
+   if (parameters != nullptr)
+      tree->add ("parameters", parameters);
+   if (result_type != nullptr)
+      tree->add ("result_type", result_type);
    if (body != nullptr)
       tree->add ("body", body);
 }
@@ -5017,6 +5119,42 @@ void CmmLambdaExpr::subitems (TreeIfc * tree)
 string CmmLambdaExpr::type_name ()
 {
    return "CmmLambdaExpr";
+}
+
+void CmmLambdaCaptures::properties (PropertyIfc * prop)
+{
+   CmmBasic::properties (prop);
+}
+
+void CmmLambdaCaptures::subitems (TreeIfc * tree)
+{
+   CmmBasic::subitems (tree);
+   for (int subitem_inx = 0; subitem_inx < this->items.size (); subitem_inx++)
+      tree->add ("item", this->items.get (subitem_inx));
+}
+
+string CmmLambdaCaptures::type_name ()
+{
+   return "CmmLambdaCaptures";
+}
+
+void CmmLambdaCapture::properties (PropertyIfc * prop)
+{
+   CmmBasic::properties (prop);
+   prop->add_bool ("by_copy", this->by_copy);
+   prop->add_bool ("by_reference", this->by_reference);
+   prop->add_string ("name", this->name);
+   prop->add_bool ("a_this", this->a_this);
+}
+
+void CmmLambdaCapture::subitems (TreeIfc * tree)
+{
+   CmmBasic::subitems (tree);
+}
+
+string CmmLambdaCapture::type_name ()
+{
+   return "CmmLambdaCapture";
 }
 
 void CmmSubexprExpr::properties (PropertyIfc * prop)
@@ -5333,18 +5471,18 @@ string CmmNoexceptExpr::type_name ()
 void CmmNewExpr::properties (PropertyIfc * prop)
 {
    CmmUnaryExpr::properties (prop);
+   prop->add_pointer ("place", this->place);
    prop->add_pointer ("type1", this->type1);
-   prop->add_pointer ("type2", this->type2);
    prop->add_pointer ("init_list", this->init_list);
 }
 
 void CmmNewExpr::subitems (TreeIfc * tree)
 {
    CmmUnaryExpr::subitems (tree);
+   if (place != nullptr)
+      tree->add ("place", place);
    if (type1 != nullptr)
       tree->add ("type1", type1);
-   if (type2 != nullptr)
-      tree->add ("type2", type2);
    if (init_list != nullptr)
       tree->add ("init_list", init_list);
 }
@@ -5565,6 +5703,7 @@ void CmmCaseStat::properties (PropertyIfc * prop)
 {
    CmmStat::properties (prop);
    prop->add_pointer ("case_expr", this->case_expr);
+   prop->add_pointer ("case_high", this->case_high);
 }
 
 void CmmCaseStat::subitems (TreeIfc * tree)
@@ -5572,6 +5711,8 @@ void CmmCaseStat::subitems (TreeIfc * tree)
    CmmStat::subitems (tree);
    if (case_expr != nullptr)
       tree->add ("case_expr", case_expr);
+   if (case_high != nullptr)
+      tree->add ("case_high", case_high);
 }
 
 string CmmCaseStat::type_name ()
@@ -6065,6 +6206,29 @@ void CmmInitItem::subitems (TreeIfc * tree)
 string CmmInitItem::type_name ()
 {
    return "CmmInitItem";
+}
+
+void CmmInitDesignated::properties (PropertyIfc * prop)
+{
+   CmmInitItem::properties (prop);
+   prop->add_string ("name", this->name);
+   prop->add_pointer ("index", this->index);
+   prop->add_string ("sub_name", this->sub_name);
+   prop->add_pointer ("value", this->value);
+}
+
+void CmmInitDesignated::subitems (TreeIfc * tree)
+{
+   CmmInitItem::subitems (tree);
+   if (index != nullptr)
+      tree->add ("index", index);
+   if (value != nullptr)
+      tree->add ("value", value);
+}
+
+string CmmInitDesignated::type_name ()
+{
+   return "CmmInitDesignated";
 }
 
 void CmmInitSimple::properties (PropertyIfc * prop)
@@ -6981,6 +7145,87 @@ void CmmStringItem::insertAfter (CmmStringItem * item)
 }
 
 void CmmStringItem::remove ()
+{
+   if (up != nullptr) up->removeItem (this);
+}
+
+void CmmLambdaCaptures::syncItems ()
+{
+   items.clear ();
+   for (CmmLambdaCapture * p = first; p != nullptr; p = p->next) items.add (p);
+}
+
+void CmmLambdaCaptures::link_item (CmmLambdaCapture * item, CmmLambdaCapture * bef, CmmLambdaCapture * aft)
+{
+   if (item == nullptr) return;
+   item->prev = bef;
+   item->next = aft;
+   item->up = this;
+   if (bef == nullptr) first = item;
+   else bef->next = item;
+   if (aft == nullptr) last = item;
+   else aft->prev = item;
+   syncItems ();
+}
+
+void CmmLambdaCaptures::insertFirst (CmmLambdaCapture * item)
+{
+   link_item (item, nullptr, first);
+}
+
+void CmmLambdaCaptures::add (CmmLambdaCapture * item)
+{
+   if (item == nullptr) return;
+   item->prev = last;
+   item->next = nullptr;
+   item->up = this;
+   if (last == nullptr) first = item;
+   else last->next = item;
+   last = item;
+   items.add (item);
+}
+
+void CmmLambdaCaptures::removeItem (CmmLambdaCapture * item)
+{
+   if (item == nullptr || item->up != this) return;
+   if (item->prev == nullptr) first = item->next;
+   else item->prev->next = item->next;
+   if (item->next == nullptr) last = item->prev;
+   else item->next->prev = item->prev;
+   item->prev = nullptr;
+   item->next = nullptr;
+   item->up = nullptr;
+   syncItems ();
+}
+
+void CmmLambdaCaptures::removeAll ()
+{
+   CmmLambdaCapture * p = first;
+   while (p != nullptr)
+   {
+      CmmLambdaCapture * t = p;
+      p = p->next;
+      t->prev = nullptr;
+      t->next = nullptr;
+      t->up = nullptr;
+      delete t;
+   }
+   first = nullptr;
+   last = nullptr;
+   items.clear ();
+}
+
+void CmmLambdaCapture::insertBefore (CmmLambdaCapture * item)
+{
+   if (up != nullptr) up->link_item (item, prev, this);
+}
+
+void CmmLambdaCapture::insertAfter (CmmLambdaCapture * item)
+{
+   if (up != nullptr) up->link_item (item, this, next);
+}
+
+void CmmLambdaCapture::remove ()
 {
    if (up != nullptr) up->removeItem (this);
 }

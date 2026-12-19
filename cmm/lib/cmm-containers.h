@@ -10,6 +10,53 @@
 #define CMM_CONTAINERS_H
 
 #include <string.h>
+
+/* new T [n] and delete [] p of a class of C-- (or of the source) with a constructor or a
+   destructor - the parser writes them as calls of these templates (lower_new_array in comp.cc,
+   docs/refactoring.md R11): every element is constructed; with a destructor (cookie) the number
+   of the elements is stored in 8 bytes before the array, as in the C++ ABI, and delete []
+   destroys them from the last one. The first parameter only names the type. */
+extern "C"
+{
+   void * cm_new (unsigned long size);
+   void cm_free (void * p);
+   // va_start, va_arg (the macros of cmm-front.cc, the code of the generator)
+   void * __cm_va_start ();
+   void * __cm_va_arg_addr (void * ap, const void * type);
+}
+
+template <class T> T * cm_new_objects (T * type, long n, bool cookie)
+{
+   long extra = cookie ? 8 : 0;
+   char * m = (char *) cm_new (n * sizeof (T) + extra);
+   if (cookie) * (long *) m = n;
+   T * a = (T *) (m + extra);
+   for (long i = 0; i < n; i ++)
+      new (a + i) T;
+   return a;
+}
+
+template <class T> void cm_delete_objects (T * a)
+{
+   if (a == 0) return;
+   char * m = (char *) a - 8;
+   long n = * (long *) m;
+   while (n > 0)
+   {
+      n --;
+      (a + n)->~T ();
+   }
+   cm_free (m);
+}
+
+/* x .* pm, p ->* pm with a pointer to a data member (int S::* pm, declared as int * pm by
+   fix_member_pointer of comp.cc; its value is the offset of the member - & S::m is written as
+   & ((S *) 0)->m): * cm_member_at (& x, pm) (lower_member_pointer in comp.cc) */
+template <class T> T * cm_member_at (const void * obj, T * offset)
+{
+   return (T *) ((char *) obj + (long) offset);
+}
+
 #if defined (__CMM_REAL_STD__)
 /* the real libstdc++ (cmm.bin -imacros ... --lib-headers): string is std::string of the header
    <string> that the source includes itself - no class of C-- and nothing of this file */

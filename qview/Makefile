@@ -77,6 +77,7 @@ qview_OBJECTS = \
    $(BUILD)/qview/lower-lifetime.o \
    $(BUILD)/qview/cmm-passes.o \
    $(BUILD)/qview/sem-types.o \
+   $(BUILD)/qview/type-rules.o \
    $(BUILD)/qview/c2cpp.o \
    $(BUILD)/qview/c2py.o \
    $(BUILD)/qview/cpp-common.o \
@@ -94,6 +95,7 @@ qview_OBJECTS = \
    $(BUILD)/qview/cminirt-host.o \
    $(BUILD)/qview/dump.o \
    $(BUILD)/qview/cmm-front.o \
+   $(BUILD)/qview/cmm-app.o \
    $(BUILD)/qview/cminirt.o \
    $(BUILD)/qview/conv.o \
    $(BUILD)/qview/str.o \
@@ -262,6 +264,10 @@ $(BUILD)/qview/sem-types.o: $(top_srcdir)/cmm/sem-types.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/qview/type-rules.o: $(top_srcdir)/cmm/type-rules.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/qview/c2cpp.o: $(top_srcdir)/cmm/c2cpp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
@@ -327,6 +333,10 @@ $(BUILD)/qview/dump.o: $(top_srcdir)/cmm/dump.cc
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/qview/cmm-front.o: $(top_srcdir)/cmm/cmm-front.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/cmm-app.o: $(top_srcdir)/cmm/cmm-app.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 

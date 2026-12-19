@@ -8,6 +8,11 @@
 #include <dlfcn.h>
 #include <time.h>
 #include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>     /* fork, _exit, dup2 (cmm --dcl) */
+#include <fcntl.h>
+#include <sys/wait.h>
 #ifdef __GLIBC__
    #include <malloc.h>   /* mallopt (cm_host_big_stack) */
 #endif
@@ -80,4 +85,88 @@ int cm_host_big_stack (int (* func) (int, char * *), int argc, char * * argv, lo
    pthread_join (t, 0);
    pthread_attr_destroy (& attr);
    return r.result;
+}
+
+/* cmm --dcl (cmm-app.cc): one process reads the headers of an application, a copy of it is made
+   for every source (fork: the copy has the declarations, nothing is read again). The compiler
+   runs in a thread (cm_host_big_stack): a copy has only that thread and ends by cm_host_exit. */
+
+/* a copy of the process: 0 in the copy, its number in the original, -1 = no copy */
+#ifdef __cplusplus
+extern "C"
+#endif
+int cm_host_fork (void)
+{
+   fflush (stdout);
+   fflush (stderr);
+   return (int) fork ();
+}
+
+/* waits for the copy: its exit code, 255 when it was stopped by a signal */
+#ifdef __cplusplus
+extern "C"
+#endif
+int cm_host_wait (int pid)
+{
+   int status = 0;
+   if (waitpid ((pid_t) pid, & status, 0) < 0) return 255;
+   if (WIFEXITED (status)) return WEXITSTATUS (status);
+   return 255;
+}
+
+/* waits for any copy: its number (-1: there is none), * code as cm_host_wait */
+#ifdef __cplusplus
+extern "C"
+#endif
+int cm_host_wait_any (int * code)
+{
+   int status = 0;
+   pid_t pid = waitpid ((pid_t) -1, & status, 0);
+   if (pid < 0) return -1;
+   * code = WIFEXITED (status) ? WEXITSTATUS (status) : 255;
+   return (int) pid;
+}
+
+/* the end of the process without the destructors of the global objects */
+#ifdef __cplusplus
+extern "C"
+#endif
+void cm_host_exit (int code)
+{
+   fflush (stdout);
+   fflush (stderr);
+   _exit (code);
+}
+
+/* messages of the process (standard output and error output) go to a file; keep: the error
+   output of now stays open for cm_host_note */
+static int cm_host_note_fd = -1;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int cm_host_redirect (const char * name, int keep)
+{
+   int fd;
+   fflush (stdout);
+   fflush (stderr);
+   fd = open (name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+   if (fd < 0) return 0;
+   if (cm_host_note_fd >= 0) close (cm_host_note_fd);
+   cm_host_note_fd = keep ? dup (2) : -1;
+   dup2 (fd, 1);
+   dup2 (fd, 2);
+   close (fd);
+   return 1;
+}
+
+/* a line for the user of the program (not for the file of cm_host_redirect) */
+#ifdef __cplusplus
+extern "C"
+#endif
+void cm_host_note (const char * text)
+{
+   long n = (long) strlen (text);
+   fflush (stderr);
+   if (write (cm_host_note_fd >= 0 ? cm_host_note_fd : 2, text, n) != n) { }
 }

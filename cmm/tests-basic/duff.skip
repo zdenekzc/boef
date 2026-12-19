@@ -1,0 +1,1 @@
+basic llvm   (case labels inside a loop of a switch: only the generators of machine code and C)

@@ -77,6 +77,14 @@ bool LifetimeLowering::managed (CmmSimpleDecl * d)
       // array of objects with a destructor (every backend handles it like an object)
       CmmExpr * lim = nullptr;
       CmmClass * ac = class_of_array (t, lim);
+      // --lib-headers: a local array of objects of a class of a header with a destructor
+      // (QString ampm [2]; of qdatetime.cpp) - the generator destroys its elements
+      if (ac != nullptr && is_cpp_class (ac) && cmm_lib_main != "")
+      {
+         long long count = 0;
+         CmmClass * cc = cpp_array_class (t, count);
+         return cc != nullptr && count > 0 && (cpp_dtor (complete_class (cc)) != nullptr || cpp_needs_dtor (complete_class (cc)));
+      }
       return ac != nullptr && ! is_cpp_class (ac) && needs_dtor (ac);
    }
    CmmClass * cls = class_of_type (t);
@@ -702,6 +710,23 @@ public:
       if (list == nullptr || is_ref_decl (d)) return;
       CmmExpr * lim = nullptr;
       CmmClass * cls = class_of_array (d->item_type, lim);
+      // a class of a library header: only the size of T a [] = { T (1, 2), T (3, 4) }; is filled
+      // in (static const QPoint pts [] = { QPoint (1, 9), ... }; the elements are made by the
+      // generator - static_object_array, global_arrays)
+      if (cls != nullptr && is_cpp_class (cls) && lim == nullptr && cmm_lib_main != "" && list->first != nullptr)
+      {
+         int cnt = 0;
+         for (CmmInitItem * it = list->first; it != nullptr; it = it->next) cnt ++;
+         CmmIntValue * k = new CmmIntValue;
+         k->kind = intValue;
+         k->value = IntToStr (cnt);
+         place (k, d);
+         if (CmmArrayDeclarator * a = strip_ref (d->item_type)->toArrayDeclarator ()) a->lim = k;
+         for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
+            if (CmmArrayDeclarator * a = dc->toArrayDeclarator ())
+               if (a->lim == nullptr) { a->lim = k; break; }
+         return;
+      }
       if (cls == nullptr || is_cpp_class (cls) || ! (needs_ctor (cls) || needs_dtor (cls))) return;
       int n = 0;
       for (CmmInitItem * it = list->first; it != nullptr; it = it->next) n ++;

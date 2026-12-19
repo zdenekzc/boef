@@ -6,6 +6,7 @@
 #include "sem-types.h"     // --mangle=itanium: typy parametru
 #include "cpp-lib.h"       // cpp_lib_symbol (library headers)
 #include "cpp-common.h"    // resolve_cpp: vyber funkci trid C++ (Qt)
+#include "cmm-app.h"       // cmm --dcl
 #include "textio.h"        // recallFileName
 
 #include "inf.h" // trace 
@@ -176,6 +177,11 @@ public:
       }
       if (fixed || d->item_name == "main" || system_item (d)) g->fixed = true;
       if (cmm_mangle_itanium && attr_value (d->attr, "name") != "") g->fixed = true;   // [[ name = cw_f ]] (wrapper)
+      // --lib-headers: a method of a class of a library header defined in the compiled source
+      // keeps its name - its symbol is that of C++ (the operators: the declarations of the class
+      // are in another group; QDataStream::operator<< (qint16) was renamed and not compiled -
+      // only the first of the overloads was)
+      if (cmm_lib_main != "" && d->outer_class != nullptr && cmm_lib_file (d->outer_class->src_file)) g->fixed = true;
       g->decls.add (d);
       group_of.store (d, g);
       string sig = ov_signature_k (d);
@@ -225,6 +231,9 @@ public:
          }
    }
 
+   bool in_extern_c;   // inside extern "C" { } of the compiled source
+   OverloadSet () { in_extern_c = false; }
+
    void collect_class (CmmClass * cls, bool fixed)
    {
       if (cls == nullptr || cls->members == nullptr) return;
@@ -242,7 +251,9 @@ public:
       if (list == nullptr) return;
       for (CmmItem * item = list->first; item != nullptr; item = item->next)
          if (CmmClass * cls = item->toClass ())
-            collect_class (cls, fixed);
+            // (a class inside extern "C" { } of the compiled source - QPNGImageWriter of
+            // qpnghandler.cpp: the linkage of C does not apply to its members, they are overloaded)
+            collect_class (cls, in_extern_c ? false : fixed);
          else if (CmmTypedef * td = item->toTypedef ())
             collect_class (td->type_spec != nullptr ? td->type_spec->toClass () : nullptr, fixed);
          else if (CmmNamespace * ns = item->toNamespace ())
@@ -251,14 +262,18 @@ public:
          {
             // extern "C" (jmena C) i extern "C++" (tridy Qt - pretizeni resi c2c-cpp.cc podle symbolu)
             bool c = fixed || ext->language != "";
+            bool saved_c = in_extern_c;
+            if (cmm_lib_main != "" && ! fixed && (ext->language == "C" || ext->language == "\"C\"") && ! cmm_lib_file (ext->src_file)) in_extern_c = true;
             collect (ext->members, c);
+            in_extern_c = saved_c;
             if (ext->inner_declaration != nullptr)
                if (CmmSimpleDecl * d = ext->inner_declaration->toSimpleDecl ())
                   if (d->is_function || is_func_decl (d)) add_function (d, c);
          }
          else if (CmmSimpleDecl * d = item->toSimpleDecl ())
          {
-            if (d->is_function || is_func_decl (d)) add_function (d, fixed);   // i T::f mimo tridu
+            if (d->is_function || is_func_decl (d))   // i T::f mimo tridu
+               add_function (d, in_extern_c && (d->outer_class != nullptr || member_class (d) != nullptr) ? false : fixed);
          }
    }
 
@@ -565,6 +580,51 @@ void OverloadCalls::visit (CmmBasic * b)
    }
 }
 
+/* --lib-headers: f (...) where the name is bound to a function defined in the compiled source
+   and a header of the library declares more functions of that name (qDrawPlainRect (p, x, y, w,
+   h, ...) called in the definition of qDrawPlainRect (p, rect, ...)): the overload for these
+   arguments - its definition in the source when there is one. (The group is fixed: the name
+   stayed bound to the last definition, and the passes took its parameters for the arguments.) */
+static CmmSimpleDecl * lib_header_overload (CmmSimpleDecl * d, CmmCallExpr * c)
+{
+   if (cmm_lib_main == "" || d == nullptr || ! d->is_function || d->template_decl != nullptr ||
+       member_class (d) != nullptr || d->item_context == nullptr || cmm_lib_file (d->src_file))
+      return d;
+   CmmScope * sc = d->item_context;
+   Sequence <CmmSimpleDecl *> cands;
+   for (int k = 0; k < sc->item_list.size (); k ++)
+      if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
+         if (o->item_name == d->item_name && o->is_function && o->template_decl == nullptr && cmm_lib_file (o->src_file))
+            cands.add (o);
+   if (cands.size () < 2) return d;
+   // and the functions that only the source declares (static inline int pick (bool, const QSize &)
+   // of qdockwidget.cpp beside pick (Qt::Orientation, ...) of a header)
+   int lib_count = cands.size ();
+   for (int k = 0; k < sc->item_list.size (); k ++)
+      if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
+         if (o->item_name == d->item_name && o->is_function && o->template_decl == nullptr && ! cmm_lib_file (o->src_file))
+         {
+            bool known = false;
+            for (int m = 0; m < cands.size () && ! known; m ++)
+               if (ov_signature_k (cands.get (m)) == ov_signature_k (o)) known = m < lib_count || cands.get (m)->body == nullptr;
+            if (! known) cands.add (o);
+         }
+   Sequence <CmmExpr *> args;
+   for (CmmItem * a = c->param_list != nullptr ? c->param_list->first : nullptr; a != nullptr; a = a->next)
+      if (CmmExpr * x = a->toExpr ())
+         args.add (x);
+   CmmSimpleDecl * sel = cpp_select (cands, args);
+   if (sel == nullptr) return d;
+   if (! cmm_lib_file (sel->src_file)) return sel;
+   string sig = ov_signature_k (sel);
+   for (int k = 0; k < sc->item_list.size (); k ++)
+      if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
+         if (o->item_name == d->item_name && o->is_function && o->template_decl == nullptr && ! cmm_lib_file (o->src_file) &&
+             ov_signature_k (o) == sig)
+            return o;
+   return sel;
+}
+
 void OverloadCalls::call (CmmCallExpr * c)
 {
    CmmExpr * left = c->left;
@@ -585,6 +645,11 @@ void OverloadCalls::call (CmmCallExpr * c)
    }
    CmmSimpleDecl * d = convSimpleDecl (decl);
    if (d == nullptr || name == nullptr) return;
+   if (left->toSimpleName () != nullptr)
+   {
+      CmmSimpleDecl * lo = lib_header_overload (d, c);
+      if (lo != d) { d = lo; name->item_decl = lo; }
+   }
    if (! set->group_of.contains (d)) { address_args (d, c); return; }
    OverloadGroup * g = set->group_of.get (d);
    if (g->repr.size () < 2 || g->fixed) { address_args (d, c); return; }   // extern "C++" (Qt), nahradni hlavicky - beze zmeny
@@ -909,79 +974,6 @@ static void infer_arg_type (CmmExpr * e)
    types.visit (e);
 }
 
-/* typ celociselneho literalu jako v C: pripona u / l, jinak podle hodnoty (desitkovy
-   int, long; sestnactkovy a osmickovy i unsigned) - parser dava vsem typ int */
-static CmmSimpleType * literal_type (bool uns, bool lng)
-{
-   static CmmSimpleType * types [4] = { nullptr, nullptr, nullptr, nullptr };
-   int inx = (uns ? 1 : 0) + (lng ? 2 : 0);
-   if (types [inx] == nullptr)
-   {
-      CmmSimpleType * t = new CmmSimpleType;
-      t->kind = simpleType;
-      t->a_int = ! lng;
-      t->a_long = lng;
-      t->a_unsigned = uns;
-      types [inx] = t;
-   }
-   return types [inx];
-}
-
-/* celociselny typ (char, short, int, long, bool, vycet): sirka v bajtech a unsigned */
-static bool int_kind (CmmType * type, long & size, bool & uns)
-{
-   CmmType * t = strip_type (type);
-   if (t == nullptr) return false;
-   if (t->toEnum () != nullptr) { size = 4; uns = false; return true; }
-   CmmSimpleType * st = t->toSimpleType ();
-   if (st == nullptr || st->a_void || st->a_float || st->a_double || st->a_long_double) return false;
-   size = c_type_size (t);
-   uns = st->a_unsigned && ! st->a_bool;
-   return true;
-}
-
-/* povyseni: char, short, bool, vycet => int; int, long beze zmeny (nullptr - neni cele cislo) */
-static CmmType * promoted_int (CmmType * type)
-{
-   long size = 0;
-   bool uns = false;
-   if (! int_kind (type, size, uns)) return nullptr;
-   if (size < 4) return literal_type (false, false);
-   return literal_type (uns, size >= 8);
-}
-
-/* spolecny typ dvou celociselnych operandu (vetsi sirka; pri stejne sirce unsigned,
-   je-li jeden z nich unsigned; long pojme kazdy unsigned int) */
-static CmmType * common_int (CmmType * a, CmmType * b)
-{
-   long sa = 0, sb = 0;
-   bool ua = false, ub = false;
-   if (! int_kind (a, sa, ua) || ! int_kind (b, sb, ub)) return nullptr;
-   if (sa < 4) { sa = 4; ua = false; }
-   if (sb < 4) { sb = 4; ub = false; }
-   if (sa == sb) return literal_type (ua || ub, sa >= 8);
-   return sa > sb ? literal_type (ua, sa >= 8) : literal_type (ub, sb >= 8);
-}
-
-CmmType * int_literal_type (string text)   // also comp-lower.cc
-{
-   bool u = false, l = false;
-   while (text.length () > 0)
-   {
-      char c = text [text.length () - 1];
-      if (c == 'u' || c == 'U') u = true;
-      else if (c == 'l' || c == 'L') l = true;
-      else break;
-      text = text.substr (0, text.length () - 1);
-   }
-   bool dec = ! (text.length () > 1 && text [0] == '0');   // 0x.., 0..
-   unsigned long long v = strtoull (text.c_str (), nullptr, 0);
-   if (! l && v <= 0x7FFFFFFFULL && ! u) return literal_type (false, false);   // int
-   if (! l && v <= 0xFFFFFFFFULL && (u || ! dec)) return literal_type (true, false);   // unsigned
-   if (v <= 0x7FFFFFFFFFFFFFFFULL && ! u) return literal_type (false, true);   // long
-   return literal_type (true, true);   // unsigned long
-}
-
 /* operator op with nparams parameters declared in a class of a library header (or its bases) */
 static CmmSimpleDecl * lib_member_operator (CmmClass * cls, string op, int nparams)
 {
@@ -1026,6 +1018,34 @@ void ExprTypes::infer (CmmExpr * e)
       // a [i] with an object of a C++ class: the result of its operator [] (list [i].length ())
       CmmIndexExpr * ix = e->toIndexExpr ();
       CmmType * lt = ix->left != nullptr ? ix->left->item_type : nullptr;
+      // (c ? "0123456789ABCDEF" : "0123456789abcdef") [n] (print_hex of ToaruOS), "abc" [n]: a
+      // character - without a type the generator took an element of 8 bytes
+      {
+         CmmExpr * base = ix->left;
+         while (base != nullptr && base->kind == subexprExpr) base = base->toSubexprExpr ()->param;
+         bool text = base != nullptr && base->kind == stringValue;
+         if (base != nullptr && base->kind == condExpr)
+            if (CmmAssignmentExpr * ce = base->toAssignmentExpr ())
+            {
+               CmmExpr * m = ce->middle;
+               CmmExpr * r = ce->right;
+               while (m != nullptr && m->kind == subexprExpr) m = m->toSubexprExpr ()->param;
+               while (r != nullptr && r->kind == subexprExpr) r = r->toSubexprExpr ()->param;
+               text = m != nullptr && r != nullptr && m->kind == stringValue && r->kind == stringValue;
+            }
+         if (text)
+         {
+            static CmmSimpleType * char_type = nullptr;
+            if (char_type == nullptr)
+            {
+               char_type = new CmmSimpleType;
+               char_type->kind = simpleType;
+               char_type->a_char = true;
+            }
+            e->item_type = char_type;
+            return;
+         }
+      }
       if (lt != nullptr && ! is_pointer_type (lt))
          if (CmmClass * cls = complete_class (class_of_type (lt)))
             if (cmm_lib_file (cls->src_file) && cls->members != nullptr)
@@ -1140,6 +1160,54 @@ void ExprTypes::infer (CmmExpr * e)
       }
       return;
    }
+   if (kind == dotMemberExpr || kind == arrowMemberExpr)
+   {
+      // x .* pm, p ->* pm with a pointer to a data member (declared as a pointer to the type of
+      // the member, fix_member_pointer): the type of the member
+      CmmBinaryExpr * mb = e->toBinaryExpr ();
+      CmmType * rt = mb->right != nullptr ? strip_type (mb->right->item_type) : nullptr;
+      if (rt != nullptr && rt->toPointerDeclarator () != nullptr && rt->toPointerDeclarator ()->type_from != nullptr &&
+          strip_type (rt->toPointerDeclarator ()->type_from)->toFunctionDeclarator () == nullptr)
+         e->item_type = rt->toPointerDeclarator ()->type_from;
+      return;
+   }
+   if ((kind == addExpr || kind == subExpr) && e->item_type == nullptr && cmm_lib_main != "")
+   {
+      // it + n, it - n, it - other with an object of a library class: the result of its operator
+      // (qSwap (* begin, * (begin + 1)) of qMerge: the type of the second argument was not known
+      // and the call was bound to the last specialization of qSwap)
+      CmmBinaryExpr * b = e->toBinaryExpr ();
+      CmmType * lt = b->left != nullptr ? b->left->item_type : nullptr;
+      if (lt != nullptr && ! is_pointer_type (lt) && ! is_array_type (lt))
+      {
+         CmmClass * rc = b->right != nullptr && b->right->item_type != nullptr && ! is_pointer_type (b->right->item_type) ?
+                         class_of_type (b->right->item_type) : nullptr;
+         string op = kind == addExpr ? "+" : "-";
+         CmmSimpleDecl * found = nullptr;
+         CmmClass * cls = complete_class (class_of_type (lt));
+         for (int guard = 0; cls != nullptr && guard < 20 && found == nullptr; guard ++)
+         {
+            if (cls->members == nullptr || ! cmm_lib_file (cls->src_file)) break;
+            for (CmmItem * m = cls->members->first; m != nullptr && found == nullptr; m = m->next)
+               if (CmmSimpleDecl * f = m->toSimpleDecl ())
+                  if (f->is_function && cpp_decl_op (f) == op)
+                  {
+                     Sequence <CmmSimpleDecl *> params;
+                     cpp_params (f, params);
+                     if (params.size () != 1) continue;
+                     bool pc = params [0]->item_type != nullptr && ! is_pointer_type (params [0]->item_type) &&
+                               class_of_type (params [0]->item_type) != nullptr;
+                     if (pc == (rc != nullptr)) found = f;   // (it - n: operator- (int), it - other: operator- (iterator))
+                  }
+            cls = complete_class (base_class (cls));
+         }
+         if (found != nullptr)
+         {
+            e->item_type = spec_type (decl_result_type (found));
+            return;
+         }
+      }
+   }
    if ((kind == addExpr || kind == subExpr) && e->item_type == nullptr)
    {
       // cecko: p + n, n + p, p - n - ukazatel (pole => ukazatel na prvek): (p + 1)->x
@@ -1164,10 +1232,9 @@ void ExprTypes::infer (CmmExpr * e)
    if (kind == addExpr || kind == subExpr || kind == mulExpr || kind == divExpr || kind == modExpr ||
        kind == bitAndExpr || kind == bitOrExpr || kind == bitXorExpr || kind == shlExpr || kind == shrExpr)
    {
-      // cela cisla: obvykle aritmeticke prevody C (1ULL << n je unsigned long, u + 1 unsigned)
+      // cela cisla: obvykle aritmeticke prevody C (type-rules.cc)
       CmmBinaryExpr * b = e->toBinaryExpr ();
-      bool shift = kind == shlExpr || kind == shrExpr;
-      CmmType * t = shift ? promoted_int (b->left->item_type) : common_int (b->left->item_type, b->right->item_type);
+      CmmType * t = binary_int_type (kind, b->left->item_type, b->right->item_type);
       if (t != nullptr)
       {
          e->item_type = t;
@@ -1177,7 +1244,7 @@ void ExprTypes::infer (CmmExpr * e)
    if (kind == plusExpr || kind == minusExpr || kind == bitNotExpr)
    {
       // -x, ~x: povyseny typ operandu (~0u je unsigned, -c je int)
-      CmmType * t = promoted_int (e->toUnaryExpr ()->param->item_type);
+      CmmType * t = unary_int_type (e->toUnaryExpr ()->param->item_type);
       if (t != nullptr)
       {
          e->item_type = t;
@@ -1188,12 +1255,9 @@ void ExprTypes::infer (CmmExpr * e)
    {
       // (double) i / 4: parser neznal typ pretypovani - vysledek double
       CmmBinaryExpr * b = e->toBinaryExpr ();
-      if (! is_real_type (e->item_type) && (is_real_type (b->left->item_type) || is_real_type (b->right->item_type)))
-      {
-         if (is_real_type (b->left->item_type) && ! is_float_type (b->left->item_type)) e->item_type = b->left->item_type;
-         else if (is_real_type (b->right->item_type)) e->item_type = b->right->item_type;
-         else e->item_type = b->left->item_type;
-      }
+      if (! is_real_type (e->item_type))
+         if (CmmType * t = binary_real_type (b->left->item_type, b->right->item_type))
+            e->item_type = t;
       return;
    }
    if (kind == condExpr)
@@ -1593,6 +1657,7 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
       {
          if (CmmType * rt = decl_result_type (f)) e->item_type = rt;
          if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);
+         if (cmm_app_track && f->item_unit != 0) cmm_app_use (f->item_unit);   // cmm --dcl: the function that was selected
       }
    }
    else if (CmmExpr * moved = cpp_lib_move_arg (e))
@@ -1605,6 +1670,7 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
       {
          if (CmmType * rt = decl_result_type (f)) call->item_type = rt;
          if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);   // its body, when a header has it (comp.cc lib_lazy_run)
+         if (cmm_app_track && f->item_unit != 0) cmm_app_use (f->item_unit);   // cmm --dcl: the function that was selected
       }
    }
    else if (CmmBinaryExpr * be = e->toBinaryExpr ())
@@ -1616,8 +1682,17 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
          {
             if (CmmType * rt = decl_result_type (f)) be->item_type = rt;
             if (func != nullptr && cmm_lib_main != "") cmm_lib_wanted.add (f);
+            if (cmm_app_track && f->item_unit != 0) cmm_app_use (f->item_unit);   // cmm --dcl: the function that was selected
          }
       }
+   }
+   else if (e->kind == minusExpr || e->kind == plusExpr || e->kind == bitNotExpr)
+   {
+      // - point: the operator - (const QPoint &) of a header - its body on demand (lib_lazy_run)
+      if (func != nullptr && cmm_lib_main != "")
+         if (CmmExpr * uc = cpp_unary_call (e))
+            if (CmmCallExpr * c = uc->toCallExpr ())
+               if (c->cpp_func != nullptr) cmm_lib_wanted.add (c->cpp_func);
    }
    cpp_current_const = save_const;
    cpp_current_class = save;
@@ -2045,6 +2120,35 @@ void TempObjects::ref_args (CmmCallExpr * call)
    }
 }
 
+/* the values of a compound literal (the arguments of __cm_literal_object from the index first;
+   a list in the list is the call __cm_list (...)) as an initializer list */
+CmmInitList * TempObjects::literal_list (Sequence <CmmExpr *> & args, int first)
+{
+   CmmInitList * values = new CmmInitList;
+   values->kind = initList;
+   for (int k = first; k < args.size (); k ++)
+   {
+      CmmExpr * x = args.get (k);
+      CmmCallExpr * c = x->toCallExpr ();
+      if (c != nullptr && c->left != nullptr && c->left->kind == simpleName && c->left->item_decl == nullptr &&
+          get_simple_name (c->left) == "__cm_list")
+      {
+         Sequence <CmmExpr *> inner;
+         if (c->param_list != nullptr)
+            for (CmmItem * a = c->param_list->first; a != nullptr; a = a->next)
+               if (CmmExpr * ax = a->toExpr ()) inner.add (ax);
+         values->add (literal_list (inner, 0));
+         continue;
+      }
+      x->remove ();
+      CmmInitSimple * v = new CmmInitSimple;
+      v->kind = initSimple;
+      v->inner_expr = x;
+      values->add (v);
+   }
+   return values;
+}
+
 /* jmeno promenne misto docasneho objektu */
 CmmExpr * TempObjects::temp_name (CmmSimpleDecl * d, CmmExpr * old)
 {
@@ -2064,6 +2168,50 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
    {
       call->left = expr (call->left);
       list (call->param_list);
+      // __cm_literal_object ((T) 0, a, b): a compound literal of C99 (comp.cc compound_literal) -
+      // the hidden variable T cm_tN = { a, b }; before the statement, its name in the place of the call
+      if (call->left != nullptr && call->left->kind == simpleName && call->left->item_decl == nullptr && call->param_list != nullptr &&
+          get_simple_name (call->left) == "__cm_literal_object")
+      {
+         // (an array, __cm_literal_array: a place in the frame, filled where the value is asked -
+         // the generator, instr-asm.cc; it can stand in a condition of a loop or after ||)
+         bool array = false;
+         Sequence <CmmExpr *> args;
+         for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)
+            if (CmmExpr * x = a->toExpr ()) args.add (x);
+         CmmType * t = nullptr;
+         CmmExpr * type_name = nullptr;
+         if (args.size () > 0)
+            if (CmmCastExpr * ce = args.get (0)->toCastExpr ())
+               if (CmmSubexprExpr * sub = ce->left != nullptr ? ce->left->toSubexprExpr () : nullptr)
+                  if (sub->param != nullptr && (sub->ptr == nullptr || sub->ptr->first == nullptr))
+                  {
+                     type_name = sub->param;
+                     t = spec_type (sub->param);
+                  }
+         if (t == nullptr || t->toPointerDeclarator () != nullptr)
+            error ("Compound literal: the type is not supported (the name of a type)",
+                   recallFileName (call->src_file), call->src_line, call->src_col);
+         // T cm_tN = { ... }; with the name of the type as it was written (a struct, a typedef of
+         // an array - gfx_matrix_t is double [2][3])
+         counter ++;
+         CmmSimpleDecl * d = new CmmSimpleDecl;
+         d->item_name = "cm_t" + IntToStr (counter);
+         d->item_type = t;
+         d->src_file = call->src_file; d->src_line = call->src_line; d->src_col = call->src_col;
+         d->type_spec = type_name;
+         CmmBasicDeclarator * bd = new CmmBasicDeclarator;
+         CmmSimpleName * qn = new CmmSimpleName;
+         qn->id = d->item_name;
+         bd->qual_name = qn;
+         d->declarator = bd;
+         CmmInitList * values = literal_list (args, 1);
+         CmmInitializer * init = new CmmInitializer;
+         init->value = values;
+         d->init = init;
+         pending.add (d);
+         return temp_name (d, call);
+      }
       ref_args (call);
       if (CmmClass * cls = temp_class (call))
       {
@@ -2137,6 +2285,11 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
       c->right = expr (c->right);
       return e;
    }
+   // --lib-headers: new QRegExpPrivate (QRegExpEngineKey (pattern, syntax, cs)) of qregexp.cpp -
+   // a temporary object among the arguments of the constructor
+   if (e->kind == newExpr && cmm_lib_main != "")
+      if (CmmNewExpr * n = e->toNewExpr ())
+         if (n->init_list != nullptr) list (n->init_list);
    if (e->kind == sizeofExpr || e->kind == newExpr || e->kind == deleteExpr || e->kind == modernCastExpr)
       return e;
    if (CmmUnaryExpr * u = e->toUnaryExpr ())

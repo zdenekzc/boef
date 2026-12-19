@@ -226,6 +226,15 @@ void ToCpp::send_expr (CmmExpr * expr)
             return;
          }
 
+   // f <T> as a value, bound to the instance of the function template (comp.cc tpl_value)
+   if (expr != nullptr && expr->kind == templateName && expr->toTemplateName ()->left != nullptr && expr->item_decl != nullptr)
+      if (CmmSimpleDecl * inst = expr->item_decl->toSimpleDecl ())
+         if (inst->template_decl == nullptr && expr->toTemplateName ()->left->item_decl == inst)
+         {
+            send (inst->mod_rename != "" ? inst->mod_rename : inst->item_name);   // (the name the passes gave it)
+            return;
+         }
+
    #if 0    
    if (expr->kind == newExpr)
    {

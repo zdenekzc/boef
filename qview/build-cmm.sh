@@ -24,8 +24,8 @@ ln -sfn /usr/include/X11 $B/x11/inc/X11   # <X11/Xlib.h> for cmm without the who
 SOURCES="view-main view edit tree prop info opt colorbutton toolbutton code-utils code-tree code-comp code-import qt-import area files"
 MOC_HEADERS="view edit tree prop info area files"
 CMM_LIB="cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc
- lower-lifetime.cc cmm-passes.cc sem-types.cc c2cpp.cc c2py.cc cpp-common.cc cpp-lib.cc qt-comp.cc c2py-qt.cc
- instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc basic.cc basic-expr.cc basic-ffi.cc cminirt-host.cc dump.cc cmm-front.cc"
+ lower-lifetime.cc cmm-passes.cc sem-types.cc type-rules.cc c2cpp.cc c2py.cc cpp-common.cc cpp-lib.cc qt-comp.cc c2py-qt.cc
+ instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc basic.cc basic-expr.cc basic-ffi.cc cminirt-host.cc dump.cc cmm-front.cc cmm-app.cc"
 UTILS="conv str inf textio envio"
 MODULES="Qt5Core Qt5Gui Qt5Widgets Qt5UiTools x11"
 DEFS="USE_QT5 USE_CMM USE_XLIB USE_AREA USE_FILES USE_QT_IMPORT"

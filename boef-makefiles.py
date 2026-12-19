@@ -466,8 +466,8 @@ def source_modules (base_dir) :
    d.rule ("cmm_parser.cpp cmm_product.cpp cmm_lexer.cpp cmm_data.cpp", "$(BUILD)/cmm-grammar.stamp")
    # c2cpp.cc (ToCpp) neni backend: parser vypisuje sablonovym instancim (dump.cc)
    d.prog_source ("cmm_decl.cc", "comp.cc", "comp-passes.cc", "comp-lower.cc", "cmm-classes.cc",
-                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "c2cpp.cc", "c2py.cc",
-                  "cpp-common.cc", "cpp-lib.cc", "cmm-front.cc", "cmm_main.cc")
+                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "type-rules.cc", "c2cpp.cc", "c2py.cc",
+                  "cpp-common.cc", "cpp-lib.cc", "cmm-front.cc", "cmm-app.cc", "cmm_main.cc")
    d.prog_source ("instr-asm.cc", "instr-asm-data.cc", "instr-asm-stat.cc", "instr-asm-class.cc",
                   "instr-pasm.cc", "basic.cc", "basic-expr.cc", "basic-ffi.cc", "dump.cc")
    d.prog_source ("cminirt-host.cc")                  # behova knihovna cminirt (cm_host_symbol)
@@ -493,6 +493,9 @@ def source_modules (base_dir) :
    d.rule ("test-lib-headers", "cmm.bin", "sh test-lib-headers.sh", phony = True)
    d.rule ("test-libstdcxx", "cmm.bin", "sh test-libstdcxx.sh", phony = True)
    d.rule ("test-qt-headers", "cmm.bin", "sh test-qt-headers.sh", phony = True)
+   d.rule ("test-lib-source", "cmm.bin", "sh test-lib-source.sh", phony = True)
+   # Qt 4.4.3 (../qt4-x11): the sources of the library by cmm --lib-headers (host/host.sh)
+   d.rule ("test-qt4-lib", "cmm.bin", "sh test-qt4-lib.sh", phony = True)
    d.rule ("quick", "test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
 
    # -- grm, code, llvm-tools: Python nastroje (neprekladaji se) --

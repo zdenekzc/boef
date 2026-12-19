@@ -16,6 +16,12 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
 CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequence <string> & defines,
                                 string sys_dir, string inp_name, bool basic);
 
+
+/* parts of cmm_parse_source (cmm --dcl, cmm-app.cc: one process for every source of an application) */
+class TplParser;
+string cmm_source_text (TplParser * first, string inp_name, bool basic, bool & rewritten);
+void cmm_parse_finish (CmmInitCompiler * parser, CmmDeclSect * decl_list, string sys_dir, string inp_name);
+
 CLOSE_NAMESPACE
 
 #endif

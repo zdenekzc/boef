@@ -10,7 +10,8 @@
 
 ## cmm - prekladac C--, generator Pythonu a BASIC interpret
 
-`cmm/` vychazi z `/abc/compiler/cmm` a zachovava mistni opravy pro cteni Qt 5
+`cmm/` vychazi z `/abc/compiler/cmm` (naposledy prevzato 2026-12-19 ze stavu `1bde1f7`,
+bez backendu arm64, riscv64, c2c a llvm) a zachovava mistni opravy pro cteni Qt 5
 hlavicek pres `-isystem` a kompilaci casti Qt 4. Parser a produkt generuje
 **grm v Pythonu** z `cmm/cmm.g` rezimem `--gram-compat` (rozdeleny vystup jako
 gram: `cmm_data`, `cmm_lexer`, `cmm_parser`, `cmm_product`; gram bin se nepouziva).

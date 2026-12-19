@@ -210,7 +210,7 @@ void PasmModule::program (CmmItemSect * decl_list)
    AsmDir (&prog, ipX64, nullptr, nullptr);
    ext_cur = AsmTextLine (&prog, "");
    AsmTextLine (&prog, "");
-   AsmDir (&prog, iSegment, label_named ("data"), "use64 para");
+   data_seg = AsmDir (&prog, iSegment, label_named ("data"), "use64 para");
    str_cur = AsmTextLine (&prog, "; retezcove konstanty");
    data_cur = AsmTextLine (&prog, "; promenne");
    AsmDir (&prog, iEnds, label_named ("data"), nullptr);
@@ -226,7 +226,11 @@ void PasmModule::program (CmmItemSect * decl_list)
 
    AsmNode * save = AsmSetCursor (&prog, ext_cur);
    for (size_t i = 0; i < extern_order.size (); i++)
-      AsmDir (&prog, iExtrn, externs.get (extern_order [i]), ("near '" + extern_order [i] + "'").c_str ());
+   {
+      string en = extern_order [i];
+      bool got = en.length () > 9 && en.substr (en.length () - 9) == "@GOTPCREL";   // a_got_extern
+      AsmDir (&prog, iExtrn, externs.get (en), ((got ? "qword '" : "near '") + en + "'").c_str ());
+   }
    // oddeleny preklad: pojmenovana navesti bez definice v souboru (T::f, extern int x)
    for (int i = 0; i < named.size (); i++)
    {
@@ -241,7 +245,7 @@ void PasmModule::program (CmmItemSect * decl_list)
    {
       int n = public_order [i];
       if (rolled_back.contains (n)) continue;
-      AsmDir (&prog, iPublic, lab (n), ("'" + names.get (n) + "'" + (weak.contains (n) ? string (" 'weak'") : string (""))).c_str ());
+      AsmDir (&prog, iPublic, lab (n), ("'" + cmm_linker_name (names.get (n)) + "'" + (weak.contains (n) ? string (" 'weak'") : string (""))).c_str ());
    }
    AsmSetCursor (&prog, save);
 }
@@ -271,7 +275,11 @@ void PasmModule::lib_uses_write (string file_name)
    for (int i = 0; i < lib_main_classes.size (); i++)
       fprintf (f, "C %s\n", lib_main_classes.get (i).c_str ());
    for (int i = 0; i < extern_order.size (); i++)
-      fprintf (f, "S %s\n", extern_order.get (i).c_str ());
+   {
+      string en = extern_order.get (i);
+      if (en.length () > 9 && en.substr (en.length () - 9) == "@GOTPCREL") en = en.substr (0, en.length () - 9);
+      fprintf (f, "S %s\n", en.c_str ());
+   }
    // (functions of headers that could be compiled here and were not: labels without a definition)
    for (int i = 0; i < named.size (); i++)
    {
@@ -493,6 +501,7 @@ AsmLabel * PasmModule::lab (int n)
 
 AsmLabel * PasmModule::ext (string name)
 {
+   name = cmm_linker_name (name);   // __redirect (readdir, readdir64) of a header of ToaruOS
    if (externs.contains (name)) return externs.get (name);
    AsmLabel * l = label_named (pasm_name ("X", ++ sym_count, name));
    externs.store (name, l);
@@ -845,7 +854,12 @@ void PasmModule::a_ret ()
 }
 
 void PasmModule::a_call_label (int label)
-{ ins1 (iCall, AsmLab (lab (label))); }
+{
+   // --pic: a weak function of this unit (__get_argv of the libc of ToaruOS, which its dynamic
+   // linker defines too) is called by its symbol - the one the linker chooses
+   if (cmm_pic && names.contains (label) && cmm_weak_names.contains (names.get (label))) { a_call_extern (names.get (label)); return; }
+   ins1 (iCall, AsmLab (lab (label)));
+}
 
 void PasmModule::a_call_extern (string name)
 { ins1 (iCall, AsmLab (ext (name))); }
@@ -855,7 +869,19 @@ void PasmModule::a_call_r (int r)
 { ins1 (iCall, R (r)); }
 
 void PasmModule::a_lea_extern (int r, string name)
-{ ins2 (iLea, R (r), AsmMemLab (0, ext (name), 0)); }
+{
+   // --far-externs: the symbol can be farther than 2 GB (a module of a kernel) - its address
+   // from the global offset table
+   if (cmm_far_externs) { a_got_extern (r, name); return; }
+   ins2 (iLea, R (r), AsmMemLab (0, ext (name), 0));
+}
+
+/* mov r, qword ptr [X]  with  extrn X: qword 'name@GOTPCREL'  (asm/code.c ElfGotName) */
+void PasmModule::a_got_extern (int r, string name)
+{
+   AsmLabel * l = ext (name + "@GOTPCREL");
+   ins2 (iMov, R (r), AsmMemLab (8, l, 0));
+}
 
 /* data */
 void PasmModule::a_data_begin (int label, bool global)
@@ -863,7 +889,19 @@ void PasmModule::a_data_begin (int label, bool global)
    defined.store (label, true);
    if (global) make_public (label);
    AsmNode * code = data_begin (data_cur);
-   AsmDir (&prog, iAlign, nullptr, "qword");   // pasm: align qword (ne align 8)
+   if (data_align > 8)
+   {
+      // __attribute__ ((aligned (N))): align N, the segment aligned to a page when 16 bytes
+      // (para) are not enough
+      AsmDir (&prog, iAlign, nullptr, IntToStr ((int) data_align).c_str ());
+      if (data_align > 16 && data_seg != nullptr && ! data_seg_page)
+      {
+         data_seg->text = strdup ("use64 page");
+         data_seg_page = true;
+      }
+   }
+   else
+      AsmDir (&prog, iAlign, nullptr, "qword");   // pasm: align qword (ne align 8)
    AsmNode * n = AsmBind (&prog, lab (label));
    list_names.data.store (string (lab (label)->name), true);
    if (names.contains (label)) AsmComment (n, names.get (label).c_str ());
@@ -875,6 +913,13 @@ void PasmModule::a_data_q (long long v)
 
 void PasmModule::a_data_q_label (int label)
 { data_item (iDq, AsmOffset (lab (label))); }
+
+void PasmModule::a_data_q_label_off (int label, long offset)
+{
+   AsmOp o = AsmOffset (lab (label));
+   o.val = offset;
+   data_item (iDq, o);
+}
 
 void PasmModule::a_data_q_extern (string name)
 { data_item (iDq, AsmOffset (ext (name))); }
@@ -905,6 +950,38 @@ bool PasmModule::a_atomic (int op, int bytes)
    }
    else if (op == 2) ins2 (iMov, AsmReg (bytes == 4 ? EAX : RAX), m);
    else if (op == 3) ins2 (iMov, m, AsmReg (bytes == 4 ? ESI : RSI));
+   else if (op == 5)
+   {
+      // testAndSetOrdered (expected, value) of Qt 4: lock cmpxchg [rdi], rdx (edx) with the
+      // expected value in rax; the result is the flag Z. (The instruction as bytes: F0 [48] 0F B1 17.)
+      ins2 (iMov, AsmReg (bytes == 4 ? EAX : RAX), AsmReg (bytes == 4 ? ESI : RSI));
+      AsmOp b [5];
+      int n = 0;
+      b [n ++] = AsmImm (0xF0);
+      if (bytes == 8) b [n ++] = AsmImm (0x48);
+      b [n ++] = AsmImm (0x0F); b [n ++] = AsmImm (0xB1); b [n ++] = AsmImm (0x17);
+      AsmData (&prog, nullptr, iDb, n, b);
+      ins1 (iSete, AsmReg (AL));
+      ins2 (iMovzx, AsmReg (EAX), AsmReg (AL));
+   }
+   else if (op == 6)
+   {
+      // fetchAndAddOrdered (value) of Qt 4: lock xadd [rdi], rsi (esi); the result is the old
+      // value. (F0 [48] 0F C1 37.)
+      AsmOp b [5];
+      int n = 0;
+      b [n ++] = AsmImm (0xF0);
+      if (bytes == 8) b [n ++] = AsmImm (0x48);
+      b [n ++] = AsmImm (0x0F); b [n ++] = AsmImm (0xC1); b [n ++] = AsmImm (0x37);
+      AsmData (&prog, nullptr, iDb, n, b);
+      ins2 (iMov, AsmReg (bytes == 4 ? EAX : RAX), AsmReg (bytes == 4 ? ESI : RSI));
+   }
+   else if (op == 7)
+   {
+      // fetchAndStoreOrdered (value) of Qt 4: xchg [rdi], rsi (the lock is implied)
+      ins2 (iXchg, m, AsmReg (bytes == 4 ? ESI : RSI));
+      ins2 (iMov, AsmReg (bytes == 4 ? EAX : RAX), AsmReg (bytes == 4 ? ESI : RSI));
+   }
    else return false;
    return true;
 }

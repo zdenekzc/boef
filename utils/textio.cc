@@ -577,6 +577,7 @@ InputItem::InputItem () :
    token_text (""),
    token_val (""),
    token_sym (' '),
+   token_tag (-1),
 
    inp_ch (0),
    inp_started (false),
@@ -600,6 +601,7 @@ void InputItem::clear ()
    symbol = 0;
    kind = startToken;
    token_text = "";
+   token_tag = -1;
 
    // do not change 'next' field
    prev_comment = NULL;
@@ -1308,6 +1310,7 @@ void RewindInput::pick ()
    tokenTxt = present->token_text;
    tokenVal = present->token_val;
    tokenSym = present->token_sym;
+   tokenTag = present->token_tag;
 
    inpCh = present->inp_ch;
    inpStarted = present->inp_started;
@@ -1333,6 +1336,7 @@ void RewindInput::remember ()
    present->token_text = tokenTxt;
    present->token_val = tokenVal;
    present->token_sym = tokenSym;
+   present->token_tag = tokenTag;
 
    present->inp_ch = inpCh;
    present->inp_started = inpStarted;

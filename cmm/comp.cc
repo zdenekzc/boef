@@ -11,6 +11,7 @@
 #include "cpp-common.h"    // resolve_cpp: vyber funkci trid C++ (Qt)
 #include "dump.h"          // tpl_instance_text (CMM_AST_TEMPLATES)
 #include "cpp-lib.h"       // cmm_lib_inline, cmm_lib_c_linkage
+#include "cmm-app.h"       // cmm --dcl: shared headers of an application
 #include "textio.h"        // recallFileName
 
 #include "inf.h" // trace 
@@ -140,15 +141,29 @@ CmmCompiler::CmmCompiler ()
    extern_cpp_depth = 0;
    extern_c_depth = 0;
    lib_decl_depth = 0;
+   lib_raw_free_template = false;
    lib_spec_count = 0;
    class_qualifier = nullptr;
    angle_split = false;
+   enum_tail = 0;
+   enum_typedef = false;
    pq_pos = 0;
    inline_namespace = false;
    template_keyword = false;
    alignas_pending = false;
+   embed_pending = nullptr;
+   attr_class = nullptr;
+   prev_raw_symbol = 0;
+   rq_pos = 0;
+   attr_ident = "";
+   attr_brackets = 0;
+   attr_weak = false;
+   attr_ctor = false;
    last_symbol = 0;
    func_depth = 0;
+   class_var_count = 0;
+   decl_class_level = -1;
+   typedef_pending = false;
    defer_on = -1;
    tpl_root = nullptr;
    tpl_spec_decl = nullptr;
@@ -272,8 +287,41 @@ void CmmCompiler::enter (CmmDecl * item)
 void CmmCompiler::enterIntoScope (CmmScope * scope, CmmDecl * item)
 {
    // cout << "ENTER " << item->name << " to " << scope->name << endl;
-   scope->item_dict.store (item->item_name, item);
+   // struct stat { ... }; and then int stat (const char *, struct stat *); (sys/stat.h): the name
+   // is the function from now on, the structure keeps the name __cm_struct_stat - the name that
+   // getToken gives to stat after the keyword struct
+   if (cmm_lib_main != "" && item->toClass () == nullptr && item->item_name != "" && scope->item_dict.contains (item->item_name))
+      if (CmmDecl * old = scope->item_dict.get (item->item_name))
+         if (old->toClass () != nullptr && item->toSimpleDecl () != nullptr && scope->toClass () == nullptr)
+            scope->item_dict.store ("__cm_struct_" + item->item_name, old);
+   // a source of C: a local variable with the name of a structure of an outer scope
+   // (packet_t * packet = ...; sizeof (struct packet *) of packetfs.c of ToaruOS) - the same
+   if (cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" && item->toSimpleDecl () != nullptr &&
+       item->item_name != "" && scope->toClass () == nullptr && ! scope->item_dict.contains (item->item_name))
+      if (CmmDecl * outer = lookup (item->item_name))
+         if (outer->toClass () != nullptr)
+         {
+            // (in the scope of the structure: the token after } of the function - struct tm * f
+            // () after a function with a parameter tm - is read while its scope is still open,
+            // the name it gets has to be known after it too)
+            CmmScope * home = outer->item_context != nullptr ? outer->item_context : scope;
+            home->item_dict.store ("__cm_struct_" + item->item_name, outer);
+         }
+   // a source of C: enum { ..., MenuEntry_Normal, ... } and then struct MenuEntry_Normal { ... }
+   // (toaru/menu.h): the name stays the value of the enum (or the function, the variable), the
+   // structure is known by the name that getToken gives it after the keyword struct
+   bool tag_only = false;
+   if (cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" && item->toClass () != nullptr &&
+       item->item_name != "" && scope->toClass () == nullptr && scope->item_dict.contains (item->item_name))
+      if (CmmDecl * old = scope->item_dict.get (item->item_name))
+         if (old != item && (old->toEnumItem () != nullptr || old->toSimpleDecl () != nullptr))
+         {
+            scope->item_dict.store ("__cm_struct_" + item->item_name, item);
+            tag_only = true;
+         }
+   if (! tag_only) scope->item_dict.store (item->item_name, item);
    scope->item_list.add (item);
+   if (cmm_app_track) item->item_unit = tpl_root != nullptr ? app_unit : cmm_app_cur_unit;   // cmm --dcl
 
    item->item_context = scope;
    if (scope->item_qual != "")
@@ -377,6 +425,7 @@ CmmDecl * CmmCompiler::searchScope (CmmScope * scope, string name)
       search_depth --;
    }
 
+   if (cmm_app_track && result != nullptr && result->item_unit != 0) cmm_app_hit (result->item_unit);   // cmm --dcl
    return result;
 }
 
@@ -575,6 +624,8 @@ CmmClass * complete_class (CmmClass * cls)
    int guard = 0;
    while (cls != nullptr && cls->members == nullptr && cls->full_class != nullptr && guard++ < 100)
       cls = cls->full_class;
+   // cmm --dcl: the definition of the class is needed, not only its declaration
+   if (cmm_app_track && cls != nullptr && cls->item_unit != 0) cmm_app_hit (cls->item_unit);
    return cls;
 }
 
@@ -715,6 +766,8 @@ void CmmCompiler::on_class_qualifier (CmmClass * cls)
    if (scope == nullptr) error ("Unknown class or namespace " + cls->name);
    class_qualifier = scope;
    class_outer.store (cls, scope);
+   if (cmm_app_capture && scope->item_unit != 0 && class_stack.size () == 0 && tpl_root == nullptr)
+      cmm_app_unit_member (scope->item_unit);   // cmm --dcl: kept with the outer class
 }
 
 /* library header: class X < ... > - the arguments of a specialization are skipped (they are
@@ -738,9 +791,17 @@ void CmmCompiler::on_class_name (CmmClass * cls)
          else if (isSymbol (SHR)) { depth = depth - 2; if (depth <= 0) { spec_args = spec_args + ">"; outer = true; } }
          else if (isSymbol (SEMICOLON)) break;   // not a template argument list
       }
-      if (! outer) spec_args = spec_args + tokenTxt;
+      // (token_text: :: and not ":" - template <> struct QMetaTypeId <QTextOption::Tab>)
+      if (! outer) spec_args = spec_args + token_text ();
+      // cmm --dcl: the specialization needs the declarations its arguments name
+      if (cmm_app_capture && ! outer && symbol == IDENT) lookup (tokenTxt);
       checkSymbol (symbol);
       if (depth <= 0 && inside == 0) { closed = true; break; }
+   }
+   if (cmm_app_capture && class_stack.size () == 0 && tpl_root == nullptr)
+   {
+      lookup (cls->name);        // ... and its template
+      cmm_app_unit_head ();      // (it is kept when these are, cmm-app.cc)
    }
    lib_skipped_spec.store (cls, true);
    if (closed) lib_spec_args.store (cls, spec_args);
@@ -772,6 +833,40 @@ void CmmCompiler::on_class_name (CmmClass * cls)
          }
       }
       else root->lib_full_specs.store (skey, cls);
+      // an argument that is a typedef (Q_DECLARE_BUILTIN_METATYPE (ulong, ULong): template <>
+      // struct QMetaTypeId2 <ulong>; QVariantList): the instance names the type it stands for -
+      // QMetaTypeId2 <unsigned long> - the key with that text too
+      {
+         string alt = "";
+         bool changed = false, first = true;
+         int start = 0;
+         for (int q = 0; q <= (int) spec_args.length (); q ++)
+            if (q == (int) spec_args.length () || spec_args [q] == ',')
+            {
+               string part = spec_args.substr (start, q - start);
+               start = q + 1;
+               bool ident = part != "";
+               for (int c = 0; c < (int) part.length () && ident; c ++)
+               {
+                  char ch = part [c];
+                  ident = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+               }
+               if (ident)
+                  if (CmmTypedef * td = lookup (part) != nullptr ? lookup (part)->toTypedef () : nullptr)
+                     if (td->item_type != nullptr && td->template_decl == nullptr)
+                     {
+                        string text = tpl_ast_arg_text (td->item_type);
+                        string compact = "";
+                        for (int c = 0; c < (int) text.length (); c ++)
+                           if (text [c] != ' ') compact = compact + text.substr (c, 1);
+                        if (compact != "" && compact != part) { part = compact; changed = true; }
+                     }
+               alt = alt + (first ? "" : ",") + part;
+               first = false;
+            }
+         string akey = cls->name + "<" + alt + ">";
+         if (changed && ! root->lib_full_specs.contains (akey)) root->lib_full_specs.store (akey, cls);
+      }
       // (Q_DECLARE_TYPEINFO (QString, Q_MOVABLE_TYPE): cpp-common.cc cpp_lib_typeinfo)
       if (cls->name == "QTypeInfo")
       {
@@ -788,6 +883,29 @@ bool CmmCompiler::is_skipped_spec (CmmClass * cls)
 
 void CmmCompiler::on_open_class (CmmClass * cls)
 {
+   if (embed_pending != nullptr)
+   {
+      // struct A { struct B; ... } of C with the extensions of Plan 9 (getToken): B is the base
+      CmmClass * bc = embed_pending;
+      embed_pending = nullptr;
+      if (cls->base_list == nullptr)
+      {
+         CmmSimpleName * bn = new CmmSimpleName;
+         bn->kind = simpleName;
+         bn->id = bc->item_name;
+         bn->item_decl = bc;
+         bn->item_type = bc;
+         bn->type_flag = true;
+         CmmBaseItem * bi = new CmmBaseItem;
+         bi->kind = baseItem;
+         bi->access = publicBase;
+         bi->from_cls = bn;
+         CmmBaseSect * bs = new CmmBaseSect;
+         bs->kind = baseSect;
+         bs->add (bi);
+         cls->base_list = bs;
+      }
+   }
    // cecko: baze pres typedef (class QBitArray : public QByteArray, typedef QArray <char>
    //        QByteArray) - jmeno baze dal oznacuje tridu (hledani clenu, vptr, base_class)
    if (cls->base_list != nullptr)
@@ -942,6 +1060,16 @@ void CmmCompiler::lib_late_defaults (CmmClass * cls)
 
 void CmmCompiler::on_close_class (CmmClass * cls)
 {
+   attr_class = cls;   // (the token is }: __attribute__ ((packed)) may follow it)
+   {
+      string key = IntToStr (getTokenFileInx ()) + ":" + IntToStr (getTokenLine ()) + ":" + IntToStr (getTokenCol ());
+      if (attr_later.contains (key) && attr_later.get (key) != 0)
+      {
+         long a = attr_later.get (key);
+         if (a & 1) cmm_class_packed.store (cls, true);
+         if (a / 2 > 0) cmm_class_aligned.store (cls, a / 2);
+      }
+   }
    lib_member_statements (cls);
    lib_late_defaults (cls);
    // nejvnejsi trida mimo telo funkce: odlozena tela (i vnorenych trid) - aktualni token je }
@@ -951,11 +1079,137 @@ void CmmCompiler::on_close_class (CmmClass * cls)
    closeCompletion (cls);
    closeScope ();
    if (class_outer.contains (cls)) closeScope ();   // class Outer::Inner
+   // --lib-headers: union { QHashData * d; Node * e; }; in a function (QHashData::detach_helper of
+   // qhash.cpp) - the members of a local anonymous union are local variables at one place
+   // (the generator gives them the same address: scan_locals)
+   // (not union { ... } x; - a variable of the union, QVector <T>::realloc: the token after } decides)
+   bool lone_union = false;
+   if (cmm_lib_main != "" && func_depth > 0 && class_stack.size () == 0 && cls->item_name == "" && cls->members != nullptr &&
+       display.size () > 0 && isSymbol (RBRACE))
+   {
+      InputItem * pos = mark ();
+      checkSymbol (symbol);
+      lone_union = isSymbol (SEMICOLON);
+      rewind (pos);
+   }
+   if (lone_union)
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * m = item->toSimpleDecl ())
+            if (m->item_name != "" && ! m->is_function && ! is_func_decl (m) && ! display.top ()->item_dict.contains (m->item_name))
+            {
+               display.top ()->item_dict.store (m->item_name, m);
+               cm_local_union_members.store (m, true);
+            }
    if (cmm_lib_main != "" && cls->template_decl != nullptr && cls->members != nullptr && ! in_template_pattern ())
    {
       CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
       if (root->tpl_fwd_names.size () > 0) tpl_complete_forward (cls);
    }
+   // (a member of a class of the source - struct Data { ... } * data; in QDirPrivate of Qt 4 -
+   // too; in a class of a library header lib_member_statements does it)
+   if (class_stack.size () == decl_class_level ||
+       (! class_typedef.contains (cls) && (class_stack.size () == 0 || func_depth > 0 || ! cmm_lib_file (cls->src_file))))
+      class_variable (cls);
+}
+
+/* static const union { unsigned char c [8]; double d; } x = { ... };  (qnumeric_p.h of Qt 4) -
+   a class with a body after the specifiers of a declaration: the class is read here, as a
+   declaration of its own that is put before the one that is being read, and its name follows
+   as a token (class_variable) - the type of the declaration. */
+
+void CmmCompiler::decl_class ()
+{
+   if (! (tokenTxt == "union" || tokenTxt == "struct")) return;
+   if (isSymbol (IDENT)) return;
+   InputItem * pos = mark ();
+   checkSymbol (symbol);
+   if (isSymbol (IDENT)) checkSymbol (symbol);
+   bool body = isSymbol (LBRACE);
+   rewind (pos);
+   if (! body) return;
+   int save = decl_class_level;
+   decl_class_level = class_stack.size ();
+   CmmClass * cls = parse_class_declaration ();
+   decl_class_level = save;
+   if (cls != nullptr) add_global (cls);
+}
+
+void CmmCompiler::on_decl_class (CmmDeclSpec * spec)
+{
+   decl_class ();
+}
+
+void CmmCompiler::on_const_class (CmmConstSpecifier * spec)
+{
+   decl_class ();
+}
+
+/* struct { int a; } x;  union U { ... } * p, q;  (not a member of a class - lib_member_statements,
+   not the type of a typedef): the current token is } of the class and the next one is a name or *.
+   The name of the class is put between them as a token (struct { int a; } __cm_anon_1 x;), so a
+   declaration follows the class. The token is put into the queue of the tokens of the input:
+   the tokens of a body that is read again (mark / rewind) do not pass getToken. */
+void CmmCompiler::class_variable (CmmClass * cls)
+{
+   if (! isSymbol (RBRACE)) return;
+   InputItem * pos = mark ();   // (a token read directly is put into the queue by mark)
+   InputItem * brace = present;
+   if (brace == nullptr) { rewind (pos); return; }
+   checkSymbol (RBRACE);
+   bool var = isSymbol (STAR) || (isSymbol (IDENT) && tokenTxt.find ("__attribute") != 0);
+   string next_txt = tokenTxt;
+   bool is_name = isSymbol (IDENT);
+   rewind (pos);
+   InputItem * after = brace->next_token;
+   if (! var || after == nullptr) return;
+   // (the tokens are read again: the name is there)
+   bool done = is_name && (next_txt.find ("__cm_anon_") == 0 || (cls->item_name != "" && next_txt == cls->item_name));
+   if (cls->item_name == "")
+   {
+      if (done) cls->item_name = next_txt;
+      else
+      {
+         CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+         root->class_var_count ++;
+         cls->item_name = "__cm_anon_" + IntToStr (root->class_var_count);
+      }
+      cls->name = cls->item_name;
+      enter (cls);
+   }
+   if (done) return;
+   InputItem * item = new InputItem;
+   item->symbol = IDENT;
+   item->kind = nameToken;
+   item->token_text = cls->item_name;
+   item->token_val = "";
+   item->token_sym = 0;
+   item->token_tag = -1;
+   item->inp_ch = after->inp_ch;
+   item->inp_started = after->inp_started;
+   item->inp_eof = after->inp_eof;
+   item->file_num = after->file_num;
+   item->line_num = after->line_num;
+   item->col_num = after->col_num;
+   item->prev_comment = nullptr;
+   // (comments and spaces between } and the next token stay before the new token)
+   InputItem * before = brace;
+   while (before->next != nullptr && before->next != after) before = before->next;
+   item->next = after;
+   item->next_token = after;
+   before->next = item;
+   for (InputItem * t = brace; t != item; t = t->next)
+      if (t->next_token == after) t->next_token = item;
+}
+
+void CmmCompiler::on_start_class (CmmClass * cls)
+{
+   if (typedef_pending) class_typedef.store (cls, true);
+   typedef_pending = false;
+}
+
+void CmmCompiler::on_open_typedef (CmmTypedef * decl)
+{
+   typedef_pending = true;   // typedef struct { ... } X; - X is not a variable
 }
 
 
@@ -970,15 +1224,26 @@ void CmmCompiler::on_close_class (CmmClass * cls)
 
 Sequence <string> cmm_lib_dirs;
 string cmm_lib_main = "";
+Sequence <CmmClass *> cmm_lambda_classes;
 string cmm_lib_uses = "";
 string cmm_imacros = "";
 int cmm_lib_skipped = 0;
 int cmm_lib_declarations = 0;
 int cmm_lib_stray = 0;
 static Sequence <int> lib_file_state;        // by file index: 0 = unknown, 1 = other, 2 = library
+static Sequence <int> c_file_state;          // by file index: 0 = unknown, 1 = no, 2 = a file of C (x.c)
+static Sequence <int> lib_own_state;         // by file index: 0 = unknown, 1 = no, 2 = own (cmm_lib_own_file)
 static Sequence <string> lib_skip_messages;  // first messages for the summary
 static Dictionary <string, int> lib_skip_files;
 static Sequence <string> lib_skip_file_names;
+
+/* cmm --dcl: another main file (a process made for one source of an application) */
+void cmm_lib_file_reset ()
+{
+   lib_file_state.clear ();
+   lib_own_state.clear ();
+   c_file_state.clear ();
+}
 
 bool cmm_lib_file (int inx)
 {
@@ -1003,6 +1268,11 @@ bool cmm_lib_file (int inx)
             st = 1;
          // (a part of the source kept in a file of its own: #include "instr-asm-cpp.inc")
          if (n > 4 && base.substr (n - 4) == ".inc") st = 1;
+         // (a source included in the source: #include "qchar.cpp" of qstring.cpp, #include
+         // "harfbuzz-gsub.c" of harfbuzz.c - its functions are compiled into the object of the
+         // source; nobody else compiles them)
+         if ((n > 4 && base.substr (n - 4) == ".cpp") || (n > 3 && base.substr (n - 3) == ".cc") ||
+             (n > 2 && base.substr (n - 2) == ".c")) st = 1;
       }
       for (int i = 0; i < cmm_lib_dirs.size (); i ++)
       {
@@ -1017,7 +1287,6 @@ bool cmm_lib_file (int inx)
 /* --lib-headers and at least one -isystem directory: the headers of the library are in the
    -isystem directories, the other headers (not those of cmm) belong to the program - nobody
    else compiles the inline functions of their classes */
-static Sequence <int> lib_own_state;   // by file index: 0 = unknown, 1 = no, 2 = own
 int cmm_lib_user_dirs = 0;
 
 bool cmm_lib_own_file (int inx)
@@ -1106,6 +1375,22 @@ bool CmmCompiler::lib_guard ()
 
 CmmItem * CmmCompiler::parse_declaration ()
 {
+   // cmm --dcl: the driver only looks for the headers a source includes - the text of the
+   // program (the source and its own headers) is left out
+   if (cmm_app_scan && tpl_root == nullptr && class_stack.size () == 0 && func_depth == 0)
+   {
+      bool app_any = false;
+      while (tokenKind != eofToken && cmm_app_program_file (getTokenFileInx ())) { checkSymbol (symbol); app_any = true; }
+      if (tokenKind == eofToken || app_any)
+      {
+         // (the caller tests the next token itself: a declaration is returned for the text left out)
+         CmmEmptyStat * none = new CmmEmptyStat;
+         none->kind = emptyStat;
+         storeLocation (none);
+         stack_push (none);   // the caller pops the result (generated parser)
+         return none;
+      }
+   }
    if (! lib_guard ()) return CmmParser::parse_declaration ();
    return lib_parse (0);
 }
@@ -1152,7 +1437,9 @@ CmmItem * CmmCompiler::parse_stat ()
       for (int guard = 0; ! isSymbol (SEMICOLON) && tokenKind != eofToken && usable; guard ++)
       {
          if (tokenKind == stringToken || isSymbol (LBRACE) || guard > 200) usable = false;
-         text = text + tokenTxt + " ";
+         // (token_text: :: and not ":" - extern Qt::HANDLE qt_application_thread_id; in the
+         // constructor of QEventDispatcherUNIXPrivate was a definition of a variable)
+         text = text + token_text () + " ";
          checkSymbol (symbol);
       }
       if (! usable || ! isSymbol (SEMICOLON)) error ("Unsupported extern declaration in a block");
@@ -1176,6 +1463,8 @@ CmmItem * CmmCompiler::parse_stat ()
 /* --uses FILE: declarations of the library headers used by the sources of the program */
 
 bool cmm_tolerant = false;
+bool cmm_far_externs = false;
+bool cmm_pic = false;           // --pic: code for a shared library (the global variables of the unit through the GOT too)   // --far-externs: the address of an extern variable or function from the global offset table
 int cmm_src_items = 0;
 int cmm_src_skipped = 0;
 static Dictionary <CmmDecl *, int> uses_count;
@@ -1269,15 +1558,27 @@ void cmm_lib_force (CmmSimpleDecl * f)
    if (f != nullptr && cmm_lib_kept.contains (f)) cmm_lib_instances.store (f, true);
 }
 
+/* an instance made for a request that need not be used, not asked for by code yet */
+bool cmm_lib_optional (CmmSimpleDecl * f)
+{
+   return f != nullptr && lib_optional_first.contains (f) && ! cmm_lib_instances.contains (f);
+}
+
 bool cmm_lib_instance (CmmSimpleDecl * f)
 {
    return f != nullptr && cmm_lib_instances.contains (f);
 }
 
+static int lib_lazy_reading = 0;   // > 0: lib_lazy_body reads a body (markUsage)
+
 bool cmm_lib_needed (CmmSimpleDecl * f)
 {
    if (f == nullptr || ! cmm_lib_kept.contains (f)) return false;
    if (cmm_lib_instances.contains (f)) return true;
+   // an instance of an operator template made for a body that need not be used (a == b of QPair
+   // <int, QCss::StyleRule> in QVector <T>::operator==, StyleRule has no operator ==): all the
+   // operators have one name - compiled only when the generator finds a call of its symbol
+   if (lib_optional_first.contains (f) && cpp_decl_op (f) != "" && member_class (f) == nullptr) return false;
    if (! lib_closure_done)
    {
       lib_closure_done = true;
@@ -1298,6 +1599,9 @@ void CmmCompiler::markUsage (CmmBasic * item, CmmDecl * decl)
             // use of a function: from the main file, or from a kept header function
             CmmSimpleDecl * from = current_function ();
             if (! cmm_lib_file (item->src_file)) lib_used_names.store (used->item_name, true);
+            // a body of a header read on demand (lib_lazy_body: operator== of QSizeF calls the static
+            // inline qFuzzyCompare): read because it is needed - what it names is used
+            else if (lib_lazy_reading > 0) lib_used_names.store (used->item_name, true);
             else if (from != nullptr && cmm_lib_kept.contains (from))
             {
                if (! lib_used_edges.contains (from->item_name)) lib_used_edges.store (from->item_name, new Sequence <string>);
@@ -1516,11 +1820,36 @@ CmmItem * CmmCompiler::lib_parse (int rule)
    }
    if (container)
    {
+      // cmm --dcl: the text that opens the block (namespace N {, extern "C" {) - written again
+      // around the declarations of the block that are kept; namespace A = B; is a declaration
+      bool app_block = false;
+      int app_alias = 0;
+      if (cmm_app_capture && lib && tpl_root == nullptr && cmm_app_cur_unit == 0)
+      {
+         string open_text = inline_namespace ? "inline " : "";
+         InputItem * pos = mark ();
+         int count = 0;
+         while (tokenKind != eofToken && ! isSymbol (LBRACE) && ! isSymbol (SEMICOLON) && ! isSymbol (ASSIGN) && count < 20)
+         {
+            open_text = open_text + tokenTxt + " ";
+            checkSymbol (symbol);
+            count ++;
+         }
+         app_block = isSymbol (LBRACE);
+         rewind (pos);
+         if (app_block) cmm_app_block_open (open_text + "{");
+         else app_alias = cmm_app_unit_begin (this);
+      }
       if (lib) lib_decl_depth ++;
       CmmItem * inner = CmmParser::parse_declaration ();
       if (lib) lib_decl_depth --;
+      if (app_block) cmm_app_block_close (this);
+      if (app_alias != 0) cmm_app_unit_end (app_alias, this, inner, 0);
       return inner;
    }
+   int app_unit_now = 0;
+   int app_skips = cmm_lib_skipped;
+   if (cmm_app_capture && lib && rule == 0 && tpl_root == nullptr && cmm_app_cur_unit == 0) app_unit_now = cmm_app_unit_begin (this);
 
    // state of the parser before the declaration
    int s_display = display.size ();
@@ -1547,6 +1876,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
    int s_mark = mark_level;
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
+   int s_optional_1 = lib_optional_depth;   // (an error leaves the requests of optional instances open)
    bool s_ready = error_jump_ready;
 
    CmmItem * result = nullptr;
@@ -1561,6 +1891,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
       else if (rule == 2) result = CmmParser::parse_stat ();
       else result = CmmParser::parse_declaration ();
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
+      lib_optional_depth = s_optional_1;
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
@@ -1571,6 +1902,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
    {
       // error inside the declaration: parser state back, the declaration is skipped
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
+      lib_optional_depth = s_optional_1;
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
@@ -1595,6 +1927,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
       tpl_spec_decl = nullptr;
       class_qualifier = nullptr;
       cond_open = 0;
+      nested_app_unit = 0;
 
       string file_name = recallFileName (s_file);
       if (lib)
@@ -1608,6 +1941,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
          lib_skip_files.store (file_name, lib_skip_files.get (file_name) + 1);
       }
       else cmm_src_skipped ++;
+      if (cmm_app_on && lib) cmm_app_skipped (s_file, s_line, s_col);
       if (getenv ("CMM_LIB_VERBOSE") != nullptr || ! lib)
          err_putln (file_name + ":" + IntToStr (s_line) + ":" + IntToStr (s_col) + (rule == 2 ? ": skipped statement: " : ": skipped declaration: ") +
                     last_error_msg + " (" + last_error_file_name + ":" + IntToStr (last_error_line) + ":" +
@@ -1626,6 +1960,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
       result = empty;
    }
    if (rule != 2) lib_skip_strays (member);
+   if (app_unit_now != 0) cmm_app_unit_end (app_unit_now, this, result, cmm_lib_skipped - app_skips);
    return result;
 }
 
@@ -1657,7 +1992,19 @@ bool CmmCompiler::lib_keep_body (CmmSimpleDecl * decl)
       return false;
    if (tpl_root != nullptr) keep = true;   // instance of a function template (nested parser)
    else if (class_stack.size () == 0 && get_class () == nullptr && decl->item_origin == nullptr)
+   {
       keep = is_static_decl (decl) || pending_template != nullptr;
+      // a function template with new (p) T (x) or p->~T () in its body (v_construct and v_clear
+      // of qvariant_p.h): with a scalar T (int) they cannot be read - the tokens of the body are
+      // kept for the texts of the instances (dump.cc scalar_forms), as for a method of a class
+      // template (lib_tpl_body_wanted)
+      lib_raw_free_template = false;
+      if (pending_template != nullptr && cmm_lib_lazy_file (getTokenFileInx ()) && lib_body_raw_forms ())
+      {
+         lib_raw_free_template = true;
+         return false;
+      }
+   }
    // friend function defined in a class (friend inline bool operator!= (const QString & s1, const
    // QString & s2) { return ! (s1 == s2); } of Qt 5): a function of the namespace without a symbol
    else if (class_stack.size () > 0 && pending_template == nullptr && decl->item_origin == nullptr && lib_in_friend ())
@@ -1680,6 +2027,31 @@ bool CmmCompiler::lib_keep_body (CmmSimpleDecl * decl)
       cmm_lib_kept_order.add (decl->item_name);
    }
    return true;
+}
+
+/* the body at the current token { has a form that only the texts of instances can express:
+   new (place) T ..., p->~T (), p.~T () (the tokens are only looked at) */
+bool CmmCompiler::lib_body_raw_forms ()
+{
+   if (! isSymbol (LBRACE)) return false;
+   InputItem * pos = mark ();
+   bool found = false;
+   int depth = 0;
+   int prev = 0;   // 1 = new, 2 = -> or .
+   while (tokenKind != eofToken && ! found)
+   {
+      if (isSymbol (LBRACE)) depth ++;
+      else if (isSymbol (RBRACE)) depth --;
+      if (prev == 1 && isSymbol (LPAREN)) found = true;
+      if (prev == 2 && isSymbol (BIT_NOT)) found = true;
+      prev = 0;
+      if (tokenTxt == "new" && ! isSymbol (IDENT) && tokenKind != separatorToken) prev = 1;
+      else if (isSymbol (ARROW) || isSymbol (DOT)) prev = 2;
+      checkSymbol (symbol);
+      if (depth == 0) break;
+   }
+   rewind (pos);
+   return found;
 }
 
 /* body of a function in a library header: skipped, never read */
@@ -1810,6 +2182,7 @@ void CmmCompiler::lib_member_value (CmmDeferredBody * d)
    int s_mark = mark_level;
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
+   int s_optional_2 = lib_optional_depth;
    bool s_ready = error_jump_ready;
    disable_error_messages ();
    noMessages ++;
@@ -1821,6 +2194,7 @@ void CmmCompiler::lib_member_value (CmmDeferredBody * d)
       ok = true;
    }
    memcpy (error_jump, s_jump, sizeof (jmp_buf));
+   lib_optional_depth = s_optional_2;
    error_jump_ready = s_ready;
    noMessages --;
    enable_error_messages ();
@@ -1871,6 +2245,7 @@ void CmmCompiler::parse_deferred ()
          // telo metody instance sablony az na pozadani (tpl_parse_lazy)
          CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
          d->owner = this;
+         d->app_unit = tpl_root != nullptr ? app_unit : cmm_app_cur_unit;   // cmm --dcl
          d->inst = d->chain.size () > 0 ? d->chain.get (0) : nullptr;
          root->lazy_of.store (d->decl, d);
          for (int k = 1; k < d->chain.size (); k ++) closeScope ();
@@ -2052,6 +2427,24 @@ public:
    a replacement header of cmm does not declare: target.insert (...) of std::vector) */
 static string lib_body_unknown = "";   // the name lib_body_resolved did not find
 
+/* p->name where p is a pointer to a class that has a member of the name (or one of its bases):
+   the parser did not find it (selectionModel->isRowSelected (...) with a QPointer converted to
+   the pointer), the generator chooses the method */
+static bool lib_member_of_pointer (CmmExpr * p, string name)
+{
+   if (p == nullptr || p->item_type == nullptr || ! is_pointer_type (p->item_type)) return false;
+   CmmClass * cls = complete_class (class_of_ptr (p->item_type));
+   for (int guard = 0; cls != nullptr && guard < 20; guard ++)
+   {
+      if (cls->members != nullptr)
+         for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * d = item->toSimpleDecl ())
+               if (d->item_name == name) return true;
+      cls = complete_class (base_class (cls));
+   }
+   return false;
+}
+
 static bool lib_body_resolved (CmmBasic * b, int depth)
 {
    if (b == nullptr) return true;
@@ -2067,11 +2460,20 @@ static bool lib_body_resolved (CmmBasic * b, int depth)
          if (! lib_body_resolved (a->left, depth + 1)) return false;
          return true;
       }
+      // selectionModel->isRowSelected (row, root) with a QPointer <QItemSelectionModel>: the
+      // operator -> of the object, the method of the library class is chosen by the generator
+      bool arrow_object = d == nullptr && a->kind == ptrFieldExpr && a->left != nullptr && a->field_name != nullptr &&
+                          (cpp_has_arrow_op (a->left) || lib_member_of_pointer (a->left, get_simple_name (a->field_name)));
       // flags.testFlag (f) of QFlags <E>: an integer for cmm, the generator makes the test
       if (d == nullptr && a->kind == fieldExpr && a->field_name != nullptr && get_simple_name (a->field_name) == "testFlag" &&
           a->left != nullptr)
          return lib_body_resolved (a->left, depth + 1);
-      if (d == nullptr) { lib_body_unknown = "member " + (a->field_name != nullptr ? get_simple_name (a->field_name) : string ("?")); return false; }
+      if (d == nullptr && ! arrow_object)
+      {
+         lib_body_unknown = "member " + (a->field_name != nullptr ? get_simple_name (a->field_name) : string ("?")) +
+                            ", line " + IntToStr (a->src_line);
+         return false;
+      }
    }
    // for (const T & e : other) is rewritten only in the text of the source (range_lower)
    if (CmmForStat * fs = b->toForStat ())
@@ -2079,6 +2481,7 @@ static bool lib_body_resolved (CmmBasic * b, int depth)
    if (CmmCallExpr * c = b->toCallExpr ())
       if (c->left != nullptr && c->left->kind == simpleName && c->left->item_decl == nullptr &&
           get_simple_name (c->left) != "alignof" &&   // (a number: the generator)
+          get_simple_name (c->left) != "__alignof__" &&   // (Q_ALIGNOF of Qt 4)
           get_simple_name (c->left) != "__builtin_expect" &&   // (Q_LIKELY (x): the value of x)
           get_simple_name (c->left) != "__builtin_ctz" && get_simple_name (c->left) != "__builtin_ctzll")   // (the generator)
       {
@@ -2103,6 +2506,7 @@ static bool lib_body_resolved (CmmBasic * b, int depth)
    instance skips the bodies as any body of a header and keeps their places - they are read on
    demand as the bodies of the other inline functions (lib_lazy_run). */
 Dictionary <CmmSimpleDecl *, Sequence <string> *> cmm_lib_tpl_bodies;
+Dictionary <CmmSimpleDecl *, bool> cmm_lib_tpl_raw_free;   // function template of a header whose body is kept as tokens
 Dictionary <CmmSimpleDecl *, bool> cmm_lib_lazy_read;
 Sequence <CmmClass *> cmm_lib_inst_classes;
 
@@ -2118,6 +2522,7 @@ bool CmmCompiler::lib_tpl_body_wanted (CmmSimpleDecl * decl)
 {
    if (tpl_root != nullptr || ! cmm_lib_lazy_file (getTokenFileInx ())) return false;
    if (getenv ("CMM_NO_TPL_BODIES") != nullptr) return false;
+   if (lib_raw_free_template) { lib_raw_free_template = false; return true; }   // (lib_keep_body)
    // a method of a class template defined outside: template <class T> void QList <T>::append (...) { }
    if (decl->item_origin != nullptr)
    {
@@ -2172,6 +2577,7 @@ void CmmCompiler::lib_lazy_record (CmmSimpleDecl * decl)
    d->decl = decl;
    d->init = false;
    d->owner = this;
+   d->app_unit = tpl_root != nullptr ? app_unit : cmm_app_cur_unit;   // cmm --dcl
    d->inst = nullptr;
    for (int k = 1; k < display.size (); k ++) d->scopes.add (display.get (k));
    d->pos = mark ();
@@ -2192,6 +2598,7 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
 {
    CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
    CmmSimpleDecl * decl = d->decl;
+   if (cmm_app_track && d->app_unit != 0) cmm_app_use (d->app_unit);   // cmm --dcl: the body is used
 
    int s_display = display.size ();
    int s_class = class_stack.size ();
@@ -2206,6 +2613,8 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
    int s_mark = mark_level;
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
+   int s_optional_3 = lib_optional_depth;
+   int s_reading = lib_lazy_reading;
    bool s_ready = error_jump_ready;
    disable_error_messages ();
    noMessages ++;
@@ -2229,7 +2638,9 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
             checkSymbol (COLON);
             init = parse_ctor_initializer ();
          }
+      lib_lazy_reading ++;
       CmmCompoundStat * body = parse_compound_stat ();
+      lib_lazy_reading --;
       on_close_function (decl);
       if (! lib_body_resolved (body, 0)) error ("a name without a declaration in the body: " + lib_body_unknown);
       if (CmmConstructorDecl * c = decl->toConstructorDecl ()) c->ctor_init = init;
@@ -2242,6 +2653,8 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
          cmm_lib_lazy_functions.add (decl);   // a function of a namespace (not a member defined outside of its class)
    }
    memcpy (error_jump, s_jump, sizeof (jmp_buf));
+   lib_lazy_reading = s_reading;   // (also after an error in the body)
+   lib_optional_depth = s_optional_3;
    error_jump_ready = s_ready;
    noMessages --;
    enable_error_messages ();
@@ -2349,6 +2762,21 @@ void CmmCompiler::lib_lazy_run ()
          CmmSimpleDecl * f = cmm_lib_wanted.get (wanted_done ++);
          if (f == nullptr || ! cmm_lib_lazy_file (f->src_file)) continue;
          lib_lazy_parse (f);
+         // a declaration without a body, the definition is another declaration of the namespace
+         // (operator== of QRect: friend Q_CORE_EXPORT_INLINE bool operator== (...); in the class,
+         // the same again after it, then inline bool operator== (...) { ... })
+         if (f->body == nullptr && f->item_origin == nullptr)
+         {
+            CmmScope * sc = f->item_context;
+            bool in_class = false;
+            while (sc != nullptr && sc->toClass () != nullptr) { sc = sc->item_context; in_class = true; }
+            CmmDeclSpec * ds = f->type_spec != nullptr ? f->type_spec->toDeclSpec () : nullptr;
+            bool friend_decl = cmm_lib_friend.contains (f) || (ds != nullptr && ds->a_friend);
+            if (sc != nullptr && (in_class ? friend_decl : true))
+               for (int k = 0; k < sc->item_list.size (); k ++)
+                  if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
+                     if (o != f && o->item_name == f->item_name) lib_lazy_parse (o);
+         }
          if (CmmClass * oc = f->item_context != nullptr ? f->item_context->toClass () : nullptr)
             lib_member_demand (oc, f->item_name);   // (instances of definitions put off)
          if (CmmClass * oc = f->item_context != nullptr ? f->item_context->toClass () : nullptr)
@@ -2756,6 +3184,55 @@ void CmmCompiler::ti_check_hashes ()
 }
 
 /* explicitni instance tridy (bod 7.19): tela vsech metod (ne jen pouzitych) */
+/* A function template declared, called and defined after the call (template <class Iterator>
+   bool qt_stroke_side (Iterator * it, ...) of qstroker.cpp): the instance made for the call is
+   only a declaration, as its pattern was. Its definition is the instance of the pattern with
+   the body, for the same arguments. */
+static int tpl_param_count (CmmSimpleDecl * d)
+{
+   int n = 0;
+   if (CmmItemSect * ps = params_of (d))
+      for (CmmItem * item = ps->first; item != nullptr; item = item->next) n ++;
+   return n;
+}
+
+void CmmCompiler::tpl_late_definitions ()
+{
+   if (tpl_root != nullptr) return;
+   for (int k = 0; k < tpl_func_insts.size (); k ++)   // (the list grows: the new instances have bodies)
+   {
+      CmmSimpleDecl * inst = tpl_func_insts.get (k);
+      if (inst == nullptr || inst->body != nullptr || ! tpl_func_pattern_of.contains (inst)) continue;
+      CmmSimpleDecl * pattern = tpl_func_pattern_of.get (inst);
+      if (pattern == nullptr || pattern->body != nullptr || pattern->template_decl == nullptr || pattern->item_name == "") continue;
+      CmmScope * sc = pattern->item_context;
+      if (sc == nullptr || sc->toClass () != nullptr) continue;
+      Sequence <string> params, defaults;
+      tpl_template_params (pattern->template_decl, params, defaults);
+      CmmSimpleDecl * defn = nullptr;
+      for (int i = 0; i < sc->item_list.size () && defn == nullptr; i ++)
+         if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (i)))
+            if (d != pattern && d->template_decl != nullptr && d->body != nullptr && ! tpl_explicit_spec (d->template_decl) &&
+                cm_source_name (d) == cm_source_name (pattern) && tpl_param_count (d) == tpl_param_count (pattern))
+            {
+               Sequence <string> dparams, ddefaults;
+               tpl_template_params (d->template_decl, dparams, ddefaults);
+               if (dparams.size () == params.size ()) defn = d;
+            }
+      if (defn == nullptr) continue;
+      Sequence <string> args;
+      string joined = tpl_func_args_of.get (inst);
+      while (joined != "")
+      {
+         int t = (int) joined.find ('\t');
+         args.add (t < 0 ? joined : joined.substr (0, t));
+         joined = t < 0 ? string ("") : joined.substr (t + 1);
+      }
+      if (args.size () != params.size ()) continue;
+      tpl_function_instance (defn, args, nullptr);
+   }
+}
+
 void CmmCompiler::tpl_explicit_bodies ()
 {
    for (int k = 0; k < tpl_explicit_members.size (); k ++)   // template int Box <short>::id (); (bod 7.22)
@@ -2859,6 +3336,7 @@ static void error_at_place (string msg, string file_name, int line, int column)
 /* cecko: class X; po definici tridy - jmeno dal oznacuje definici */
 void CmmCompiler::on_stop_class (CmmClass * cls)
 {
+   attr_class = nullptr;
    // cecko: konverzni operator (operator T ()) cte jen import.bin (allow_conversion)
    if (cls->members != nullptr && ! allow_conversion)
       for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
@@ -2921,6 +3399,28 @@ void CmmCompiler::on_stop_class (CmmClass * cls)
 
 void CmmCompiler::on_member_initializer (CmmMemberInitializer * initializer)
 {
+   // --lib-headers: a qualified base class, QPdfPage::QPdfPage () : QPdf::ByteStream (& data)
+   // (qprintengine_pdf.cpp): the qualifiers are read here, the last name is the class
+   if (cmm_lib_main != "")
+   {
+      CmmDecl * qual = lookup (initializer->simp_name->id);
+      bool qualified = false;
+      while (isSymbol (SCOPE))
+      {
+         InputItem * pos = mark ();
+         checkSymbol (symbol);
+         if (! isIdentToken ()) { rewind (pos); break; }
+         string name = tokenTxt;
+         checkSymbol (symbol);
+         initializer->simp_name->id = name;
+         CmmScope * qs = qual != nullptr ? qual->toScope () : nullptr;
+         if (qs != nullptr)
+            if (CmmClass * qc = qs->toClass ()) qs = complete_class (qc);
+         qual = qs != nullptr ? searchScope (qs, name) : nullptr;
+         qualified = true;
+      }
+      if (qualified && qual != nullptr) { initializer->simp_name->item_decl = qual; return; }
+   }
    CmmDecl * item = lookup (initializer->simp_name->id);
    if (item != nullptr)
       initializer->simp_name->item_decl = item;
@@ -2938,11 +3438,25 @@ void CmmCompiler::on_enum (CmmEnum * decl)
    {
       tpl_enum_names.store (decl->item_name, true);   // (dump.cc: a scalar argument of a template)
       if (decl->name != "") tpl_enum_names.store (decl->name, true);
+      // (with the names of its scopes: Qt::Key, QEvent::Type - QFontCache::Key is a class)
+      string path = decl->item_name;
+      for (int i = display.size () - 1; i >= 0; i --)
+      {
+         CmmScope * sc = display.get (i);
+         if (sc == nullptr || (sc->toClass () == nullptr && sc->toNamespace () == nullptr) || sc->item_name == "") break;
+         path = sc->item_name + "::" + path;
+         tpl_enum_names.store (path, true);
+      }
    }
    enter (decl);
    selectColor (decl, "enumColors");
    selectIcon (decl, "enum");
    markDefn (decl);
+}
+
+void CmmCompiler::on_start_enum (CmmEnum * decl)
+{
+   enum_typedef = recent_token (0) == "typedef" || recent_token (1) == "typedef";
 }
 
 void CmmCompiler::on_open_enum (CmmEnum * decl)
@@ -2963,6 +3477,14 @@ void CmmCompiler::on_enum_item (CmmEnumItem * decl)
 
 void CmmCompiler::on_close_enum (CmmEnum * decl)
 {
+   // --lib-headers: enum Mode { Plain, In } mode; (a member of QPictureHandler, QLibraryPrivate,
+   // QSpanData) - the name after } is a variable of the enum: getToken reads it as ; Mode mode
+   // (an enum without a name: int state)
+   if (cmm_lib_main != "" && ! enum_typedef && isSymbol (RBRACE))
+   {
+      enum_tail = 1;
+      enum_tail_name = decl->item_name;
+   }
    closeCompletion (decl);
    closeScope ();
    // cecko: polozky vyctu jsou videt i v obklopujicim rozsahu (A::X, N::P, QEvent::EnabledChange)
@@ -3054,8 +3576,30 @@ CmmDeclarator * CmmCompiler::fix_member_pointer (CmmDeclarator * top)
    return top;
 }
 
+CmmType * int_literal_type (string text);   // comp-passes.cc
+
 void CmmCompiler::on_typedef (CmmTypedef * decl)
 {
+   typedef_one (decl);
+   // typedef struct _XOC * XOC, * XFontSet; (Xlib.h) - more names in one typedef: the rule of
+   // the grammar has one declarator, the others are read here (each a typedef of its own)
+   while (isSymbol (COMMA))
+   {
+      checkSymbol (COMMA);
+      CmmTypedef * more = new CmmTypedef;
+      more->kind = typedefDecl;
+      storeLocation (more);
+      more->type_spec = decl->type_spec;
+      typedef_pending = true;
+      more->declarator = parse_simple_declarator ();
+      stack_pop ();
+      typedef_one (more);
+   }
+}
+
+void CmmCompiler::typedef_one (CmmTypedef * decl)
+{
+   typedef_pending = false;
    if (lib_decl_depth == 0)   // (library header: the pointer to a member stays, cpp-lib.cc)
       decl->declarator = fix_member_pointer (decl->declarator);   // typedef int (T::*MF) (int)
    copy_declarator_name (decl, decl->declarator);
@@ -3096,7 +3640,15 @@ void CmmCompiler::on_typedef (CmmTypedef * decl)
       decl->item_type = get_declarator_type (inner, decl->declarator);
    else
       decl->item_type = declared_type (decl->type_spec, decl->declarator);   // typedef const char * P;
-   
+
+   // Qt 4 (qglobal.h): typedef QUintForType <void *>::Type quintptr; - the member of the
+   // specialization QUintForSize <8>, chosen by sizeof (T), which is not evaluated here: the
+   // primary template gave void (qvariant_cast <quintptr> was an instance for void)
+   if (cmm_lib_main != "" && (decl->item_name == "quintptr" || decl->item_name == "qptrdiff") &&
+       decl->type_spec != nullptr && decl->type_spec->kind == compoundName && decl->declarator != nullptr &&
+       decl->declarator->kind != pointerDeclarator)
+      decl->item_type = int_literal_type (decl->item_name == "quintptr" ? "0ul" : "0l");
+
    decl->template_instance = get_template_instance (decl->type_spec);
 }
 
@@ -3264,20 +3816,83 @@ void CmmCompiler::on_simple_declarator (CmmDeclarator * declarator)
    parametru (jinak se  TT * & spec  precte jako vyraz a parametr chybi) */
 void CmmCompiler::on_open_function_params (CmmFunctionDeclarator * decl)
 {
+   open_params_scope (get_declarator_name (decl->inner_declarator));
+   param_depth ++;
+}
+
+/* the parameters of a function or of a constructor defined outside of its class: the scope of the
+   class (and of the class around it) - A::B::f (const B & b), A::B::B (const B & b) */
+void CmmCompiler::open_params_scope (CmmName * name)
+{
    bool opened = false;
-   CmmName * name = get_declarator_name (decl->inner_declarator);
+   int outer = 0;
    if (name != nullptr && name->kind == compoundName)
    {
-      CmmDecl * context = name->toCompoundName ()->left->item_decl;
+      CmmName * qual = name->toCompoundName ()->left;
+      CmmDecl * context = qual->item_decl;
+      // A::B::f (const B & b) - a method of a nested class (QRegExpEngine::Box::operator= (const
+      // Box & b) of qregexp.cpp): the qualifier is the name A::B, its class is B; the types of
+      // B and of the class A around it are visible in the parameters
+      if (context == nullptr)
+         if (CmmCompoundName * qn = qual->toCompoundName ())
+            if (qn->right != nullptr) context = qn->right->item_decl;
       CmmClass * cls = context != nullptr ? context->toClass () : nullptr;
+      CmmClass * around = cls != nullptr && qual->kind == compoundName && cls->item_context != nullptr ? cls->item_context->toClass () : nullptr;
+      if (around != nullptr && around != get_class () && cls != get_class ())
+      {
+         openScope (around);
+         outer = 1;
+      }
       if (cls != nullptr && cls != get_class ())
       {
          openScope (cls);
          opened = true;
       }
+      else if (outer > 0)
+      {
+         opened = true;   // (only the scope of the class around: closed as the one scope)
+         outer = 0;
+      }
+      // (a function of a namespace defined outside of it: QByteArray QPdf::generatePath (const
+      // QPainterPath & path, const QTransform & matrix, PathFlags flags) - the types of the namespace)
+      if (! opened && cls == nullptr && cmm_lib_main != "" && context != nullptr)
+         if (CmmNamespace * ns = context->toNamespace ())
+         {
+            bool open = false;
+            for (int k = 0; k < display.size (); k ++)
+               if (display.get (k) == ns) open = true;
+            if (! open)
+            {
+               openScope (ns);
+               opened = true;
+            }
+         }
    }
    params_scope.add (opened);
+   params_scope_outer.add (outer);
+}
+
+/* A::B::B (const B & o) - QTextFrame::iterator::iterator (const iterator & other) of
+   qtextobject.cpp: the qualified name of the constructor, its parameters see the types of B */
+void CmmCompiler::on_open_constructor_declaration (CmmConstructorDecl * item)
+{
+   CmmItem * ts = item->type_spec;
+   if (ts != nullptr && ts->toDeclSpec () != nullptr) ts = ts->toDeclSpec ()->type_spec;
+   CmmExpr * e = ts != nullptr ? ts->toExpr () : nullptr;
+   ctor_params_name = e != nullptr ? e->toName () : nullptr;
+}
+
+void CmmCompiler::on_open_ctor_params (CmmConstructorDeclarator * decl)
+{
+   CmmName * name = ctor_params_name;
+   ctor_params_name = nullptr;
+   open_params_scope (name);
    param_depth ++;
+}
+
+void CmmCompiler::on_close_ctor_params (CmmConstructorDeclarator * decl)
+{
+   on_close_function_params (nullptr);
 }
 
 void CmmCompiler::on_close_function_params (CmmFunctionDeclarator * decl)
@@ -3286,7 +3901,10 @@ void CmmCompiler::on_close_function_params (CmmFunctionDeclarator * decl)
    if (params_scope.size () == 0) return;
    bool opened = params_scope.last ();
    params_scope.pop ();
+   int outer = params_scope_outer.size () > 0 ? params_scope_outer.last () : 0;
+   if (params_scope_outer.size () > 0) params_scope_outer.pop ();
    if (opened) closeScope ();
+   for (int k = 0; k < outer; k ++) closeScope ();
 }
 
 /* operator T () [const] => T operator_conv_<kod> () [const] - obycejna metoda
@@ -3414,6 +4032,25 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
    
    CmmDeclarator * declarator = simple_item->declarator;
 
+   // a source of C: struct T data [32] = {0}; outside of a function - an array of structures
+   // filled with zeros, as without the initializer (the 0 is not the argument of a constructor)
+   if (func_depth == 0 && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+       declarator != nullptr && declarator->toArrayDeclarator () != nullptr &&
+       simple_item->init != nullptr && simple_item->init->value != nullptr)
+      if (CmmInitList * zl = simple_item->init->value->toInitList ())
+         if (zl->first != nullptr && zl->first->next == nullptr)
+            if (CmmInitSimple * zs = zl->first->toInitSimple ())
+               if (zs->inner_expr != nullptr && zs->inner_expr->kind == intValue && zs->inner_expr->toIntValue () != nullptr &&
+                   zs->inner_expr->toIntValue ()->value == "0")
+               {
+                  bool cls_type = false;
+                  if (CmmExpr * te = type_spec != nullptr ? type_spec->toExpr () : nullptr)
+                     if (te->item_decl != nullptr && (te->item_decl->toClass () != nullptr ||
+                         (te->item_decl->toTypedef () != nullptr && class_of_type (te->item_decl->toTypedef ()->item_type) != nullptr)))
+                        cls_type = true;
+                  if (cls_type) simple_item->init = nullptr;
+               }
+
    if (declarator->kind != functionDeclarator)
    {
       // type_spec->constructor_flag = false;
@@ -3484,6 +4121,11 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
    if (type_spec->constructor_flag || type_spec->destructor_flag)
    {
       qual_name = simple_item->type_spec->toName();
+      // inline T::T (...) : ... { } - the name is inside the specifiers. (The definition was not
+      // joined with its class and was not compiled: QPenPrivate::QPenPrivate of qpen.cpp.)
+      if (qual_name == nullptr)
+         if (CmmDeclSpec * ds = simple_item->type_spec->toDeclSpec ())
+            if (ds->type_spec != nullptr) qual_name = ds->type_spec->toName ();
    }
    else
    {
@@ -3570,9 +4212,17 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
    if (simple_item->item_origin != nullptr)
       openScope (simple_item->item_origin);
    
+   // --lib-headers: a function of a namespace defined outside of it (QByteArray QPdf::generatePath
+   // (...) { } of qpdf.cpp) is a function of that namespace - its symbol has the namespace
+   CmmScope * ns_scope = nullptr;
+   if (! parameter_item && simple_item->item_origin == nullptr && cmm_lib_main != "" && func_depth == 0 &&
+       (simple_item->is_function || is_func_decl (simple_item)))
+      ns_scope = origin_outer_scope (simple_item);
+   if (ns_scope != nullptr) openScope (ns_scope);
    if (! parameter_item)
       enter (simple_item); // cecko: parametr sem ne - prepsal by globalni promennou se stejnym jmenem
    custom_attributes (simple_item);
+   if (ns_scope != nullptr) closeScope ();
    
    if (simple_item->item_origin != nullptr)
       closeScope ();
@@ -3638,7 +4288,10 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
    #endif
 
    // (--lib-headers: also extern "C" void qt_addObject (QObject * object) { ... } of the compiled source)
-   if ((lib_decl_depth > 0 || cmm_lib_main != "") && extern_c_depth > 0 && simple_item->is_function)
+   // (not the members of a class declared inside extern "C" { } - QPNGImageWriter of
+   // qpnghandler.cpp: the linkage of C does not apply to them)
+   if ((lib_decl_depth > 0 || cmm_lib_main != "") && extern_c_depth > 0 && simple_item->is_function &&
+       (get_class () == nullptr || lib_decl_depth > 0) && simple_item->outer_class == nullptr)
       cmm_lib_c_linkage.store (simple_item, true);
    // (the compiled source is a source of C - ../cminirt/cminirt.c: the functions its headers
    // declare are functions of C, also those it defines itself after their first call)
@@ -3665,7 +4318,11 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
       parser_operator_decl (simple_item);
    // skupina pretizenych funkci (bod 7.4); extern "C" / "C++" - jmeno se nemeni
    if (! in_template_pattern ())
-      parser_overload_decl (simple_item, in_extern_language ());
+      // (a member of a class of the compiled source inside extern "C" { } is overloaded as
+      // any other: QPNGImageWriter::writeImage of qpnghandler.cpp)
+      parser_overload_decl (simple_item, in_extern_language () &&
+                                         ! (cmm_lib_main != "" && lib_decl_depth == 0 && extern_cpp_depth == 0 &&
+                                            (get_class () != nullptr || simple_item->outer_class != nullptr)));
    // implicitni hodnoty mezi deklaracemi, T x (a) s prevodnim konstruktorem (bod 7.5)
    // (--lib-headers: a function of the source with its prototype in a header - string_list
    // gcc_options (string gcc = "", bool defs = false); in opt.h - takes the values of the prototype)
@@ -3679,7 +4336,31 @@ void CmmCompiler::on_simple_item (CmmSimpleDecl * simple_item_base)
       sema_conv_node (simple_item);   // int k = a; s operator int () (bod 7.7)
       parser_check_node (simple_item, current_function ());   // typ hodnoty (bod 7.8)
    }
-   
+   // --lib-headers: friend T * f (C *); in a class of a header with no other declaration of f
+   // (friend QWidgetData * qt_qwidget_data (QWidget * widget); in QWidget, called by
+   // qwindowsurface_x11.cpp - C++ finds it by its argument): the name is known in the scope
+   // around the class too
+   if (cmm_lib_main != "" && lib_decl_depth > 0 && class_stack.size () > 0 && ! in_template_pattern () &&
+       pending_template == nullptr && (simple_item->is_function || is_func_decl (simple_item)) &&
+       simple_item->item_name != "" && simple_item->body == nullptr && lib_in_friend ())
+   {
+      CmmScope * outer = simple_item->item_context;
+      for (int guard = 0; outer != nullptr && outer->toClass () != nullptr && guard < 20; guard ++) outer = outer->item_context;
+      if (outer != nullptr && outer != simple_item->item_context && ! outer->item_dict.contains (simple_item->item_name))
+         outer->item_dict.store (simple_item->item_name, simple_item);
+   }
+   // --lib-headers: a variable of a function of the source that is never named again (static
+   // QGlobalStaticDeleter <TYPE> cleanup (this_NAME); of Q_GLOBAL_STATIC): its class is
+   // constructed and destroyed - the bodies of its constructors and destructor are read
+   if (cmm_lib_main != "" && cmm_imacros != "" && lib_decl_depth == 0 && func_depth > 0 && ! in_template_pattern () &&
+       ! simple_item->is_function && simple_item->item_type != nullptr)
+      if (CmmClass * vc = class_of_type (simple_item->item_type))
+         if (! lib_wanted_class_set.contains (vc))
+         {
+            lib_wanted_class_set.store (vc, true);
+            lib_wanted_classes.add (vc);
+         }
+
    custom_simple_item (simple_item);
 }
 
@@ -3766,11 +4447,44 @@ void CmmCompiler::search_original_method (CmmClass * cls, CmmSimpleDecl * simple
 
 /******************************** FUNCTION ********************************/
 
+/* the class around the nested class of a method defined outside of it, when its scope is not
+   open (asked before the scope of the nested class is opened and after it is closed) */
+CmmScope * CmmCompiler::origin_outer_scope (CmmSimpleDecl * decl)
+{
+   if (cmm_lib_main == "") return nullptr;
+   if (decl->item_origin == nullptr)
+   {
+      // a function of a namespace defined outside of it (QByteArray QPdf::generatePath (...,
+      // PathFlags flags) { ... case ClipPath: } of qpdf.cpp): the names of the namespace
+      CmmName * fname = get_declarator_name (decl->declarator);
+      CmmCompoundName * cn = fname != nullptr ? fname->toCompoundName () : nullptr;
+      CmmDecl * qd = cn != nullptr && cn->left != nullptr ? cn->left->item_decl : nullptr;
+      CmmNamespace * ns = qd != nullptr ? qd->toNamespace () : nullptr;
+      if (ns == nullptr) return nullptr;
+      for (int k = 0; k < display.size (); k ++)
+         if (display.get (k) == ns) return nullptr;
+      return ns;
+   }
+   CmmClass * cls = decl->item_origin->toClass ();
+   CmmClass * around = cls != nullptr && cls->item_context != nullptr ? cls->item_context->toClass () : nullptr;
+   if (around == nullptr || around->template_decl != nullptr) return nullptr;
+   for (int k = 0; k < display.size (); k ++)
+      if (display.get (k) == around || display.get (k) == cls) return nullptr;
+   return around;
+}
+
 void CmmCompiler::on_open_function (CmmSimpleDecl * simple_item_base)
 {
    // grm: parametr je spolecny predek (CmmBasic), hook se pouziva i pro CmmConstructorDecl;
    // vsechna volani jsou z pravidel typu CmmSimpleDecl
    CmmSimpleDecl * simple_item = simple_item_base->toSimpleDecl ();
+   if ((attr_weak || attr_ctor) && func_depth == 0 && simple_item != nullptr && isSymbol (LBRACE))
+   {
+      if (attr_weak) cmm_weak_names.store (simple_item->item_name, true);
+      if (attr_ctor) cmm_ctor_names.store (simple_item->item_name, true);
+      attr_weak = false;
+      attr_ctor = false;
+   }
    // library header: the body is skipped and never read
    if (lib_decl_depth > 0 && func_depth == 0 && ! lib_keep_body (simple_item) &&
        (isSymbol (LBRACE) || (isSymbol (COLON) && simple_item->toConstructorDecl () != nullptr)))
@@ -3779,6 +4493,7 @@ void CmmCompiler::on_open_function (CmmSimpleDecl * simple_item_base)
       lib_skipped_bodies.store (simple_item, true);
       cmm_lib_inline.store (simple_item, true);   // the code is in the header only (cpp-lib.cc)
       lib_lazy_record (simple_item);              // a header of the program: the body can be read later
+      bool raw_free = lib_raw_free_template;   // (set by lib_keep_body above)
       if (lib_tpl_body_wanted (simple_item))
       {
          // a method of a class template: the tokens of its body are kept for the texts of the instances
@@ -3791,6 +4506,16 @@ void CmmCompiler::on_open_function (CmmSimpleDecl * simple_item_base)
          for (InputItem * it = from; it != nullptr && it != to; it = it->next_token)
             tokens->add (it->kind == separatorToken ? conv (it->symbol) : it->token_text);   // (++ is one symbol)
          cmm_lib_tpl_bodies.store (simple_item, tokens);
+         if (raw_free)
+         {
+            // a function template (not a method): a pattern is a function with a body - an empty
+            // one stands for the tokens (dump.cc writes the tokens into the text of an instance)
+            cmm_lib_tpl_raw_free.store (simple_item, true);
+            CmmCompoundStat * empty = new CmmCompoundStat;
+            empty->src_file = simple_item->src_file; empty->src_line = simple_item->src_line; empty->src_col = simple_item->src_col;
+            empty->body = new CmmItemSect;
+            simple_item->body = empty;
+         }
          return;
       }
       skip_body ();
@@ -3820,6 +4545,13 @@ void CmmCompiler::on_open_function (CmmSimpleDecl * simple_item_base)
       // function, not variable with initialization block
 
       // method: open class namespace
+      // (a method of a nested class defined outside - QRegExpEngine::Box::set (int bref) uses
+      // MaxBackRefs of QRegExpEngine: the class around it first)
+      if (CmmScope * around = origin_outer_scope (simple_item))
+      {
+         openScope (around);
+         origin_outer_opened.store (simple_item, true);
+      }
       if (simple_item->item_origin != nullptr)
          openScope (simple_item->item_origin);
 
@@ -3865,6 +4597,11 @@ void CmmCompiler::on_close_function (CmmSimpleDecl * simple_item_base)
       
       if (simple_item->item_origin != nullptr)
          closeScope ();
+      if (origin_outer_opened.contains (simple_item) && origin_outer_opened.get (simple_item))
+      {
+         origin_outer_opened.store (simple_item, false);
+         closeScope ();
+      }
       #if 0
          simple_item->end_of_function = CmmBasic ();
          storeLocation (simple_item->end_of_function);
@@ -4059,6 +4796,19 @@ string CmmCompiler::get_constructor_name (CmmItem * type_spec)
 {
    string result = "";
    CmmItem * decl = type_spec->item_decl;
+   // explicit T (int *); inline T (); - the name is inside the specifiers. (The declaration had
+   // the name "(constructor)": a definition T::T (int *) { } outside of the class was not
+   // found for it and was not compiled.)
+   if (decl == nullptr)
+      if (CmmExpr * te = type_spec->toExpr ())
+         if (CmmDeclSpec * ds = te->toDeclSpec ())
+            if (ds->type_spec != nullptr)
+            {
+               decl = ds->type_spec->item_decl;
+               if (decl == nullptr)
+                  if (CmmCompoundName * cn = ds->type_spec->toCompoundName ())
+                     if (cn->right != nullptr) decl = cn->right->item_decl;
+            }
    if (decl == nullptr)
    {
       #if 0
@@ -4749,6 +5499,19 @@ void CmmCompiler::on_close_template_list (CmmTemplate * decl)
    on_close_template_args (nullptr);
 }
 
+/* library header, in a body: the name of a type before the current ( follows = or return -
+   * dest = qrgb666 (* src); return T (* p); - a temporary object, not a declarator T (* src) */
+bool CmmCompiler::lib_value_context ()
+{
+   if (func_depth == 0) return false;
+   int k = 1;
+   while (k < 12 && (recent_token (k) == "::" || (recent_token (k) != "" && recent_token (k) != "return" &&
+                                                  (isalpha ((unsigned char) recent_token (k) [0]) || recent_token (k) [0] == '_'))))
+      k ++;
+   string p = recent_token (k);
+   return p == "=" || p == "return";
+}
+
 /* library header: the current token is ( after a type name - R (* f) (Args), R (T::* m) (Args)
    is a declarator of a pointer to a function or to a method, not a temporary object R (...) */
 bool CmmCompiler::lib_declarator_ahead ()
@@ -4756,7 +5519,16 @@ bool CmmCompiler::lib_declarator_ahead ()
    InputItem * pos = mark ();
    checkSymbol (LPAREN);
    bool result = isSymbol (STAR) || isSymbol (SCOPE_STAR);
-   if (! result && isIdentToken ())
+   if (isSymbol (STAR))
+   {
+      // (* name), (*), (* const name), (** name) - not a value: * dest ++ = qrgb666 (* src ++); in
+      // a body kept in a header (template <> qt_memconvert of qdrawhelper_p.h)
+      while (isSymbol (STAR)) checkSymbol (symbol);
+      while (isIdentToken () && (tokenTxt == "const" || tokenTxt == "volatile")) checkSymbol (symbol);
+      if (isIdentToken ()) checkSymbol (symbol);
+      result = isSymbol (RPAREN) || isSymbol (LBRACKET) || isSymbol (LPAREN);
+   }
+   else if (! result && isIdentToken ())
    {
       checkSymbol (symbol);
       while (isSymbol (SCOPE))
@@ -4799,6 +5571,39 @@ void CmmCompiler::on_bit_not_expr (CmmBitNotExpr * expr)
    infer_expr_type (expr);   // ~x (ne ~T destruktoru: type_flag)
 }
 
+/* a word of a simple type (unsigned, char, int, ...) */
+/* the text of the token: tokenTxt of a separator of more characters is its first character
+   only (:: is ":", -> is "-"), the text of its symbol is whole */
+string CmmCompiler::token_text ()
+{
+   if (tokenKind == separatorToken && symbol > IDENT) return conv (symbol);
+   return tokenTxt;
+}
+
+bool CmmCompiler::simple_type_keyword (int sym)
+{
+   return sym == KEYWORD_char || sym == KEYWORD_short || sym == KEYWORD_int || sym == KEYWORD_long ||
+          sym == KEYWORD_unsigned || sym == KEYWORD_signed || sym == KEYWORD_float || sym == KEYWORD_double ||
+          sym == KEYWORD_bool;
+}
+
+/* getToken: the token IDENT is the name of a type (a typedef, a class, an enum, a parameter of a
+   template) at the place of the type of a declaration - TPos volatile min, quint16 const table [],
+   T const & x: const / volatile after it are read before it. Not a name after :: . -> (A::B const)
+   or after struct / class / enum / union (struct X const x) */
+bool CmmCompiler::type_word_before_cv ()
+{
+   if (last_symbol == SCOPE || last_symbol == DOT || last_symbol == ARROW || last_symbol == IDENT ||
+       last_symbol == KEYWORD_const || last_symbol == KEYWORD_volatile || last_symbol == KEYWORD_typename ||
+       last_symbol == KEYWORD_struct || last_symbol == KEYWORD_class || last_symbol == KEYWORD_union ||
+       last_symbol == KEYWORD_enum || simple_type_keyword (last_symbol))
+      return false;
+   CmmDecl * d = lookup (tokenTxt);
+   if (d == nullptr) return template_type_params.contains (tokenTxt);   // (template <class X> X const & v)
+   return d->toClass () != nullptr || d->toTypedef () != nullptr || d->toEnum () != nullptr ||
+          d->toTemplateTypeParam () != nullptr;
+}
+
 void CmmCompiler::getToken ()
 {
    if (angle_split)
@@ -4810,6 +5615,26 @@ void CmmCompiler::getToken ()
       track_token ();
       return;
    }
+   if (enum_tail == 1 && pq_pos >= pq_symbol.size ())
+   {
+      // the token after } of an enum: a name of a variable - ; and the name of the enum before it
+      enum_tail = 0;
+      raw_token ();
+      if (symbol == IDENT)
+      {
+         int v_symbol = symbol; TokenKind v_kind = tokenKind; string v_txt = tokenTxt; string v_val = tokenVal;
+         char v_sym = tokenSym; int v_tag = tokenTag;
+         tokenTxt = enum_tail_name; tokenVal = enum_tail_name; tokenTag = -1;
+         if (enum_tail_name == "") { symbol = KEYWORD_int; tokenTxt = "int"; tokenVal = "int"; }
+         pq_push ();                       // [Mode]
+         symbol = v_symbol; tokenKind = v_kind; tokenTxt = v_txt; tokenVal = v_val; tokenSym = v_sym; tokenTag = v_tag;
+         pq_push ();                       // [Mode, mode]
+         symbol = SEMICOLON; tokenKind = separatorToken; tokenTxt = ";"; tokenVal = ";"; tokenSym = ';'; tokenTag = -1;
+      }
+      track_token ();
+      return;
+   }
+   enum_tail = 0;
    if (pq_pos < pq_symbol.size ())
    {
       // a token read ahead
@@ -4818,22 +5643,27 @@ void CmmCompiler::getToken ()
       if (pq_pos >= pq_symbol.size ())
       {
          pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
-         pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear ();
+         pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
          pq_pos = 0;
       }
    }
    else
    {
-      CmmParser::getToken ();
+      raw_token ();
       bool lib = cmm_lib_dirs.size () > 0 && cmm_lib_file (getTokenFileInx ());
       // (--lib-headers: struct timespec ts; also in the compiled source)
       bool lib_src = lib || cmm_lib_main != "";
+      // a source of C, in a function: ( T [] ) { a, b } where a value can stand
+      if (symbol == LPAREN && func_depth > 0 && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+          (last_symbol == LPAREN || last_symbol == COMMA || last_symbol == ASSIGN || last_symbol == KEYWORD_return ||
+           last_symbol == BIT_AND || last_symbol == QUESTION || last_symbol == COLON))
+         compound_literal ();   // (also a cast to a pointer to a function: ( void ( * ) ( void * ) ) f)
       // c ? void (0) : f () - assert (...) of glibc in C++: void (0) is the expression in brackets,
       // (0) - the keyword is left out. (Until 2026-12-14 the brackets were left out too, with one
       // token between them; the assert of glibc 2.44 for C++ with _GNU_SOURCE is
       // (x) ? void (1 ? 1 : bool (x)) : __assert_fail (...).)
       if (lib_src && symbol == KEYWORD_void && last_symbol == QUESTION)
-         CmmParser::getToken ();           // ( - or what follows void
+         raw_token ();           // ( - or what follows void
       if (lib_src && symbol == IDENT && tokenTxt == "auto")
       {
          // auto * t = static_cast <T *> (o); (the code of moc: qt_static_metacall): auto is the
@@ -4844,7 +5674,7 @@ void CmmCompiler::getToken ()
          string type_name = "";
          for (int k = 0; k < 7 && same; k ++)
          {
-            CmmParser::getToken ();
+            raw_token ();
             pq_push ();
             if (k == 3)
                same = symbol == KEYWORD_static_cast || symbol == KEYWORD_reinterpret_cast ||
@@ -4860,12 +5690,13 @@ void CmmCompiler::getToken ()
       {
          // inline namespace N { ... }: inline is left out
          pq_push ();                       // [inline]
-         CmmParser::getToken ();
+         raw_token ();
          if (symbol == KEYWORD_namespace)
          {
             inline_namespace = true;
+            tokenTag = pq_tag.get (0);   // (cmm --dcl: the text of the block starts with inline)
             pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
-            pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear ();
+            pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
          }
          else
          {
@@ -4874,23 +5705,210 @@ void CmmCompiler::getToken ()
             pq_pos = 1;
          }
       }
-      else if (lib_src && (symbol == KEYWORD_struct || symbol == KEYWORD_class || symbol == KEYWORD_union) &&
+      else if (lib_src && symbol == IDENT && tokenTxt == "L" &&
+               cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+      {
+         // a source of C: wchar_t table [] = L"..."; - a wide string as the value of an array is the
+         // list of its characters (UTF-8 of the source decoded) and a zero
+         bool value = last_symbol == ASSIGN;
+         pq_push ();                       // [L]
+         raw_token ();
+         if (tokenKind == charToken)
+         {
+            // L'x': the number of the character (UTF-8 of the source decoded)
+            string text = tokenVal;
+            long cp = 0;
+            if (text.length () > 0)
+            {
+               unsigned char c = (unsigned char) text [0];
+               int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+               cp = more == 3 ? (c & 0x07) : more == 2 ? (c & 0x0F) : more == 1 ? (c & 0x1F) : c;
+               for (int q = 1; q <= more && q < (int) text.length (); q ++) cp = (cp << 6) | ((unsigned char) text [q] & 0x3F);
+            }
+            pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
+            pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
+            pq_pos = 0;
+            symbol = NUMBER; tokenKind = numberToken; tokenTxt = IntToStr ((int) cp); tokenVal = tokenTxt; tokenSym = 0; tokenTag = -1;
+         }
+         else if (tokenKind == stringToken)
+         {
+            if (! value) error ("A wide string (L\"...\") is supported only as the value of an array");
+            string text = tokenVal;
+            Sequence <long> chars;
+            for (int k = 0; k < (int) text.length (); )
+            {
+               unsigned char c = (unsigned char) text [k];
+               int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+               long cp = more == 3 ? (c & 0x07) : more == 2 ? (c & 0x0F) : more == 1 ? (c & 0x1F) : c;
+               k ++;
+               for (int q = 0; q < more && k < (int) text.length (); q ++, k ++) cp = (cp << 6) | ((unsigned char) text [k] & 0x3F);
+               chars.add (cp);
+            }
+            chars.add (0);
+            pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
+            pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
+            for (int k = 0; k < chars.size (); k ++)
+            {
+               symbol = NUMBER; tokenKind = numberToken; tokenTxt = IntToStr ((int) chars.get (k)); tokenVal = tokenTxt; tokenSym = 0; tokenTag = -1;
+               pq_push ();
+               if (k + 1 < chars.size ()) { symbol = COMMA; tokenKind = separatorToken; tokenTxt = ","; tokenVal = ","; tokenSym = ','; pq_push (); }
+            }
+            symbol = RBRACE; tokenKind = separatorToken; tokenTxt = "}"; tokenVal = "}"; tokenSym = '}'; tokenTag = -1;
+            pq_push ();
+            symbol = LBRACE; tokenKind = separatorToken; tokenTxt = "{"; tokenVal = "{"; tokenSym = '{'; tokenTag = -1;
+            pq_pos = 0;
+         }
+         else
+         {
+            pq_push ();                    // [L, next]
+            pq_load (0);
+            pq_pos = 1;
+         }
+      }
+      else if (lib_src && symbol == LBRACKET && (last_symbol == LBRACE || last_symbol == COMMA) &&
+               cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+      {
+         // a source of C: { [index] = value, ... } - given to the parser as . __cm_index (index) =
+         // (designated_initializer of cmm.g; a [ after { or , is nothing else in C)
+         symbol = DOT; tokenKind = separatorToken; tokenTxt = "."; tokenVal = "."; tokenSym = '.';
+         pq_push ();                       // [.]
+         symbol = IDENT; tokenKind = nameToken; tokenTxt = "__cm_index"; tokenVal = "__cm_index"; tokenSym = 0; tokenTag = -1;
+         pq_push ();                       // [., __cm_index]
+         symbol = LPAREN; tokenKind = separatorToken; tokenTxt = "("; tokenVal = "("; tokenSym = '('; tokenTag = -1;
+         pq_push ();                       // [., __cm_index, (]
+         int depth = 0;
+         for (int guard = 0; guard < 200; guard ++)
+         {
+            raw_token ();
+            if (symbol == LBRACKET) depth ++;
+            if (symbol == RBRACKET)
+            {
+               if (depth == 0)
+               {
+                  symbol = RPAREN; tokenTxt = ")"; tokenVal = ")"; tokenSym = ')';
+                  pq_push ();
+                  break;
+               }
+               depth --;
+            }
+            pq_push ();
+            if (tokenKind == eofToken) break;
+         }
+         pq_load (0);
+         pq_pos = 1;
+      }
+      else if (lib_src && symbol == IDENT && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+               (last_symbol == SEMICOLON || last_symbol == LBRACE || last_symbol == RBRACE || last_symbol == KEYWORD_extern ||
+                last_symbol == LPAREN || last_symbol == COMMA) &&   // (a parameter: void f (size_t (* output) (size_t, uint8_t *)))
+               type_word_before_cv ())
+      {
+         // a source of C: size_t (* printf_output) (size_t, uint8_t *) = NULL; at the start of a
+         // declaration - a pointer to a function whose result is a typedef. The parser would read
+         // T (* p) as an expression; with a word of a declaration before it (volatile, as after
+         // static) it reads the declarator. Also T const x (const is read before the name T).
+         int v_symbol = symbol; TokenKind v_kind = tokenKind; string v_txt = tokenTxt; string v_val = tokenVal;
+         char v_sym = tokenSym; int v_tag = tokenTag;
+         symbol = KEYWORD_volatile; tokenTxt = "volatile"; tokenVal = "volatile"; tokenSym = 0; tokenTag = -1;
+         pq_push ();                       // [volatile]
+         symbol = v_symbol; tokenKind = v_kind; tokenTxt = v_txt; tokenVal = v_val; tokenSym = v_sym; tokenTag = v_tag;
+         pq_push ();                       // [volatile, T]
+         raw_token ();
+         if (symbol == KEYWORD_const || symbol == KEYWORD_volatile)
+            pq_pos = 1;                    // const is the token, T follows
+         else
+         {
+            pq_push ();                    // [volatile, T, next]
+            bool pointer = false;
+            if (symbol == LPAREN)
+            {
+               raw_token ();
+               pq_push ();                 // [volatile, T, (, next]
+               pointer = symbol == STAR;
+            }
+            pq_load (pointer ? 0 : 1);
+            pq_pos = pointer ? 1 : 2;
+         }
+      }
+      else if ((simple_type_keyword (symbol) && ! simple_type_keyword (last_symbol) &&
+                last_symbol != KEYWORD_const && last_symbol != KEYWORD_volatile) ||
+               (symbol == IDENT && type_word_before_cv ()))
+      {
+         // unsigned char const table [256], char const * * se, int volatile n, TPos volatile min
+         // (a typedef, a class), quint16 const table [] - const / volatile after the words of a
+         // simple type or after the name of a type: read before them (const unsigned char table [256])
+         bool words = symbol != IDENT;
+         pq_push ();                       // [unsigned]
+         raw_token ();
+         while (words && simple_type_keyword (symbol)) { pq_push (); raw_token (); }   // [unsigned, char]
+         if (symbol == KEYWORD_const || symbol == KEYWORD_volatile)
+            pq_pos = 0;                    // const is the token, the words of the type follow
+         else
+         {
+            pq_push ();                    // [unsigned, char, next]
+            pq_load (0);
+            pq_pos = 1;
+         }
+      }
+      else if (lib_src && (symbol == KEYWORD_struct || symbol == KEYWORD_class || symbol == KEYWORD_union || symbol == KEYWORD_enum) &&
                (last_symbol == SEMICOLON || last_symbol == LBRACE || last_symbol == RBRACE || last_symbol == COLON))
       {
+         // (enum JSON_Type type; - a member or a variable of a known enum: the same)
+         bool is_enum = symbol == KEYWORD_enum;
          // struct X * d;  class XPrivate * d;  struct X x; at the start of a declaration: elaborated
          // type of a known class - the keyword is left out (struct X { ... }, struct X; stay)
          pq_push ();                       // [struct]
-         CmmParser::getToken ();
+         raw_token ();
          // (struct stat64 st; - a structure of C with the name of a function: __cm_struct_stat64)
          if (symbol == IDENT && lookup ("__cm_struct_" + tokenTxt) != nullptr && lookup ("__cm_struct_" + tokenTxt)->toClass () != nullptr)
             tokenTxt = "__cm_struct_" + tokenTxt;
          pq_push ();                       // [struct, B]
          bool drop = false;
-         if (symbol == IDENT && lookup (tokenTxt) != nullptr && lookup (tokenTxt)->toClass () != nullptr)
+         if (symbol == IDENT && ! is_enum && lookup (tokenTxt) == nullptr && global_scope != nullptr &&
+             (pq_symbol.get (0) == KEYWORD_struct || pq_symbol.get (0) == KEYWORD_union) &&
+             cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
          {
-            CmmParser::getToken ();
+            // a source of C: struct menu_bar * _bar; - a pointer to a struct that is declared
+            // nowhere yet (a member of struct MenuList of toaru/menu.h, the struct comes later):
+            // C declares it, outside of the struct that is read
+            string fwd_name = tokenTxt;
+            int fwd_file = getTokenFileInx (), fwd_line = getTokenLine (), fwd_col = getTokenCol ();
+            raw_token ();
+            pq_push ();                    // [struct, B, C]
+            if (symbol == STAR)
+            {
+               CmmClass * fwd = new CmmClass;
+               fwd->kind = classDecl;
+               fwd->style = pq_symbol.get (0) == KEYWORD_union ? unionStyle : structStyle;
+               fwd->item_name = fwd_name;
+               fwd->name = fwd_name;
+               fwd->src_file = fwd_file; fwd->src_line = fwd_line; fwd->src_col = fwd_col;
+               enterIntoScope (global_scope, fwd);
+               drop = true;
+            }
+         }
+         else if (symbol == IDENT && lookup (tokenTxt) != nullptr &&
+             (is_enum ? lookup (tokenTxt)->toEnum () != nullptr : lookup (tokenTxt)->toClass () != nullptr))
+         {
+            raw_token ();
             pq_push ();                    // [struct, B, C]
             drop = symbol == STAR || symbol == BIT_AND || symbol == IDENT;
+            // a source of C: struct A { struct B; ... } - the first member is a struct B without
+            // a name (-fplan9-extensions of gcc, toaru/menu.h): the members of B are members of A
+            // and A starts with B. That is a base class: B becomes the base of A (on_open_class).
+            if (! is_enum && symbol == SEMICOLON && last_symbol == LBRACE && embed_pending == nullptr &&
+                cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+               if (CmmClass * bc = lookup (pq_txt.get (1))->toClass ())
+                  if (bc->members != nullptr)
+                  {
+                     embed_pending = bc;
+                     pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
+                     pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
+                     pq_pos = 0;
+                     int keep = last_symbol;
+                     getToken ();            // the token after struct B ;
+                     last_symbol = keep == LBRACE ? LBRACE : last_symbol;
+                     return;
+                  }
          }
          pq_load (drop ? 1 : 0);
          pq_pos = drop ? 2 : 1;
@@ -4918,26 +5936,82 @@ void CmmCompiler::getToken ()
    else if (symbol == GREATER) lib_tpl_params --;
    else if (symbol == SHR) lib_tpl_params = lib_tpl_params >= 2 ? lib_tpl_params - 2 : 0;
    else if (symbol == SEMICOLON || symbol == LBRACE) lib_tpl_params = 0;   // (a < b in a default value)
+   // typedef struct stat stat_t; in a source of C - the structure with the name of a function
+   // is __cm_struct_stat (the name after the keyword that stays)
+   if (symbol == IDENT && last_symbol == KEYWORD_struct && pq_symbol.size () == 0 && recent_token (1) == "typedef" &&
+       lookup ("__cm_struct_" + tokenTxt) != nullptr && lookup ("__cm_struct_" + tokenTxt)->toClass () != nullptr)
+      tokenTxt = "__cm_struct_" + tokenTxt;
    // library header: elaborated type in a parameter or a result (struct tm * gmtime (const struct tm *)):
    // the keyword is left out, the name is the type
    // (--lib-headers: also in the compiled source - void f (struct timespec * t))
    while ((symbol == KEYWORD_struct || symbol == KEYWORD_class || symbol == KEYWORD_union || symbol == KEYWORD_enum) &&
           lib_tpl_params == 0 && cmm_lib_dirs.size () > 0 && (cmm_lib_file (getTokenFileInx ()) || cmm_lib_main != ""))
    {
+      int elab_keyword = symbol;
       string prev = recent_token (0);
-      bool drop = prev == "(" || prev == "," || prev == "const" || prev == "extern" || prev == "static" ||
-                  prev == "volatile" || prev == "sizeof";
+      // (new struct sigaction; in the compiled source)
+      // (mutable struct stat64 st; in a class - QFSFileEnginePrivate)
+      bool drop = prev == "(" || prev == "," || prev == "const" || prev == "extern" || prev == "static" || prev == "mutable" ||
+                  prev == "volatile" || prev == "sizeof" || (prev == "new" && cmm_lib_main != "" && symbol != KEYWORD_enum);
       if (! drop) break;
-      CmmParser::getToken ();
+      // static const union { ... } x = ...; - a class with a body stays (decl_class)
+      if (pq_symbol.size () == 0 && symbol != KEYWORD_enum && (prev == "const" || prev == "static" || prev == "volatile" || prev == "mutable"))
+      {
+         pq_push ();                       // [union]
+         raw_token ();
+         if (symbol == LBRACE)
+         {
+            pq_push ();                    // [union, {]
+            pq_load (0);
+            pq_pos = 1;
+            break;
+         }
+         if (symbol == IDENT)
+         {
+            // mutable struct Icon { ... } tmp; (qitemdelegate.cpp) - a class with a name and a
+            // body stays too; otherwise the name is the type (mutable struct stat64 st;)
+            pq_push ();                    // [struct, Icon]
+            raw_token ();
+            pq_push ();                    // [struct, Icon, { or the next token]
+            if (symbol == LBRACE)
+            {
+               pq_load (0);
+               pq_pos = 1;
+               break;
+            }
+            pq_load (1);
+            pq_pos = 2;
+         }
+         else
+         {
+            pq_symbol.clear (); pq_kind.clear (); pq_txt.clear (); pq_val.clear ();
+            pq_sym.clear (); pq_file.clear (); pq_line.clear (); pq_col.clear (); pq_tag.clear ();
+         }
+      }
+      else raw_token ();
       if (symbol == IDENT && lookup ("__cm_struct_" + tokenTxt) != nullptr && lookup ("__cm_struct_" + tokenTxt)->toClass () != nullptr)
          tokenTxt = "__cm_struct_" + tokenTxt;   // f (struct stat64 * buf)
+      // a source of C: struct TT_Font * in a parameter, with no declaration of the struct before
+      // (toaru/text.h names it only in its prototypes) - C declares it there: a struct that is
+      // only declared. (Without it the name was no type and the parameter was lost.)
+      else if (symbol == IDENT && (elab_keyword == KEYWORD_struct || elab_keyword == KEYWORD_union) && global_scope != nullptr &&
+               cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" && lookup (tokenTxt) == nullptr)
+      {
+         CmmClass * fwd = new CmmClass;
+         fwd->kind = classDecl;
+         fwd->style = elab_keyword == KEYWORD_union ? unionStyle : structStyle;
+         fwd->item_name = tokenTxt;
+         fwd->name = tokenTxt;
+         fwd->src_file = getTokenFileInx (); fwd->src_line = getTokenLine (); fwd->src_col = getTokenCol ();
+         enterIntoScope (global_scope, fwd);
+      }
    }
    // library header: typename A::template rebind <T>, p->template f <T> () - the keyword is left out
    if (symbol == KEYWORD_template && cmm_lib_dirs.size () > 0 && cmm_lib_file (getTokenFileInx ()))
    {
       if (last_symbol == SCOPE || last_symbol == DOT || last_symbol == ARROW)
       {
-         CmmParser::getToken ();
+         raw_token ();
          template_keyword = true;
       }
    }
@@ -4949,11 +6023,8 @@ void CmmCompiler::getToken ()
       bool drop = prev == ")" || prev == ">" || prev == "const" || prev == "override" || prev == "noexcept" ||
                   prev2 == "class" || prev2 == "struct" || prev2 == "union";
       if (! drop) break;
-      CmmParser::getToken ();
+      raw_token ();
    }
-   // --uses (C++ sources are only read): lambda [=] { ... } is read as [] { ... }
-   if (cmm_tolerant && symbol == ASSIGN && recent_token (0) == "[")
-      CmmParser::getToken ();
    // --uses: alternative tokens
    if (cmm_tolerant && symbol == IDENT)
    {
@@ -4971,7 +6042,7 @@ void CmmCompiler::getToken ()
          if (symbol == ATTR_OPEN) inside = inside + 2;
          else if (symbol == LBRACKET) inside ++;
          else if (symbol == RBRACKET) { inside --; last = inside <= 0; }
-         CmmParser::getToken ();
+         raw_token ();
          if (last) break;
       }
    }
@@ -4996,6 +6067,7 @@ void CmmCompiler::pq_push ()
    pq_file.add (getTokenFileInx ());
    pq_line.add (getTokenLine ());
    pq_col.add (getTokenCol ());
+   pq_tag.add (tokenTag);
 }
 
 void CmmCompiler::pq_load (int inx)
@@ -5008,6 +6080,498 @@ void CmmCompiler::pq_load (int inx)
    setTokenFileInx (pq_file.get (inx));
    setTokenLine (pq_line.get (inx));
    setTokenCol (pq_col.get (inx));
+   tokenTag = pq_tag.get (inx);
+}
+
+/* raw_token: a keyword of C++ that is not a keyword of C (class, new, this, template, ...) */
+bool CmmCompiler::cpp_only_keyword (int sym)
+{
+   return sym == KEYWORD_class || sym == KEYWORD_new || sym == KEYWORD_delete || sym == KEYWORD_this ||
+          sym == KEYWORD_template || sym == KEYWORD_typename || sym == KEYWORD_namespace || sym == KEYWORD_using ||
+          sym == KEYWORD_operator || sym == KEYWORD_private || sym == KEYWORD_protected || sym == KEYWORD_public ||
+          sym == KEYWORD_virtual || sym == KEYWORD_friend || sym == KEYWORD_explicit || sym == KEYWORD_mutable ||
+          sym == KEYWORD_try || sym == KEYWORD_catch || sym == KEYWORD_throw;
+}
+
+/* raw_token: the file of the token is a file of C (x.c) or a header in the directory of the
+   compiled source of C (harfbuzz-open-private.h of harfbuzz.c) - not the other headers, that are
+   read as headers of C++ (__cplusplus) */
+bool CmmCompiler::c_source_file (int inx)
+{
+   if (inx < 0) return false;
+   while (c_file_state.size () <= inx) c_file_state.add (0);
+   if (c_file_state.get (inx) == 0)
+   {
+      string name = recallFileName (inx);
+      int slash = (int) name.rfind ('/');
+      int main_slash = (int) cmm_lib_main.rfind ('/');
+      bool own_dir = slash > 0 && main_slash > 0 && name.substr (0, slash) == cmm_lib_main.substr (0, main_slash);
+      c_file_state.change (inx, (name.length () > 2 && name.substr (name.length () - 2) == ".c") || own_dir ? 2 : 1);
+   }
+   return c_file_state.get (inx) == 2;
+}
+
+/* one token of the lexer, before the changes of getToken (keywords left out, tokens read ahead);
+   cmm --dcl: the tokens of the shared headers are written to the text of their declarations */
+void CmmCompiler::raw_token ()
+{
+   // cmm --dcl: the text of the tokens of the shared headers is kept (cmm-app.cc), tokenTag is
+   // the place of the token in that text. A token read again (mark / rewind) has its place.
+   if (rq_pos < rq_symbol.size ())
+   {
+      // a token given back (compound_literal): read once already
+      symbol = rq_symbol.get (rq_pos);
+      tokenKind = (TokenKind) rq_kind.get (rq_pos);
+      tokenTxt = rq_txt.get (rq_pos);
+      tokenVal = rq_val.get (rq_pos);
+      tokenSym = (char) rq_sym.get (rq_pos);
+      setTokenFileInx (rq_file.get (rq_pos));
+      setTokenLine (rq_line.get (rq_pos));
+      setTokenCol (rq_col.get (rq_pos));
+      tokenTag = -1;
+      rq_pos ++;
+      if (rq_pos >= rq_symbol.size ())
+      {
+         rq_symbol.clear (); rq_kind.clear (); rq_txt.clear (); rq_val.clear ();
+         rq_sym.clear (); rq_file.clear (); rq_line.clear (); rq_col.clear ();
+         rq_pos = 0;
+      }
+      { prev_raw_symbol = symbol; prev_raw_file = getTokenFileInx (); prev_raw_line = getTokenLine (); prev_raw_col = getTokenCol (); }
+      return;
+   }
+   tokenTag = -2;
+   CmmParser::getToken ();
+   while (symbol == IDENT && tokenTxt == "__cm_attribute__") gcc_attribute ();
+   // __cm_redirect__ (symbol, truename) ; - the macro __redirect of toaru-compile/include/_cheader.h
+   while (symbol == IDENT && tokenTxt == "__cm_redirect__")
+   {
+      CmmParser::getToken ();   // (
+      CmmParser::getToken ();
+      string from = tokenTxt;
+      CmmParser::getToken ();   // ,
+      CmmParser::getToken ();
+      string to = tokenTxt;
+      CmmParser::getToken ();   // )
+      if (symbol != RPAREN || from == "" || to == "") error ("__redirect (symbol, truename) expected");
+      cmm_symbol_redirect.store (from, to);
+      CmmParser::getToken ();   // ;
+      if (symbol == SEMICOLON) CmmParser::getToken ();
+   }
+   if (symbol == LBRACKET) attr_brackets ++;
+   else if (symbol == RBRACKET) { if (attr_brackets > 0) attr_brackets --; }
+   else if (symbol == SEMICOLON)
+   {
+      attr_brackets = 0;
+      if (func_depth == 0) { attr_weak = false; attr_ctor = false; }   // (a declaration only)
+   }
+   else if (symbol == IDENT && attr_brackets == 0) attr_ident = tokenTxt;
+   // __func__ of C99 in a source (--lib-headers): the name of the function being read
+   if (symbol == IDENT && cmm_lib_main != "" && tokenTxt == "__func__")
+   {
+      CmmSimpleDecl * f = current_function ();
+      string name = f != nullptr ? f->item_name : string ("");
+      symbol = STRING_LITERAL;
+      tokenKind = stringToken;
+      tokenTxt = "\"" + name + "\"";
+      tokenVal = name;
+      tokenSym = 0;
+   }
+   { prev_raw_symbol = symbol; prev_raw_file = getTokenFileInx (); prev_raw_line = getTokenLine (); prev_raw_col = getTokenCol (); }
+   // a source of C (harfbuzz.c and the files of C it includes: HB_UShort * class): the words
+   // of C++ only are names there
+   if (symbol != IDENT && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+       cpp_only_keyword (symbol) && c_source_file (getTokenFileInx ()))
+   {
+      // (a variable this - ext2_fs_t * this of modules/ext2.c of ToaruOS: another name, the
+      // passes know this as the object of a method)
+      if (symbol == KEYWORD_this) { tokenTxt = "__cm_this"; tokenVal = "__cm_this"; }
+      symbol = IDENT;
+   }
+   if (tokenTag != -2) return;   // read again
+   tokenTag = -1;
+   if (cmm_app_capture && tpl_root == nullptr) cmm_app_token (this);
+   if (present != nullptr) present->token_tag = tokenTag;
+}
+
+void CmmCompiler::rq_add_current ()
+{
+   rq_symbol.add (symbol); rq_kind.add ((int) tokenKind); rq_txt.add (tokenTxt); rq_val.add (tokenVal);
+   rq_sym.add ((int) tokenSym); rq_file.add (getTokenFileInx ()); rq_line.add (getTokenLine ()); rq_col.add (getTokenCol ());
+}
+
+void CmmCompiler::rq_add (int sym, TokenKind kind, string txt, char ch)
+{
+   rq_symbol.add (sym); rq_kind.add ((int) kind); rq_txt.add (txt); rq_val.add (txt);
+   rq_sym.add ((int) ch); rq_file.add (getTokenFileInx ()); rq_line.add (getTokenLine ()); rq_col.add (getTokenCol ());
+}
+
+/* a source of C, the current token is ( : a compound literal of C99, ( T [] ) { a, b } or
+   ( T ) { a, b } with values that are expressions (no lists or names inside), is given to the
+   parser as the call __cm_literal_array ((T) 0, a, b) or __cm_literal_object ((T) 0, a, b) - a
+   hidden local variable T cm_tN [] = { a, b }; before the statement (TempObjects of
+   comp-passes.cc). The tokens are read ahead and given back to raw_token: anything else that
+   starts with ( is read again as it was. Returns true when the current token was changed. */
+bool CmmCompiler::compound_literal ()
+{
+   if (rq_pos < rq_symbol.size ()) return false;   // (tokens given back are not looked through again)
+   Sequence <int> t_symbol; Sequence <int> t_kind; Sequence <string> t_txt; Sequence <string> t_val; Sequence <int> t_sym;
+   Sequence <int> t_file; Sequence <int> t_line; Sequence <int> t_col;
+   int p_file = getTokenFileInx (), p_line = getTokenLine (), p_col = getTokenCol ();
+   // the tokens after ( as far as they are read; state: 0 type, 1 after ), 2 values, 3 literal, -1 other
+   int state = 0;
+   int fp = 0;            // ( T ( * ) ( params ) ) - a cast to a pointer to a function: 1 after (, 2 after *, 3 after ), 4 in params, 5 after them
+   int fp_depth = 0;
+   bool fp_cast = false;
+   int braces = 0;
+   int type_end = -1, open = -1, close = -1;
+   bool array = false, type_seen = false, plain = true;
+   int depth = 0;
+   for (int guard = 0; guard < 4000 && state >= 0 && state < 3; guard ++)
+   {
+      CmmParser::getToken ();
+      while (symbol == IDENT && tokenTxt == "__cm_attribute__") gcc_attribute ();
+      // (as raw_token: the words of C++ only are names in a source of C - a variable this)
+      if (symbol != IDENT && cpp_only_keyword (symbol) && c_source_file (getTokenFileInx ()))
+      {
+         if (symbol == KEYWORD_this) { tokenTxt = "__cm_this"; tokenVal = "__cm_this"; }
+         symbol = IDENT;
+      }
+      int k = t_symbol.size ();
+      t_symbol.add (symbol); t_kind.add ((int) tokenKind); t_txt.add (tokenTxt); t_val.add (tokenVal); t_sym.add ((int) tokenSym);
+      t_file.add (getTokenFileInx ()); t_line.add (getTokenLine ()); t_col.add (getTokenCol ());
+      if (tokenKind == eofToken) { state = -1; break; }
+      if (state == 0 && fp > 0)
+      {
+         if (fp == 1) fp = symbol == STAR ? 2 : -1;
+         else if (fp == 2) fp = symbol == RPAREN ? 3 : symbol == STAR ? 2 : -1;   // ( void ( * * ) ( void ) ) too
+         else if (fp == 3) { fp = symbol == LPAREN ? 4 : -1; fp_depth = 0; }
+         else if (fp == 4)
+         {
+            if (symbol == LPAREN) fp_depth ++;
+            else if (symbol == RPAREN) { if (fp_depth == 0) fp = 5; else fp_depth --; }
+         }
+         else if (fp == 5)
+         {
+            if (symbol == RPAREN) { fp_cast = true; type_end = k; state = 3; }
+            else fp = -1;
+         }
+         if (fp < 0) state = -1;
+         if (k > 60) state = -1;
+      }
+      else if (state == 0)
+      {
+         if (symbol == LPAREN && type_seen) fp = 1;
+         else if (symbol == RPAREN) { type_end = k; state = type_seen ? 1 : -1; }
+         else if (symbol == KEYWORD_const || symbol == KEYWORD_struct || symbol == KEYWORD_union || symbol == KEYWORD_void ||
+                  simple_type_keyword (symbol)) type_seen = true;
+         else if (symbol == IDENT)
+         {
+            // the name of a type (after struct: any name)
+            bool after_tag = k > 0 && (t_symbol.get (k - 1) == KEYWORD_struct || t_symbol.get (k - 1) == KEYWORD_union);
+            CmmDecl * d = lookup (tokenTxt);
+            if (! after_tag && (d == nullptr || (d->toClass () == nullptr && d->toTypedef () == nullptr))) state = -1;
+            type_seen = true;
+         }
+         else if (symbol == STAR) { if (! type_seen) state = -1; }
+         else if (symbol == LBRACKET) array = true;
+         else if (symbol == RBRACKET) { if (k == 0 || t_symbol.get (k - 1) != LBRACKET) state = -1; }
+         else state = -1;
+         if (k > 8 && fp == 0) state = -1;
+      }
+      else if (state == 1)
+      {
+         if (symbol == LBRACE) { open = k; state = 2; }
+         else state = -1;
+      }
+      else
+      {
+         if (symbol == LPAREN || symbol == LBRACKET) depth ++;
+         else if (symbol == RPAREN || symbol == RBRACKET) depth --;
+         else if (symbol == LBRACE) braces ++;   // { { a, b }, { c, d } }: lists in the list
+         else if (symbol == DOT && (t_symbol.get (k - 1) == LBRACE || t_symbol.get (k - 1) == COMMA)) plain = false;
+         else if (symbol == RBRACE && braces > 0) braces --;
+         else if (symbol == RBRACE && depth == 0) { close = k; state = plain ? 3 : -1; }
+         if (! plain) state = -1;
+      }
+   }
+   bool found = state == 3;
+   // what follows the current token: the call, or the tokens as they were
+   setTokenFileInx (p_file); setTokenLine (p_line); setTokenCol (p_col);
+   if (found && fp_cast)
+   {
+      // ( T ( * ) ( params ) ) value - the value as a pointer: ( void * ) value
+      rq_add (KEYWORD_void, nameToken, "void", 0);
+      rq_add (STAR, separatorToken, "*", '*');
+      rq_add (RPAREN, separatorToken, ")", ')');
+      for (int k = type_end + 1; k < t_symbol.size (); k ++)
+      {
+         rq_symbol.add (t_symbol.get (k)); rq_kind.add (t_kind.get (k)); rq_txt.add (t_txt.get (k)); rq_val.add (t_val.get (k));
+         rq_sym.add (t_sym.get (k)); rq_file.add (t_file.get (k)); rq_line.add (t_line.get (k)); rq_col.add (t_col.get (k));
+      }
+      symbol = LPAREN; tokenKind = separatorToken; tokenTxt = "("; tokenVal = "("; tokenSym = '('; tokenTag = -1;
+      return true;
+   }
+   if (found)
+   {
+      rq_add (LPAREN, separatorToken, "(", '(');
+      rq_add (LPAREN, separatorToken, "(", '(');
+      for (int k = 0; k < type_end; k ++)
+         if (t_symbol.get (k) != LBRACKET && t_symbol.get (k) != RBRACKET)
+            rq_add (t_symbol.get (k), (TokenKind) t_kind.get (k), t_txt.get (k), (char) t_sym.get (k));
+      if (array)
+         for (int k = open + 1; k < close; k ++)
+            if (t_symbol.get (k) == LBRACE) error ("Compound literal: an array without a size with lists as its elements is not supported");
+      rq_add (RPAREN, separatorToken, ")", ')');
+      rq_add (NUMBER, numberToken, "0", 0);
+      int last = close - 1;
+      if (last > open && t_symbol.get (last) == COMMA) last --;   // { a, b, }
+      if (last > open) rq_add (COMMA, separatorToken, ",", ',');
+      bool nested = false;
+      for (int k = open + 1; k <= last; k ++)
+      {
+         if (t_symbol.get (k) == LBRACE)
+         {
+            // a list in the list: __cm_list ( ... )
+            nested = true;
+            rq_add (IDENT, nameToken, "__cm_list", 0);
+            rq_add (LPAREN, separatorToken, "(", '(');
+            continue;
+         }
+         if (t_symbol.get (k) == RBRACE) { rq_add (RPAREN, separatorToken, ")", ')'); continue; }
+         if (t_symbol.get (k) == COMMA && k + 1 <= last && t_symbol.get (k + 1) == RBRACE) continue;   // { a, b, }
+         rq_symbol.add (t_symbol.get (k)); rq_kind.add (t_kind.get (k)); rq_txt.add (t_txt.get (k)); rq_val.add (t_val.get (k));
+         rq_sym.add (t_sym.get (k)); rq_file.add (t_file.get (k)); rq_line.add (t_line.get (k)); rq_col.add (t_col.get (k));
+      }
+      if (nested) array = false;   // (a variable of the type with the lists as its value: TempObjects)
+      rq_add (RPAREN, separatorToken, ")", ')');
+      for (int k = close + 1; k < t_symbol.size (); k ++)
+      {
+         rq_symbol.add (t_symbol.get (k)); rq_kind.add (t_kind.get (k)); rq_txt.add (t_txt.get (k)); rq_val.add (t_val.get (k));
+         rq_sym.add (t_sym.get (k)); rq_file.add (t_file.get (k)); rq_line.add (t_line.get (k)); rq_col.add (t_col.get (k));
+      }
+      symbol = IDENT; tokenKind = nameToken; tokenSym = 0; tokenTag = -1;
+      tokenTxt = array ? "__cm_literal_array" : "__cm_literal_object";
+      tokenVal = tokenTxt;
+      return true;
+   }
+   for (int k = 0; k < t_symbol.size (); k ++)
+   {
+      rq_symbol.add (t_symbol.get (k)); rq_kind.add (t_kind.get (k)); rq_txt.add (t_txt.get (k)); rq_val.add (t_val.get (k));
+      rq_sym.add (t_sym.get (k)); rq_file.add (t_file.get (k)); rq_line.add (t_line.get (k)); rq_col.add (t_col.get (k));
+   }
+   symbol = LPAREN; tokenKind = separatorToken; tokenTxt = "("; tokenVal = "("; tokenSym = '('; tokenTag = -1;
+   return false;
+}
+
+/* a ?: b of GNU (a source of C: getenv ("PATH") ?: DEFAULT_PATH) - the value of a when it is not
+   zero, else b; a is evaluated once. The tree keeps an ordinary conditional expression,
+   a ? nullptr : b, marked in cmm_elvis: the generator (instr-asm.cc) takes the value of a
+   instead of the middle operand. */
+void CmmCompiler::on_cond_middle_expr (CmmExpr * item)
+{
+   CmmAssignmentExpr * expr = item != nullptr ? item->toAssignmentExpr () : nullptr;
+   if (expr == nullptr || expr->middle != nullptr) return;
+   CmmSimpleName * none = new CmmSimpleName;
+   none->kind = simpleName;
+   none->id = "nullptr";
+   storeLocation (none);
+   expr->middle = none;
+   cmm_elvis.store (expr, true);
+}
+
+// { .name = value }: the value => the name of the member (on_init_list; read by the generator).
+// (Defined in this unit, which uses it: cmm compiling itself - qview - makes the constructor
+// of an instance of a template where its methods are used.)
+Dictionary <CmmInitItem *, string> cmm_init_field;
+
+/* the end of { ... } of an initializer with .name = value or [index] = value (C99): the nodes
+   CmmInitDesignated are taken out, their values stay in the list - the passes and the generators
+   see an ordinary list. An array: every value at its index, the places between them are empty
+   lists (zeros). A structure: the values in the order of the source, each with the name of its
+   member in cmm_init_field - the generator puts them in the order of the members (the type of
+   the list is not known here). */
+void CmmCompiler::on_init_list (CmmInitList * list)
+{
+   bool some = false, indexed = false;
+   Sequence <CmmInitItem *> items;
+   for (CmmInitItem * it = list->first; it != nullptr; it = it->next)
+   {
+      items.add (it);
+      if (CmmInitDesignated * d = it->toInitDesignated ())
+      {
+         some = true;
+         if (d->index != nullptr) indexed = true;
+      }
+   }
+   if (! some) return;
+   Sequence <CmmInitItem *> slots;
+   long cur = 0;
+   for (int k = 0; k < items.size (); k ++)
+   {
+      CmmInitItem * it = items.get (k);
+      it->remove ();
+      CmmInitItem * value = it;
+      if (CmmInitDesignated * d = it->toInitDesignated ())
+      {
+         value = d->value;
+         if (value == nullptr) error ("Initializer: no value after the name of the member or the index");
+         if (d->sub_name != "")
+         {
+            // .a.b = value  is  .a = { .b = value }
+            CmmInitList * inner = new CmmInitList;
+            inner->kind = initList;
+            inner->add (value);
+            cmm_init_field.store (value, d->sub_name);
+            value = inner;
+         }
+         if (indexed)
+         {
+            long long n = 0;
+            if (d->index == nullptr) error ("Initializer: .name and [index] in one list");
+            if (! c_const_int (d->index, n) || n < 0 || n > 1000000) error ("Initializer: [index] is not a constant");
+            cur = (long) n;
+         }
+         else cmm_init_field.store (value, d->name);
+      }
+      if (indexed)
+      {
+         while (slots.size () <= cur) slots.add (nullptr);
+         slots.change ((int) cur, value);
+         cur ++;
+      }
+      else slots.add (value);
+   }
+   for (int k = 0; k < slots.size (); k ++)
+   {
+      CmmInitItem * value = slots.get (k);
+      if (value == nullptr)
+      {
+         CmmInitList * zero = new CmmInitList;   // { } - zeros
+         zero->kind = initList;
+         value = zero;
+      }
+      list->add (value);
+   }
+}
+
+/* __attribute__ ((...)) of gcc in a source of C (the macro __attribute__ (x) of -imacros is
+   __cm_attribute__ x; without it the attributes are left out by the preprocessor): the token and
+   its brackets are skipped. packed and aligned (N) after } of a class are kept for its layout
+   (cmm_class_packed, cmm_class_aligned); what would change the code and is not known is an error. */
+void CmmCompiler::gcc_attribute ()
+{
+   CmmClass * cls = prev_raw_symbol == RBRACE ? attr_class : nullptr;
+   // struct dct { ... } __attribute__ ((packed)) dct; in a function: the variable was taken out of
+   // the declaration (range_lower: struct dct { ... } ; dct __attribute__ ((packed)) dct;) - the
+   // attribute follows the name of the class
+   if (cls == nullptr && prev_raw_symbol == IDENT && attr_ident != "" && cmm_lib_main != "")
+      if (CmmDecl * d = lookup (attr_ident))
+         if (d->toClass () != nullptr) cls = d->toClass ();
+   Sequence <string> words;
+   CmmParser::getToken ();
+   int depth = 0;
+   while (symbol == LPAREN || depth > 0)
+   {
+      if (symbol == LPAREN) depth ++;
+      else if (symbol == RPAREN) depth --;
+      else words.add (token_text ());
+      if (depth == 0) break;
+      CmmParser::getToken ();
+      if (tokenKind == eofToken) error ("__attribute__: missing )");
+   }
+   CmmParser::getToken ();   // the token after the attribute
+   for (int k = 0; k < words.size (); k ++)
+   {
+      string w = words.get (k);
+      if (w.length () > 4 && w.substr (0, 2) == "__" && w.substr (w.length () - 2) == "__") w = w.substr (2, w.length () - 4);
+      if (w == "packed")
+      {
+         if (cls == nullptr && prev_raw_symbol != RBRACE) error ("__attribute__ ((packed)) is supported only after } of a struct or union");
+         if (cls != nullptr) cmm_class_packed.store (cls, true);
+         else
+         {
+            // the } was read ahead (a struct in a function, before the parser came to it): kept
+            // by the place of that }, on_close_class takes it
+            string key = IntToStr (prev_raw_file) + ":" + IntToStr (prev_raw_line) + ":" + IntToStr (prev_raw_col);
+            attr_later.store (key, (attr_later.contains (key) ? attr_later.get (key) : 0) | 1);
+         }
+      }
+      else if (w == "aligned")
+      {
+         long n = 0;
+         bool ok = false;
+         if (k + 1 < words.size ())
+         {
+            // 0x10, 4096UL
+            string t = words.get (k + 1);
+            char * end = nullptr;
+            n = strtol (t.c_str (), & end, 0);
+            ok = end != t.c_str ();
+         }
+         if (! ok) error ("__attribute__ ((aligned (N))): N is not a number");
+         if (n <= 0 || n > 4096 || (n & (n - 1)) != 0)
+            error ("__attribute__ ((aligned (" + words.get (k + 1) + "))): a power of two up to 4096 is supported");
+         if (cls != nullptr) cmm_class_aligned.store (cls, n);
+         else if (prev_raw_symbol == RBRACE)
+         {
+            string key = IntToStr (prev_raw_file) + ":" + IntToStr (prev_raw_line) + ":" + IntToStr (prev_raw_col);
+            attr_later.store (key, ((attr_later.contains (key) ? attr_later.get (key) : 0) & 1) | (n * 2));
+         }
+         // a variable: static uint8_t buffer [4096] __attribute__ ((aligned (4096))); - the name
+         // before the attribute. A global or static variable is aligned in the data (the
+         // generator); a local one over 8 bytes is its error.
+         else if (n > 8)
+         {
+            if (attr_ident == "") error ("__attribute__ ((aligned (N))): the variable is not known");
+            cmm_var_aligned.store (attr_ident, n);
+         }
+      }
+      // weak, constructor before the name of a function that is defined (void * __attribute__
+      // ((weak)) dlopen (...) { ... }, __attribute__ ((constructor)) static void init (void) { ... }
+      // of the libc of ToaruOS): kept for on_open_function. weak after the name of an extern
+      // variable (extern uintptr_t __init_array_start __attribute__ ((weak));) changes nothing here.
+      else if (w == "weak")
+      {
+         if (prev_raw_symbol != IDENT && prev_raw_symbol != RPAREN && prev_raw_symbol != RBRACKET) attr_weak = true;
+      }
+      else if (w == "constructor")
+      {
+         if (prev_raw_symbol == IDENT || prev_raw_symbol == RPAREN) error ("__attribute__ ((constructor)) after the declarator is not supported");
+         attr_ctor = true;
+      }
+      else if (w == "naked" || w == "section" || w == "destructor" ||
+               w == "alias" || w == "cleanup" || w == "mode" || w == "vector_size" || w == "interrupt" || w == "ms_abi" ||
+               w == "regparm" || w == "transparent_union" || w == "scalar_storage_order")
+         error ("__attribute__ ((" + w + ")) is not supported");
+   }
+}
+
+string CmmCompiler::queryInclude (const string file_name)
+{
+   if (! cmm_app_on || tpl_root != nullptr) return file_name;
+   return cmm_app_include (this, getFileName (), file_name);
+}
+
+bool CmmCompiler::customPragma (const string name)
+{
+   if (name != "cmm_app" || ! cmm_app_on || tpl_root != nullptr) return false;
+   // #pragma cmm_app WORD [NUMBER] - a line of the text made by the driver (cmm-app.cc)
+   getSimpleToken ();
+   skipSpaces ();
+   string word = tokenTxt;
+   int number = 0;
+   getSimpleToken ();
+   skipSpaces ();
+   if (tokenKind == numberToken)
+   {
+      bool ok = false;
+      StrToInt (tokenTxt, number, ok);
+      getSimpleToken ();
+      skipSpaces ();
+   }
+   checkEndOfLine ();
+   cmm_app_pragma (this, word, number);
+   return true;
 }
 
 /* token z fronty (odlozene telo, RewindInput::rewind) - historie jako u getToken */
@@ -5091,6 +6655,8 @@ bool CmmCompiler::functional_cast_context ()
          if (q == "" || q == "{" || q == "}") break;
          if (q == "(" && recent_token (j + 1) == "for") return true;
       }
+   // PaperSize p = { int (w), int (h) }; - the first value of a list of initial values
+   if (p == "{" && recent_token (k + 1) == "=" && func_depth > 0) return true;
    if (p == "" || p == ";" || p == "{" || p == "}" || p == ":" || p == ")" || p == "<" ||
        p == ">" || p == "::" || p == "~" || p == "]")
       return false;
@@ -5174,7 +6740,7 @@ bool CmmCompiler::is_postfix_expression (CmmExpr * expr)
          //        int (* f) (int) je deklarace (simpleType, decl_specifier, ...)
          if (expr->kind != simpleName && expr->kind != compoundName && expr->kind != templateName)
             result = false;   // cecko: i QList <int> () (docasny objekt sablony)
-         else if (result && lib_decl_depth > 0 && lib_declarator_ahead ())
+         else if (result && lib_decl_depth > 0 && ! lib_value_context () && lib_declarator_ahead ())
             result = false;   // library header: R (T::* m) (Args ...)
          // cecko: x = int (d) - pretypovani ve funkcnim zapisu (lower_operators => (int) d)
          if (expr->kind == simpleType && functional_cast_context ())
@@ -5401,6 +6967,32 @@ void CmmCompiler::on_base_name (CmmName * qual_name)
       #else
       decl = lookup (id);
       #endif
+      // a friend function declared in the class (friend void qt_signal_handler (int); of
+      // QSegfaultHandler, named by QSegfaultHandler::initialize): a function of the namespace
+      // around the class - the name is that function when it is declared there (it was a member
+      // of the class for the symbol, or a second function of the same name)
+      if (cmm_lib_main != "" && decl != nullptr && owner != nullptr && owner->toClass () != nullptr && func_depth > 0)
+         if (CmmSimpleDecl * fd = decl->toSimpleDecl ())
+            if (fd->body == nullptr && owner->toClass ()->members != nullptr)
+            {
+               bool is_friend = false;
+               for (CmmItem * item = owner->toClass ()->members->first; item != nullptr && ! is_friend; item = item->next)
+                  if (CmmFriend * fr = item->toFriend ())
+                     is_friend = fr->inner_declaration == fd;
+               if (is_friend)
+               {
+                  CmmScope * sc = owner->item_context;
+                  while (sc != nullptr && sc->toClass () != nullptr) sc = sc->item_context;
+                  if (sc == nullptr) sc = global_scope;
+                  CmmDecl * outer = searchScope (sc, id);
+                  if (outer != nullptr && outer != decl && convSimpleDecl (outer) != nullptr &&
+                      (convSimpleDecl (outer)->is_function || is_func_decl (convSimpleDecl (outer))))
+                  {
+                     decl = outer;
+                     owner = sc;
+                  }
+               }
+            }
       // cout << "BASIC " << decl << endl;
       if (decl == nullptr)
           custom_unknown_name (simple_name, decl);
@@ -5553,6 +7145,22 @@ void CmmCompiler::field (CmmAccessExpr * expr, bool ptr)
    CmmExpr * right = expr->field_name;
 
    CmmType * left_type = strip_reference (left->item_type); // cecko: Item * & p => p->x
+
+   // (n = reinterpret_cast <Node *> (p.at (i)))->t () of QList <T>::removeAll: the type of an
+   // assignment in parentheses is the type of its left side
+   if (left_type == nullptr && cmm_lib_main != "")
+   {
+      CmmExpr * inner = left;
+      int guard = 0;
+      while (inner != nullptr && inner->kind == subexprExpr && guard < 20) { inner = inner->toSubexprExpr ()->param; guard ++; }
+      if (inner != nullptr && inner != left && inner->kind == assignExpr)
+         if (CmmBinaryExpr * be = inner->toBinaryExpr ())
+            if (be->left != nullptr && be->left->item_type != nullptr)
+            {
+               left_type = strip_reference (be->left->item_type);
+               left->item_type = be->left->item_type;
+            }
+   }
 
    // a member of a temporary object, T (args).f (...): the class named by the call
    // (qWarning (...) of Qt is QMessageLogger (file, line, function).warning (...))
@@ -5719,6 +7327,18 @@ bool CmmCompiler::is_template_name (CmmName * qual_name)
             CmmScope * sc = fd->item_context;
             for (int guard = 0; sc != nullptr && sc->toClass () != nullptr && guard < 20; guard ++) sc = sc->item_context;
             for (int k = 0; sc != nullptr && k < sc->item_list.size () && ! result; k ++)
+               if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
+                  if (o->item_name == fd->item_name && o->template_decl != nullptr) result = true;
+         }
+   // the name found as an ordinary function that overloads a function template (inline void
+   // qt_memconvert (qrgb666 *, const quint32 *, int) after template <class DST, class SRC> void
+   // qt_memconvert (DST *, const SRC *, int)): qt_memconvert <DST, SRC> (...) names the template
+   if (! result && decl != nullptr && decl->template_decl == nullptr && qual_name->kind == simpleName && isSymbol (LESS))
+      if (CmmSimpleDecl * fd = decl->toSimpleDecl ())
+         if ((fd->is_function || is_func_decl (fd)) && fd->item_context != nullptr)
+         {
+            CmmScope * sc = fd->item_context;
+            for (int k = 0; k < sc->item_list.size () && ! result; k ++)
                if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
                   if (o->item_name == fd->item_name && o->template_decl != nullptr) result = true;
          }
@@ -5918,13 +7538,24 @@ void CmmCompiler::on_template_declaration (CmmTemplate * decl)
 /* text argumentu obsahuje parametr sablony (Box <U *>, Box <Pair <U, int> >) - neni to instance */
 bool CmmCompiler::tpl_uses_param (string text)
 {
-   if (template_type_params.contains (text)) return true;
+   // (template_type_params has the names of the parameters of every template read so far. Outside
+   // of a pattern no parameter is in scope: there a name that is a class, a typedef or an enum is
+   // that type - struct Key in class QFontCache with typedef QMap <Key, QFontEngineData *>
+   // EngineDataCache; and template <class Key, class T> class QMap. --lib-headers only.)
+   bool real_types = cmm_lib_main != "" && ! in_template_pattern () && tpl_root == nullptr;
    string cur = "";
    for (int k = 0; k <= (int) text.length (); k ++)
    {
       char c = k < (int) text.length () ? text [k] : ' ';
       if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { cur = cur + text.substr (k, 1); continue; }
-      if (cur != "" && template_type_params.contains (cur)) return true;
+      // (a name after :: is a member of the scope before it - QFontCache::Key - not a parameter)
+      int start = k - (int) cur.length ();
+      bool qualified = real_types && start >= 2 && text [start - 1] == ':' && text [start - 2] == ':';
+      if (cur != "" && template_type_params.contains (cur) && ! qualified)
+      {
+         CmmDecl * d = real_types ? lookup (cur) : nullptr;
+         if (d == nullptr || (d->toClass () == nullptr && d->toTypedef () == nullptr && d->toEnum () == nullptr)) return true;
+      }
       cur = "";
    }
    return false;
@@ -6328,7 +7959,7 @@ bool CmmCompiler::tpl_function_specialization (CmmSimpleDecl * decl, CmmDeclarat
    if (CmmScope * sc = first->item_context)
       for (int k = 0; k < sc->item_list.size (); k ++)
          if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
-            if (d->item_name == first->item_name && d->template_decl != nullptr)
+            if (cm_source_name (d) == cm_source_name (first) && d->template_decl != nullptr)
             {
                Sequence <string> params;
                Sequence <string> defaults;
@@ -6491,6 +8122,7 @@ void CmmCompiler::tpl_partial_member_instance (CmmSimpleDecl * def, string inst_
    string text = tpl_instance_text (def, primary->item_name, inst_name, params, args);
    if (getenv ("CMM_TPL_AST_OUT") != nullptr) fprintf (stderr, "---- %s (partial member)\n%s\n", inst_name.c_str (), text.c_str ());
    root->tpl_hash_add (inst_name, text);
+   nested_app_unit = def->item_unit != 0 ? def->item_unit : (def->template_decl != nullptr ? cmm_app_unit_of (def->template_decl) : 0);   // cmm --dcl
    CmmDeclSect * list = parse_nested (text, recallFileName (def->src_file));
    while (list != nullptr && list->first != nullptr)
    {
@@ -6563,6 +8195,7 @@ void CmmCompiler::tpl_member_tpl_instance (CmmTemplate * outer, string inst_name
    inner->template_decl = save;
    if (getenv ("CMM_TPL_AST_OUT") != nullptr) fprintf (stderr, "---- %s (member template)\n%s\n", inst_name.c_str (), text.c_str ());
    root->tpl_hash_add (inst_name, text);
+   nested_app_unit = def->item_unit != 0 ? def->item_unit : (def->template_decl != nullptr ? cmm_app_unit_of (def->template_decl) : 0);   // cmm --dcl
    CmmDeclSect * list = parse_nested (text, recallFileName (def->src_file));
    while (list != nullptr && list->first != nullptr)
    {
@@ -6643,6 +8276,7 @@ void CmmCompiler::tpl_member_instance (CmmSimpleDecl * def, string inst_name)
    string text = tpl_instance_text (def, cls->item_name, inst_name, params, args);
    if (getenv ("CMM_TPL_AST_OUT") != nullptr) fprintf (stderr, "---- %s (member)\n%s\n", inst_name.c_str (), text.c_str ());
    root->tpl_hash_add (inst_name, text);   // .ti: metoda mimo tridu patri k textu instance
+   nested_app_unit = def->item_unit != 0 ? def->item_unit : (def->template_decl != nullptr ? cmm_app_unit_of (def->template_decl) : 0);   // cmm --dcl
    CmmDeclSect * list = parse_nested (text, recallFileName (def->src_file));
    while (list != nullptr && list->first != nullptr)
    {
@@ -6759,6 +8393,27 @@ string CmmCompiler::tpl_arg_value (CmmTemplateArg * a)
    if (a == nullptr) return "";
    if (a->const_value != nullptr && a->const_value->toIntValue () != nullptr) return a->const_value->toIntValue ()->value;
    CmmSimpleDecl * sim = a->value != nullptr ? a->value->toSimpleDecl () : nullptr;
+   // --lib-headers: the name of an item of an enum as an argument (FixedColumnMatrix
+   // <QFormLayoutItem *, ColumnCount> of qformlayout.cpp): its value
+   if (cmm_lib_main != "")
+   {
+      CmmExpr * ce = a->const_value;
+      if (ce == nullptr && sim != nullptr && sim->type_spec != nullptr &&
+          (sim->declarator == nullptr || sim->declarator->toEmptyDeclarator () != nullptr))
+         ce = sim->type_spec->toExpr ();
+      if (ce != nullptr && (ce->kind == simpleName || ce->kind == compoundName))
+      {
+         CmmDecl * cd = ce->item_decl;
+         if (cd == nullptr && ce->toCompoundName () != nullptr && ce->toCompoundName ()->right != nullptr)
+            cd = ce->toCompoundName ()->right->item_decl;
+         if (cd == nullptr && ce->kind == simpleName) cd = lookup (get_simple_name (ce));
+         if (cd != nullptr && cd->toEnumItem () != nullptr)
+         {
+            long long cv = 0;
+            if (c_const_int (ce, cv)) return IntToStr ((int) cv);
+         }
+      }
+   }
    if (sim == nullptr) return "";
    // (--lib-headers) a template whose own arguments are not known yet (Alloc <std::pair <const K,
    // V> > in a pattern): its type is the template itself - the text as written, with the arguments
@@ -6796,7 +8451,63 @@ string CmmCompiler::tpl_arg_value (CmmTemplateArg * a)
       string text = tpl_ast_arg_text (sim->type_spec);
       if (text != "") return text.substr (0, 6) == "const " ? text : "const " + text;
    }
-   return tpl_ast_arg_text (sim->item_type != nullptr ? sim->item_type : sim->type_spec);   // Point * (deklarator)
+   string result = tpl_ast_arg_text (sim->item_type != nullptr ? sim->item_type : sim->type_spec);   // Point * (deklarator)
+   // --lib-headers: a typedef of a pointer to a function (QList <QtPluginInstanceFunction>) has
+   // no text of a type that can stand before a name: the name of the typedef (outside of classes)
+   if (result == "" && cmm_lib_main != "" && sim->type_spec != nullptr &&
+       (sim->declarator == nullptr || sim->declarator->toEmptyDeclarator () != nullptr))
+      if (CmmExpr * te = sim->type_spec->toExpr ())
+         if (te->kind == simpleName || te->kind == compoundName)
+         {
+            CmmDecl * tdecl = te->item_decl != nullptr ? te->item_decl : lookup (get_name (te->toName ()));
+            if (CmmTypedef * td = tdecl != nullptr ? tdecl->toTypedef () : nullptr)
+               if (td->template_decl == nullptr && (td->item_context == nullptr || td->item_context->toClass () == nullptr))
+                  result = get_name (te->toName ());
+         }
+   // --lib-headers: a pointer to a function written as the argument (QVector <void (*) (void *)>
+   // of qthreadstorage.cpp) has no text that can stand before a name either: a hidden typedef
+   // of the global scope, one for every type (the key is the text of its parts)
+   if (result == "" && cmm_lib_main != "" && sim->type_spec != nullptr && sim->declarator != nullptr &&
+       sim->declarator->toEmptyDeclarator () == nullptr && sim->item_type != nullptr && display.size () > 0)
+   {
+      CmmFunctionDeclarator * fd = nullptr;
+      int stars = 0;
+      for (CmmDeclarator * dc = sim->declarator; dc != nullptr && fd == nullptr; dc = dc->inner_declarator)
+      {
+         fd = dc->toFunctionDeclarator ();
+         if (dc->toPointerDeclarator () != nullptr) stars ++;
+      }
+      if (fd != nullptr)
+      {
+         string key = tpl_ast_arg_text (sim->type_spec) + " (" + IntToStr (stars) + ")";
+         bool known = key.substr (0, 2) != " (";
+         if (fd->parameters != nullptr)
+            for (CmmItem * pi = fd->parameters->first; pi != nullptr; pi = pi->next)
+               if (CmmSimpleDecl * pd = pi->toSimpleDecl ())
+               {
+                  string pt = tpl_ast_arg_text (pd->item_type != nullptr ? pd->item_type : pd->type_spec);
+                  if (pt == "") known = false;
+                  key = key + " " + pt + ",";
+               }
+         CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+         if (known && root->tpl_fn_typedefs.contains (key)) result = root->tpl_fn_typedefs.get (key);
+         else if (known)
+         {
+            CmmTypedef * td = new CmmTypedef;
+            td->kind = typedefDecl;
+            td->type_spec = sim->type_spec;
+            td->declarator = sim->declarator;
+            td->item_type = sim->item_type;
+            td->item_name = "__cm_fn_type_" + IntToStr (root->tpl_fn_typedefs.size () + 1);
+            td->item_context = display.get (0);
+            td->src_file = sim->src_file; td->src_line = sim->src_line; td->src_col = sim->src_col;
+            display.get (0)->item_dict.store (td->item_name, td);
+            root->tpl_fn_typedefs.store (key, td->item_name);
+            result = td->item_name;
+         }
+      }
+   }
+   return result;
 }
 
 /* odvozeni: typ parametru vzoru (T, T *, const T &, Box <T>) proti typu argumentu */
@@ -6892,7 +8603,9 @@ CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Seq
    // --lib-headers: an explicit specialization (template <> T * qobject_cast <T *> (QObject *))
    // has no arguments - its instance must not get the name of the template itself (the name
    // would then be an ordinary function: qobject_cast <X *> (o) later read as a comparison)
-   if (cmm_lib_main != "" && args.size () == 0 && pattern->item_name != "")
+   // (without --lib-headers too: two specializations of one template - template <> void
+   // qt_memfill (quint32 *, ...) and (quint16 *, ...) - are two functions)
+   if (args.size () == 0 && pattern->item_name != "")
       alias = pattern->item_name + "__spec_" + IntToStr (pattern->src_file) + "_" + IntToStr (pattern->src_line);
    // klic i s mistem vzoru: pretizene vzory (pick (T), pick (T, T)) maji instance stejneho jmena
    // pick_int - prejmenuje je pruchod overloads podle parametru
@@ -6902,6 +8615,8 @@ CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Seq
    if (CmmCompoundName * cn = pname != nullptr ? pname->toCompoundName () : nullptr)
       if (CmmClass * pc = convClass (cn->left != nullptr ? cn->left->item_decl : nullptr)) key = key + "@" + pc->item_name;
    if (CmmClass * pc = convClass (pattern->item_context)) key = key + "@" + pc->item_name;
+   if (getenv ("CMM_TPL_CALL_DEBUG") != nullptr)
+      fprintf (stderr, "tpl instance: %s %s\n", key.c_str (), root->tpl_func_inst.contains (key) ? (root->tpl_func_inst.get (key) != nullptr ? "exists" : "exists as null") : "new");
    if (root->tpl_func_inst.contains (key))
    {
       lib_instance_force (root->tpl_func_inst.get (key));   // made for a declaration of a header, now used by code
@@ -6985,6 +8700,7 @@ CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Seq
       string lowered = range_lower (text, nullptr, lerr, lline, lcol);
       if (lerr == "") text = lowered;
    }
+   nested_app_unit = pattern->item_unit != 0 ? pattern->item_unit : (pattern->template_decl != nullptr ? cmm_app_unit_of (pattern->template_decl) : 0);   // cmm --dcl
    CmmDeclSect * list = parse_nested (text, recallFileName (pattern->src_file));
    CmmSimpleDecl * inst = nullptr;
    if (ns_depth > 0)
@@ -7075,6 +8791,21 @@ static string tpl_full_type_text (CmmType * t)
 /* type of an argument of a call of a function template, for the deduction.
    --lib-headers: also a temporary object (qLess <T> () as the comparison of qSort) - without
    its type the template was not instantiated and the call stayed a call of the pattern */
+/* the rank of an arithmetic type by its text (0: not such a type, 1: promoted to int) */
+static int tpl_arith_rank (string t)
+{
+   if (t == "bool" || t == "char" || t == "signed char" || t == "unsigned char" || t == "short" || t == "unsigned short") return 1;
+   if (t == "int") return 2;
+   if (t == "unsigned" || t == "unsigned int") return 3;
+   if (t == "long") return 4;
+   if (t == "unsigned long") return 5;
+   if (t == "long long") return 6;
+   if (t == "unsigned long long") return 7;
+   if (t == "float") return 8;
+   if (t == "double") return 9;
+   return 0;
+}
+
 string CmmCompiler::tpl_call_arg_type (CmmExpr * e, CmmType * & at)
 {
    // --lib-headers: c.begin () with the overloads T f () and U f () const - the one for the object
@@ -7147,8 +8878,26 @@ string CmmCompiler::tpl_call_arg_type (CmmExpr * e, CmmType * & at)
                   }
                }
             }
+   // len - i with a long long and an int (qMin (len, qint64 (size) - index) of Qt 4): the parser
+   // gives the expression the type of one operand - the usual arithmetic conversions
+   if (CmmBinaryExpr * be = e != nullptr ? e->toBinaryExpr () : nullptr)
+      if ((be->kind == addExpr || be->kind == subExpr || be->kind == mulExpr || be->kind == divExpr || be->kind == modExpr) &&
+          be->left != nullptr && be->right != nullptr)
+      {
+         CmmType * lt = nullptr;
+         CmmType * rt = nullptr;
+         string l = tpl_call_arg_type (be->left, lt);
+         string r = tpl_call_arg_type (be->right, rt);
+         int lr = tpl_arith_rank (l), rr = tpl_arith_rank (r);
+         if (lr > 0 && rr > 0 && (lr > 1 || rr > 1))
+         {
+            at = lr >= rr ? lt : rt;
+            return lr >= rr ? l : r;
+         }
+      }
    string text = tpl_ast_expr_type (e, at);
-   if (text != "" || cmm_lib_main == "" || e == nullptr) return text;
+   if (text != "" || e == nullptr) return text;
+   // (always since 2026-12-16: the object of a lambda expression is such a temporary object)
    if (CmmCallExpr * c = e->toCallExpr ())
       if (c->left != nullptr)
       {
@@ -7159,6 +8908,7 @@ string CmmCompiler::tpl_call_arg_type (CmmExpr * e, CmmType * & at)
             return tpl_ast_arg_text (cls);
          }
       }
+   if (cmm_lib_main == "") return text;
    // a parameter of such a function type, passed on by an instance (lessThan in qSortHelper)
    if (e->toName () != nullptr)
       if (CmmSimpleDecl * v = convSimpleDecl (e->item_decl))
@@ -7260,6 +9010,96 @@ bool CmmCompiler::tpl_exact_plain (CmmSimpleDecl * first, CmmCallExpr * call)
 
 /* odvozeni argumentu vzoru funkcni sablony z volani (explicitni argumenty sq <int>, typy
    argumentu volani, implicitni argumenty sablony); false - vzor nelze pouzit */
+/* the text of a type without const, & and spaces (const KCache::Key & => KCache::Key) */
+static string tpl_plain_type_text (string w)
+{
+   string r = "";
+   for (size_t i = 0; i < w.length (); i ++)
+   {
+      if (w.substr (i, 6) == "const " && (i == 0 || w [i - 1] == ' ')) { i += 5; continue; }
+      if (w [i] != ' ' && w [i] != '&') r = r + w.substr (i, 1);
+   }
+   return r;
+}
+
+/* An explicit specialization whose template arguments are not written (template <> void
+   qt_memconvert (qrgb666 * dest, const quint32 * src, int count), template <> quint32
+   qt_colorConvert (quint32 color, quint32 dummy)) against a call with explicit arguments
+   (qt_memconvert <DST, SRC> (...)): its arguments are those that make its parameters from the
+   parameters of the general template (DST * dest, const SRC * src => qrgb666, quint32). */
+static CmmType * tpl_strip_cv (CmmType * t)
+{
+   for (int guard = 0; t != nullptr && guard < 10; guard ++)
+   {
+      if (CmmConstSpecifier * cs = t->toConstSpecifier ()) t = cs->type_spec;
+      else if (CmmDeclSpec * ds = t->toDeclSpec ()) t = ds->type_spec;
+      else break;
+   }
+   return t;
+}
+
+bool CmmCompiler::tpl_spec_for_args (CmmSimpleDecl * spec, CmmTemplateName * tn)
+{
+   CmmScope * sc = spec->item_context;
+   if (sc == nullptr) return false;
+   int required = 0;
+   int count = param_count (spec, required);
+   CmmSimpleDecl * primary = nullptr;
+   for (int k = 0; k < sc->item_list.size () && primary == nullptr; k ++)
+      if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
+         if (d != spec && d->template_decl != nullptr && ! tpl_explicit_spec (d->template_decl) && ! tpl_explicit_inst (d->template_decl) &&
+             cm_source_name (d) == cm_source_name (spec))
+         {
+            int r = 0;
+            if (param_count (d, r) == count) primary = d;
+         }
+   if (primary == nullptr) return false;
+   Sequence <string> params, defaults;
+   tpl_template_params (primary->template_decl, params, defaults);
+   Dictionary <string, string> bound;
+   CmmItemSect * pp = params_of (primary);
+   CmmItemSect * sp = params_of (spec);
+   CmmItem * si = sp != nullptr ? sp->first : nullptr;
+   for (CmmItem * pi = pp != nullptr ? pp->first : nullptr; pi != nullptr && si != nullptr; pi = pi->next, si = si->next)
+   {
+      CmmSimpleDecl * pd = pi->toSimpleDecl ();
+      CmmSimpleDecl * sd = si->toSimpleDecl ();
+      if (pd == nullptr || sd == nullptr) continue;
+      CmmType * pt = declared_type (pd->type_spec, pd->declarator);
+      CmmType * st = sd->item_type != nullptr ? sd->item_type : declared_type (sd->type_spec, sd->declarator);
+      for (int guard = 0; guard < 10; guard ++)
+      {
+         pt = tpl_strip_cv (pt);
+         st = tpl_strip_cv (st);
+         if (pt == nullptr || st == nullptr) break;
+         if (CmmReferenceDeclarator * r = pt->toReferenceDeclarator ()) { pt = r->type_from; continue; }
+         if (CmmReferenceDeclarator * r = st->toReferenceDeclarator ()) { st = r->type_from; continue; }
+         CmmPointerDeclarator * p1 = pt->toPointerDeclarator ();
+         CmmPointerDeclarator * p2 = st->toPointerDeclarator ();
+         if (p1 == nullptr) break;
+         if (p2 == nullptr) return false;
+         pt = p1->type_from;
+         st = p2->type_from;
+      }
+      if (pt == nullptr || st == nullptr) continue;
+      string name = tpl_ast_arg_text (pt);
+      bool is_param = false;
+      for (int k = 0; k < params.size (); k ++)
+         if (params.get (k) == name) is_param = true;
+      if (! is_param) continue;
+      string text = tpl_plain_type_text (tpl_ast_arg_text (st));
+      if (bound.contains (name) && bound.get (name) != text) return false;
+      bound.store (name, text);
+   }
+   int k = 0;
+   for (CmmTemplateArg * a = tn->template_args->first; a != nullptr; a = a->next, k ++)
+   {
+      if (k >= params.size () || ! bound.contains (params.get (k))) return false;
+      if (tpl_plain_type_text (tpl_arg_value (a)) != bound.get (params.get (k))) return false;
+   }
+   return k > 0;
+}
+
 bool CmmCompiler::tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, CmmCallExpr * call, Sequence <string> & args)
 {
    Sequence <string> params;
@@ -7278,7 +9118,14 @@ bool CmmCompiler::tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, Cmm
             if (bd->qual_name != nullptr) sn = bd->qual_name->toTemplateName ();
             break;
          }
-      if (sn == nullptr || sn->template_args == nullptr) return false;
+      // (template <> void qt_memconvert (qrgb666 *, const quint32 *, int) of qdrawhelper_p.h, called
+      // as qt_memconvert <DST, SRC> (...): its arguments are not written - by the types of the
+      // arguments of the call, below)
+      if (sn == nullptr || sn->template_args == nullptr)
+      {
+         if (! tpl_explicit_spec (pattern->template_decl)) return false;
+         return tpl_spec_for_args (pattern, tn);
+      }
       CmmTemplateArg * x = tn->template_args->first;
       CmmTemplateArg * y = sn->template_args->first;
       for (; x != nullptr && y != nullptr; x = x->next, y = y->next)
@@ -7290,6 +9137,37 @@ bool CmmCompiler::tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, Cmm
       }
       if (x != nullptr || y != nullptr) return false;
       return true;
+   }
+   if (params.size () == 0 && tpl_explicit_spec (pattern->template_decl))
+   {
+      // explicit specialization without explicit arguments (template <> void qt_memfill
+      // (quint32 * dest, quint32 color, int count) of Qt 4): only for arguments of exactly
+      // these types; the other calls take the general pattern
+      CmmItemSect * fparams = nullptr;
+      for (CmmDeclarator * dc = pattern->declarator; dc != nullptr && fparams == nullptr; dc = dc->inner_declarator)
+         if (CmmFunctionDeclarator * fd = dc->toFunctionDeclarator ()) fparams = fd->parameters;
+      CmmItem * a = call->param_list != nullptr ? call->param_list->first : nullptr;
+      for (CmmItem * p = fparams != nullptr ? fparams->first : nullptr; p != nullptr; p = p->next)
+      {
+         CmmSimpleDecl * pd = p->toSimpleDecl ();
+         if (pd == nullptr) continue;
+         if (pd->type_spec != nullptr && pd->declarator == nullptr && pd->type_spec->toSimpleType () != nullptr &&
+             pd->type_spec->toSimpleType ()->a_void) continue;   // f (void)
+         while (a != nullptr && a->toExpr () == nullptr) a = a->next;
+         if (a == nullptr) return pd->init != nullptr;
+         CmmType * t = nullptr;
+         string text = tpl_call_arg_type (a->toExpr (), t);
+         // (only the pointers and the classes decide: 0 for a quint32 is the same specialization)
+         CmmType * pt = pd->item_type != nullptr ? pd->item_type : declared_type (pd->type_spec, pd->declarator);
+         bool decides = pt != nullptr && (pt->kind == pointerDeclarator || pt->kind == referenceDeclarator);
+         // (a pointer to T for a parameter const T *: quint32 * src for const quint32 *)
+         string ptext = pt != nullptr ? tpl_plain_text (pt) : string ("");
+         bool to_const = text != "" && ptext == "const " + text && text [text.length () - 1] == '*';
+         if (decides && (text == "" || (ptext != text && ! to_const))) return false;
+         a = a->next;
+      }
+      while (a != nullptr && a->toExpr () == nullptr) a = a->next;
+      return a == nullptr;
    }
    if (tn != nullptr)
       for (CmmTemplateArg * a = tn->template_args != nullptr ? tn->template_args->first : nullptr; a != nullptr; a = a->next, k ++)
@@ -7315,6 +9193,12 @@ bool CmmCompiler::tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, Cmm
       if (pd == nullptr || e == nullptr) continue;
       CmmType * at = nullptr;
       string at_text = tpl_call_arg_type (e, at);
+      // (the real libstdc++ keeps const in the text of a type: the result const int & of qMin
+      // <int> as an argument of qMax (a, qMin (b, c)) was "const int" against "int" of a. The
+      // const of the argument itself is not a part of the deduced type; const char * stays.)
+      if (at_text.length () > 6 && at_text.substr (0, 6) == "const " && at_text [at_text.length () - 1] != '*' &&
+          at_text [at_text.length () - 1] != '&' && (int) at_text.find ('<') < 0)
+         at_text = at_text.substr (6);
       CmmType * pt = pd->item_type != nullptr ? pd->item_type : pd->type_spec;
       CmmType * ts = pd->type_spec;   // Box <T> &, Box <T> *, const Pt <T> &
       while (ts != nullptr && (ts->toConstSpecifier () != nullptr || ts->toDeclSpec () != nullptr))
@@ -7323,7 +9207,76 @@ bool CmmCompiler::tpl_deduce (CmmSimpleDecl * pattern, CmmTemplateName * tn, Cmm
       // typ argumentu znamy a nesedi => vzor nelze pouzit; s explicitnimi argumenty (code <double> (7))
       // se argument prevede (jako v C++ - explicitne zadany parametr se neodvozuje)
       if (! tpl_unify (pt, at, at_text, params, bind, leaf))
+      {
          if ((at != nullptr || at_text != "") && k == 0) return false;
+         // explicit arguments (qMapLessThanKey <Key> (a, b) of Qt 4 with the patterns
+         // (const Key &, const Key &), (Ptr *, Ptr *), (const Ptr *, const Ptr *)): an argument
+         // is converted, but not a value to a pointer and not X * to X * * (Ptr given as X *)
+         // (the argument is known only by the text of its type - KCache::Key, const KCache::Key
+         // for Ptr given as KCache::Key: an object of the class X is not converted to X *.
+         // QMap <QFontCache::Key, V> had the three patterns ambiguous.)
+         if (k != 0 && at_text != "")
+         {
+            CmmType * sp2 = pt;
+            for (int guard = 0; sp2 != nullptr && guard < 20; guard ++)
+            {
+               if (CmmReferenceDeclarator * r = sp2->toReferenceDeclarator ()) sp2 = r->type_from;
+               else if (CmmConstSpecifier * cs = sp2->toConstSpecifier ()) sp2 = cs->type_spec;
+               else if (CmmDeclSpec * ds = sp2->toDeclSpec ()) sp2 = ds->type_spec;
+               else break;
+            }
+            if (CmmPointerDeclarator * pp2 = sp2 != nullptr ? sp2->toPointerDeclarator () : nullptr)
+            {
+               CmmType * pe2 = pp2->type_from;
+               while (pe2 != nullptr && pe2->toConstSpecifier () != nullptr) pe2 = pe2->toConstSpecifier ()->type_spec;
+               if (pe2 != nullptr && pe2->toSimpleName () != nullptr && bind.contains (pe2->toSimpleName ()->id))
+               {
+                  string ta = tpl_plain_type_text (at_text);
+                  string tb = tpl_plain_type_text (bind.get (pe2->toSimpleName ()->id));
+                  if (ta != "" && ta == tb) return false;
+               }
+            }
+         }
+         if (at != nullptr && k != 0)
+         {
+            CmmType * sp = pt;
+            CmmType * sa = at;
+            for (int guard = 0; sp != nullptr && guard < 20; guard ++)
+            {
+               if (CmmReferenceDeclarator * r = sp->toReferenceDeclarator ()) sp = r->type_from;
+               else if (CmmConstSpecifier * cs = sp->toConstSpecifier ()) sp = cs->type_spec;
+               else if (CmmDeclSpec * ds = sp->toDeclSpec ()) sp = ds->type_spec;
+               else break;
+            }
+            for (int guard = 0; sa != nullptr && guard < 20; guard ++)
+            {
+               if (CmmReferenceDeclarator * r = sa->toReferenceDeclarator ()) sa = r->type_from;
+               else if (CmmConstSpecifier * cs = sa->toConstSpecifier ()) sa = cs->type_spec;
+               else if (CmmDeclSpec * ds = sa->toDeclSpec ()) sa = ds->type_spec;
+               else break;
+            }
+            if (CmmPointerDeclarator * pp = sp != nullptr ? sp->toPointerDeclarator () : nullptr)
+            {
+               CmmType * elem = nullptr;
+               if (sa != nullptr && sa->toPointerDeclarator () != nullptr) elem = sa->toPointerDeclarator ()->type_from;
+               else if (sa != nullptr && sa->toArrayDeclarator () != nullptr) elem = sa->toArrayDeclarator ()->type_from;
+               // (only a pointer to a parameter of the template; a number or an enum - an object
+               // can have a conversion operator: qobject_cast <T *> (pointer) with a QPointer <T>)
+               bool known_value = sa != nullptr && (sa->toSimpleType () != nullptr || sa->toEnum () != nullptr);
+               CmmType * pe = pp->type_from;
+               while (pe != nullptr && pe->toConstSpecifier () != nullptr) pe = pe->toConstSpecifier ()->type_spec;
+               while (elem != nullptr && elem->toConstSpecifier () != nullptr) elem = elem->toConstSpecifier ()->type_spec;
+               bool of_param = pe != nullptr && pe->toSimpleName () != nullptr && bind.contains (pe->toSimpleName ()->id);
+               if (elem == nullptr && known_value && of_param) return false;
+               if (elem != nullptr && of_param)
+               {
+                  string bound = bind.get (pe->toSimpleName ()->id);
+                  while (bound != "" && bound [bound.length () - 1] == ' ') bound = bound.substr (0, bound.length () - 1);
+                  if (bound != "" && bound [bound.length () - 1] == '*' && elem->toPointerDeclarator () == nullptr) return false;
+               }
+            }
+         }
+      }
    }
    for (int m = 0; m < params.size (); m ++)
    {
@@ -7586,9 +9539,11 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       // <typename T> friend T qvariant_cast (const QVariant &): the patterns of the enclosing scope)
       bool friend_name = tn != nullptr && cmm_lib_main != "" && first->item_context != nullptr &&
                          first->item_context->toClass () != nullptr;
-      if ((tn != nullptr && ! friend_name) || first->item_context == nullptr ||
-          (cmm_lib_main == "" && ! rt->tpl_func_names.contains (first->item_name))) return false;
-      if (! friend_name && tpl_exact_plain (first, call)) return false;
+      // (f <A, B> (x) with the name bound to an ordinary function that overloads the template -
+      // qt_memconvert of Qt 4: explicit arguments name the template, the search below finds it)
+      if (first->item_context == nullptr ||
+          (cmm_lib_main == "" && tn == nullptr && ! rt->tpl_func_names.contains (first->item_name))) return false;
+      if (! friend_name && tn == nullptr && tpl_exact_plain (first, call)) return false;
       CmmSimpleDecl * pat = nullptr;
       CmmScope * sc = first->item_context;
       if (friend_name)
@@ -7596,7 +9551,7 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       if (sc == nullptr) return false;
       for (int k = 0; k < sc->item_list.size () && pat == nullptr; k ++)
          if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
-            if (d->item_name == first->item_name && d->template_decl != nullptr && d->body != nullptr &&
+            if (cm_source_name (d) == cm_source_name (first) && d->template_decl != nullptr && d->body != nullptr &&
                 ! tpl_explicit_inst (d->template_decl) && ! tpl_explicit_spec (d->template_decl))
                pat = d;
       // (the name is bound to an instance of an explicit specialization - qSwap <QString> made
@@ -7606,20 +9561,21 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
          sc = rt->global_scope;
          for (int k = 0; k < sc->item_list.size () && pat == nullptr; k ++)
             if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
-               if (d->item_name == first->item_name && d->template_decl != nullptr && d->body != nullptr &&
+               if (cm_source_name (d) == cm_source_name (first) && d->template_decl != nullptr && d->body != nullptr &&
                    ! tpl_explicit_inst (d->template_decl) && ! tpl_explicit_spec (d->template_decl))
                   pat = d;
       }
       if (pat == nullptr) return false;
       first = pat;
    }
-   else if (tn == nullptr && acc == nullptr && first->item_context != nullptr && tpl_exact_plain (first, call))
+   else if (tn == nullptr && acc == nullptr && first->item_context != nullptr && first != tpl_only_pattern &&
+            tpl_exact_plain (first, call))
    {
       // sablona deklarovana az za obycejnou funkci (jmeno ukazuje na sablonu): presna obycejna funkce
       CmmScope * sc = first->item_context;
       for (int k = sc->item_list.size () - 1; k >= 0; k --)
          if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
-            if (d->item_name == first->item_name && d->template_decl == nullptr)
+            if (cm_source_name (d) == cm_source_name (first) && d->template_decl == nullptr)
             {
                left->item_decl = d;   // vyber varianty (parser_overload_expr) pak mezi obycejnymi funkcemi
                left->item_type = d->item_type;
@@ -7648,9 +9604,16 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
    if (CmmScope * sc = cand_scope)
       for (int k = 0; k < sc->item_list.size (); k ++)
          if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
-            if (d->item_name == first->item_name && d->template_decl != nullptr && d->body != nullptr)
+            if (cm_source_name (d) == cm_source_name (first) && d->template_decl != nullptr && d->body != nullptr)
                cands.add (d);
    if (cands.size () == 0) cands.add (first);
+   // (an operator template chosen by lib_template_operator: the operators have no name to tell
+   // operator== from operator< - only that pattern)
+   if (tpl_only_pattern != nullptr && first == tpl_only_pattern)
+   {
+      cands.clear ();
+      cands.add (first);
+   }
    CmmSimpleDecl * pattern = nullptr;
    Sequence <string> args;
    int best = -1;
@@ -7660,9 +9623,38 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       Sequence <string> cargs;
       if (! tpl_deduce (cands.get (c), tn, call, cargs)) continue;
       int cm = cmm_lib_main != "" ? tpl_class_match (cands.get (c), call) : 0;
+      // (the only pattern, with explicit arguments: the argument of the call is converted -
+      // qvariant_cast <quintptr> (tabBar->tabText (i)) of Qt 4, a QString for const QVariant &)
+      if (cm < 0 && cands.size () == 1 && tn != nullptr && tn->template_args != nullptr && tn->template_args->first != nullptr &&
+          cargs.size () > 0)
+         cm = 0;
       if (cm < 0) continue;   // qstyleoption_cast (QStyleHintReturn *), qSwap <QString> for other arguments
+      // qFromBigEndian <quint32> (gmapPtr [g]) (qfontengine_qpf.cpp): the pattern T f (const uchar *)
+      // and its specializations are not for a number, the pattern T f (T) is
+      if (cmm_lib_main != "" && cands.size () > 1 && call->param_list != nullptr)
+      {
+         bool unfit = false;
+         CmmItem * arg = call->param_list->first;
+         if (CmmItemSect * plist = params_of (cands.get (c)))
+            for (CmmItem * pi = plist->first; pi != nullptr && arg != nullptr; pi = pi->next)
+            {
+               CmmSimpleDecl * pd = pi->toSimpleDecl ();
+               CmmExpr * ax = arg->toExpr ();
+               if (pd != nullptr && ax != nullptr && pd->item_type != nullptr && ax->item_type != nullptr &&
+                   is_pointer_type (pd->item_type) && ! is_ref_decl (pd) && ! ax->is_imm)
+               {
+                  CmmType * at = strip_reference (ax->item_type);
+                  if (at != nullptr && ! is_pointer_type (at) && ! is_array_type (at) && class_of_type (at) == nullptr &&
+                      (at->kind == simpleType || at->toEnum () != nullptr))
+                     unfit = true;
+               }
+               arg = arg->next;
+            }
+         if (unfit) continue;
+      }
       int spec = 100 * tpl_specificity (cands.get (c)) + 10 * cm + tpl_const_match (cands.get (c), call);
-      if (cargs.size () == 0 && tn != nullptr && tn->template_args != nullptr && tn->template_args->first != nullptr)
+      if (cargs.size () == 0 && ((tn != nullptr && tn->template_args != nullptr && tn->template_args->first != nullptr) ||
+                                 tpl_explicit_spec (cands.get (c)->template_decl)))
          spec = spec + 1000;   // the explicit specialization for these arguments
       if (spec > best) { best = spec; pattern = cands.get (c); args = cargs; ambiguous = false; }
       // f (T, T) and f (T1, T2) for two arguments of one type: the pattern with fewer parameters
@@ -7702,6 +9694,7 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       // instance, the call stays a call of the library; not an error of the program
       jmp_buf s_jump;
       memcpy (s_jump, error_jump, sizeof (jmp_buf));
+      int s_optional_4 = lib_optional_depth;
       bool s_ready = error_jump_ready;
       disable_error_messages ();
       noMessages ++;
@@ -7709,9 +9702,12 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       if (setjmp (error_jump) == 0) inst = tpl_function_instance (pattern, args, top);
       else inst = nullptr;
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
+      lib_optional_depth = s_optional_4;
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
+      if (inst == nullptr && getenv ("CMM_LIB_VERBOSE") != nullptr)
+         info ("instance of the function template " + pattern->item_name + " of a header not made (a call of the library): " + last_error_msg);
    }
    else inst = tpl_function_instance (pattern, args, top);
    if (inst == nullptr) return false;
@@ -7750,6 +9746,7 @@ public:
    CmmItem * top;
    int changed;
    int in_body = 0;   // inside the body of a function
+   CmmBasic * call_left = nullptr;   // the name of the function of the call that is visited
    void add (string name, CmmBasic * value) override { visit (value); }
    void visit (CmmBasic * b)
    {
@@ -7757,7 +9754,15 @@ public:
       if (CmmDecl * d = b->toDecl ())
          if (d->template_decl != nullptr) return;   // vzor sablony (T neni typ)
       if (b->kind == templateDecl) return;
+      CmmBasic * s_left = call_left;
+      if (CmmCallExpr * c = b->toCallExpr ()) call_left = c->left;
       b->subitems (this);
+      call_left = s_left;
+      // f <T> that is not called: the address of the instance
+      // (and in an initializer of a global variable of the source: a table of functions)
+      if (b->kind == templateName && b != call_left &&
+          (in_body > 0 || (cmm_lib_main != "" && ! cmm_lib_file (b->src_file))))
+         if (parser->tpl_value (b->toTemplateName (), top)) changed ++;
       if (CmmSimpleDecl * d = b->toSimpleDecl ())
          if (d->body != nullptr) { in_body ++; visit (d->body); in_body --; }
       if (CmmClass * cls = b->toClass ())
@@ -7780,6 +9785,128 @@ public:
       }
    }
 };
+
+/* f <T> as a value - ConstructPtr cptr = qMetaTypeConstructHelper <T>; (qRegisterMetaType of
+   Qt 4): the instance of the function template for the explicit arguments is made and the name
+   is bound to it (the generator takes the name inside the template name, instr-asm.cc gen). */
+bool CmmCompiler::tpl_value (CmmTemplateName * tn, CmmItem * top)
+{
+   if (tn == nullptr || tn->left == nullptr || tn->template_args == nullptr || tn->template_args->first == nullptr) return false;
+   CmmSimpleDecl * first = convSimpleDecl (tn->item_decl);
+   if (first == nullptr) first = convSimpleDecl (tn->left->item_decl);
+   if (first == nullptr || first->template_decl == nullptr || first->item_context == nullptr) return false;
+   if (! (first->is_function || is_func_decl (first))) return false;
+   if (first->item_context->toClass () != nullptr) return false;   // (not for method templates)
+   Sequence <string> args;
+   for (CmmTemplateArg * a = tn->template_args->first; a != nullptr; a = a->next)
+      args.add (tpl_arg_value (a));
+   // the pattern of this name with a body and this number of parameters
+   CmmSimpleDecl * pattern = nullptr;
+   CmmScope * sc = first->item_context;
+   // an explicit specialization for these arguments (template <> uint fetchPixel
+   // <QImage::Format_Mono> (...) of qdrawhelper.cpp, in a table fetchPixel <QImage::Format_Mono>):
+   // the parser made it a function of its own, fetchPixel_0 - the name is bound to it
+   {
+      string want = tpl_ast_mangle (cm_source_name (first), args);
+      for (int k = 0; k < sc->item_list.size (); k ++)
+         if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
+            if (d->template_decl == nullptr && d->body != nullptr && (d->is_function || is_func_decl (d)) &&
+                (d->item_name == want || cm_source_name (d) == want))
+            {
+               CmmSimpleName * fn = new CmmSimpleName;
+               fn->kind = simpleName;
+               fn->id = d->item_name;
+               fn->item_decl = d;
+               fn->item_type = d->item_type;
+               copy_location (fn, tn);
+               tn->left = fn;
+               tn->item_decl = d;
+               tn->item_type = d->item_type;
+               return true;
+            }
+   }
+   for (int k = 0; k < sc->item_list.size (); k ++)
+      if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
+         if (cm_source_name (d) == cm_source_name (first) && d->template_decl != nullptr && d->body != nullptr &&
+             ! tpl_explicit_inst (d->template_decl) && ! tpl_explicit_spec (d->template_decl))
+         {
+            Sequence <string> params;
+            Sequence <string> defaults;
+            tpl_template_params (d->template_decl, params, defaults);
+            if (params.size () != args.size ()) continue;
+            if (pattern != nullptr) return false;   // overloaded: the type of the target would decide
+            pattern = d;
+         }
+   if (pattern == nullptr) return false;
+   if (cmm_lib_file (pattern->src_file) && cmm_lib_main == "") return false;
+   CmmSimpleDecl * inst = tpl_function_instance (pattern, args, top);
+   if (inst == nullptr) return false;
+   CmmSimpleName * fn = new CmmSimpleName;
+   fn->kind = simpleName;
+   fn->id = inst->item_name;
+   fn->item_decl = inst;
+   fn->item_type = inst->item_type;
+   copy_location (fn, tn);
+   tn->left = fn;
+   tn->item_decl = inst;
+   tn->item_type = inst->item_type;
+   return true;
+}
+
+/* f <T> as a value in the bodies read after tpl_instantiate_functions - the bodies of the headers
+   read on demand and the instances of function templates they asked for (ConstructPtr cptr =
+   qMetaTypeConstructHelper <T>; in qRegisterMetaType <QGraphicsItem *> of the body of
+   QMetaTypeId <QGraphicsItem *>::qt_metatype_id): only the names, the calls stay as they are */
+class TplAstValues : public TreeIfc
+{
+public:
+   CmmCompiler * parser;
+   CmmItem * top;
+   int changed = 0;
+   int in_body = 0;
+   CmmBasic * call_left = nullptr;
+   void add (string name, CmmBasic * value) override { visit (value); }
+   void visit (CmmBasic * b)
+   {
+      if (b == nullptr) return;
+      if (CmmDecl * d = b->toDecl ())
+         if (d->template_decl != nullptr) return;
+      if (b->kind == templateDecl) return;
+      CmmBasic * s_left = call_left;
+      if (CmmCallExpr * c = b->toCallExpr ()) call_left = c->left;
+      b->subitems (this);
+      call_left = s_left;
+      if (b->kind == templateName && b != call_left && in_body > 0)
+      {
+         CmmTemplateName * tn = b->toTemplateName ();
+         bool bound = tn->left != nullptr && tn->item_decl != nullptr && tn->item_decl->template_decl == nullptr &&
+                      tn->left->item_decl == tn->item_decl;
+         if (! bound && parser->tpl_value (tn, top)) changed ++;
+      }
+      if (CmmSimpleDecl * d = b->toSimpleDecl ())
+         if (d->body != nullptr) { in_body ++; visit (d->body); in_body --; }
+      if (CmmClass * cls = b->toClass ())
+         if (cls->members != nullptr)
+            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+               visit (item);
+   }
+};
+
+void CmmCompiler::tpl_bind_values (CmmDeclSect * list)
+{
+   for (int round = 0; round < 5; round ++)
+   {
+      TplAstValues t;
+      t.parser = this;
+      for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
+      {
+         t.top = item;
+         t.visit (item);
+      }
+      if (t.changed == 0) break;
+      tpl_parse_lazy ();
+   }
+}
 
 void CmmCompiler::tpl_instantiate_functions (CmmDeclSect * list)
 {
@@ -7847,6 +9974,10 @@ CmmDeclSect * CmmCompiler::parse_nested (string text, string file_name, bool laz
    CmmInitCompiler * sub = new CmmInitCompiler;
    cmm_nested_parent = nullptr;
    sub->tpl_root = root;
+   // cmm --dcl: the declarations of the text belong to the declaration of the pattern (the caller
+   // gave it), or to the one that is being read
+   sub->app_unit = nested_app_unit != 0 ? nested_app_unit : (tpl_root != nullptr ? app_unit : cmm_app_cur_unit);
+   nested_app_unit = 0;
    sub->lazy_bodies = lazy && getenv ("CMM_EAGER_BODIES") == nullptr;   // CMM_EAGER_BODIES=1: vsechna tela hned
    sub->ast_templates = 1;
    while (sub->display.size () > 0) sub->display.pop ();
@@ -7881,6 +10012,7 @@ CmmItemSect * CmmCompiler::parse_nested_members (string text, string file_name, 
    CmmInitCompiler * sub = new CmmInitCompiler;
    cmm_nested_parent = nullptr;
    sub->tpl_root = root;
+   sub->app_unit = cls != nullptr && cls->item_unit != 0 ? cls->item_unit : (tpl_root != nullptr ? app_unit : cmm_app_cur_unit);   // cmm --dcl
    sub->ast_templates = 1;
    while (sub->display.size () > 0) sub->display.pop ();
    sub->display.push (root->global_scope);
@@ -7987,6 +10119,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
             CmmDeclSect * dl = nullptr;
             jmp_buf s_jump;
             memcpy (s_jump, error_jump, sizeof (jmp_buf));
+            int s_optional_5 = lib_optional_depth;
             bool s_ready = error_jump_ready;
             disable_error_messages ();
             noMessages ++;
@@ -7995,6 +10128,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
             if (setjmp (error_jump) == 0)
                dl = parse_nested ("typedef " + result + " __cm_tpl_alias_" + IntToStr (++ alias_count) + ";", recallFileName (alias->src_file), false);
             memcpy (error_jump, s_jump, sizeof (jmp_buf));
+            lib_optional_depth = s_optional_5;
             error_jump_ready = s_ready;
             noMessages --;
             enable_error_messages ();
@@ -8097,6 +10231,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          static int pod_count = 0;
          jmp_buf s_jump;
          memcpy (s_jump, error_jump, sizeof (jmp_buf));
+         int s_optional_6 = lib_optional_depth;
          bool s_ready = error_jump_ready;
          disable_error_messages ();
          noMessages ++;
@@ -8105,6 +10240,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          if (inner != "" && setjmp (error_jump) == 0)
             dl = parse_nested ("typedef " + inner + " __cm_tpl_pod_" + IntToStr (++ pod_count) + ";", recallFileName (pattern->src_file), false);
          memcpy (error_jump, s_jump, sizeof (jmp_buf));
+         lib_optional_depth = s_optional_6;
          error_jump_ready = s_ready;
          noMessages --;
          enable_error_messages ();
@@ -8140,6 +10276,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          cmm_lib_default_types.store (d, nullptr);
          jmp_buf s_jump;
          memcpy (s_jump, error_jump, sizeof (jmp_buf));
+         int s_optional_7 = lib_optional_depth;
          bool s_ready = error_jump_ready;
          disable_error_messages ();
          noMessages ++;
@@ -8159,6 +10296,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
             }
          }
          memcpy (error_jump, s_jump, sizeof (jmp_buf));
+         lib_optional_depth = s_optional_7;
          error_jump_ready = s_ready;
          noMessages --;
          enable_error_messages ();
@@ -8337,6 +10475,8 @@ string CmmCompiler::tpl_instantiate_class_args (CmmClass * pattern, Sequence <st
       if (getenv ("CMM_TPL_AST_OUT") != nullptr) fprintf (stderr, "---- %s\n%s\n", alias.c_str (), text.c_str ());
       root->tpl_hash_add (alias, text);   // .ti: kontrola ODR
       nested_scopes_of (pattern);
+      nested_app_unit = (partial != nullptr ? partial : pattern)->item_unit;   // cmm --dcl
+      if (cmm_app_track && partial != nullptr && pattern->item_unit != 0) cmm_app_hit (pattern->item_unit);
       CmmDeclSect * list = parse_nested (text, recallFileName ((partial != nullptr ? partial : pattern)->src_file), true);   // tela metod na pozadani
       CmmClass * inst = nullptr;
       while (list != nullptr && list->first != nullptr)
@@ -8898,7 +11038,17 @@ void CmmCompiler::lib_operator_template (CmmBinaryExpr * b)
             int spec = 100 * tpl_specificity (d) + 10 * cm;
             if (spec > best) { best = spec; pattern = d; args = cargs; }
          }
-   if (pattern != nullptr) tpl_function_instance (pattern, args, nullptr);
+   if (pattern == nullptr) return;
+   CmmSimpleDecl * inst = tpl_function_instance (pattern, args, nullptr);
+   // (made after the operators of the program were collected - for a body read on demand, in >>
+   // list of operator>> (QDataStream &, QStringList &): a candidate for the generator)
+   // (the operator of the expression can have been chosen before the instance was there - the
+   // operator for QStringList itself, by the conversion to the base: it is chosen again)
+   if (inst != nullptr && inst != pattern && inst->template_decl == nullptr && inst->body != nullptr)
+   {
+      if (! cpp_operators.contains (inst)) cpp_operators.add (inst);
+      b->cpp_state = 0;
+   }
 }
 
 /* --lib-headers: a == b, a < b, a + b with an object of a class of a header that has no such
@@ -9045,7 +11195,16 @@ void CmmCompiler::lib_cond_object (CmmExpr * e, CmmSimpleDecl * func)
    while (inner != nullptr && inner->toSubexprExpr () != nullptr) inner = inner->toSubexprExpr ()->param;
    if (inner == nullptr) return;
    CmmType * tt = inner->item_type;
-   if (inner->kind != stringValue && ! (tt != nullptr && (is_pointer_type (tt) || is_array_type (tt)))) return;
+   if (inner->kind != stringValue && ! (tt != nullptr && (is_pointer_type (tt) || is_array_type (tt))))
+   {
+      // a number for a class that has a constructor for it and no conversion to a number (const
+      // QFixed maximumHeight = pd ? pd->contentsHeight : -1; of qtextdocumentlayout.cpp: the
+      // number was taken for the address of an object)
+      if (tt == nullptr || class_of_type (tt) != nullptr || cpp_classes.size () == 0) return;
+      CppArg na = cpp_arg (inner);
+      if (na.kind == A_OBJ || na.kind == A_PTR || na.kind == A_STR) return;
+      if (cpp_conversion (cls, na) == nullptr || cpp_truth_operator (cls) != nullptr) return;
+   }
    CmmSimpleName * cn = new CmmSimpleName;
    cn->kind = simpleName;
    cn->id = cls->item_name;
@@ -9064,6 +11223,99 @@ void CmmCompiler::lib_cond_object (CmmExpr * e, CmmSimpleDecl * func)
    ctor->item_type = cls;
    if (mc == nullptr) ce->middle = ctor; else ce->right = ctor;
    e->item_type = cls;
+}
+
+/* a == b, a < b with two objects of one instance of a class template of a header that has no
+   such operator: an operator template of the scope of the headers - template <class T1, class T2>
+   bool operator< (const QPair <T1, T2> & p1, const QPair <T1, T2> & p2) of qpair.h (key1 < key2 in
+   qMapLessThanKey <QPair <int, int> >, QVector <QPair <qreal, QColor> >::operator==). The
+   instance of the operator is made (tpl_call) and found as an operator that is not a member. */
+CmmExpr * CmmCompiler::lib_template_operator (CmmExpr * e, CmmSimpleDecl * func)
+{
+   CmmBinaryExpr * b = e != nullptr ? e->toBinaryExpr () : nullptr;
+   if (cmm_lib_main == "" || b == nullptr || b->left == nullptr || b->right == nullptr || in_template_pattern ()) return e;
+   string op = b->kind == eqExpr ? "==" : b->kind == neExpr ? "!=" : b->kind == ltExpr ? "<" : b->kind == gtExpr ? ">" :
+               b->kind == leExpr ? "<=" : b->kind == geExpr ? ">=" : "";
+   if (op == "" || ! use_ast_templates ()) return e;
+   CmmClass * lc = lib_operand_class (b->left, 0);
+   CmmClass * rc = lib_operand_class (b->right, 0);
+   if (lc == nullptr || lc != rc || ! cmm_lib_file (lc->src_file) || ! is_cpp_class (lc) || ! cmm_lib_inst_name.contains (lc)) return e;
+   bool member = false;
+   CmmClass * save = cpp_current_class;
+   cpp_current_class = enclosing_class ();
+   CmmSimpleDecl * have = cpp_resolve_op_common (b, member);
+   cpp_current_class = save;
+   if (have != nullptr) return e;   // the class has the operator, or a function that is not a template
+   // (a class with a conversion operator - QPointer <T>: operator T * () - is compared by its
+   // values as before; the body of its operator template is p1.operator-> () == p2.operator-> ())
+   if (lc->members != nullptr)
+      for (CmmItem * item = lc->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * m = item->toSimpleDecl ())
+            if (m->is_function && m->item_name.substr (0, 14) == "operator_conv_") return e;
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   CmmSimpleDecl * pattern = nullptr;
+   if (CmmScope * sc = root->global_scope)
+      for (int k = 0; k < sc->item_list.size () && pattern == nullptr; k ++)
+         if (CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (k)))
+            if (d->template_decl != nullptr && d->body != nullptr && (d->is_function || is_func_decl (d)) &&
+                ! tpl_explicit_spec (d->template_decl) && cpp_decl_op (d) == op)
+            {
+               // (two parameters of the class template of the operands: const QPair <T1, T2> &)
+               CmmItemSect * ps = params_of (d);
+               int n = 0;
+               bool fits = true;
+               for (CmmItem * pi = ps != nullptr ? ps->first : nullptr; pi != nullptr; pi = pi->next)
+                  if (CmmSimpleDecl * pd = pi->toSimpleDecl ())
+                  {
+                     n ++;
+                     CmmItem * ts = pd->type_spec;
+                     if (ts != nullptr && ts->toConstSpecifier () != nullptr) ts = ts->toConstSpecifier ()->type_spec;
+                     CmmTemplateName * ptn = ts != nullptr && ts->toExpr () != nullptr ? ts->toExpr ()->toTemplateName () : nullptr;
+                     CmmTemplateName * itn = cmm_lib_inst_name.get (lc);
+                     if (ptn == nullptr || ptn->left == nullptr || itn == nullptr || itn->left == nullptr ||
+                         get_simple_name (ptn->left) != get_simple_name (itn->left))
+                        fits = false;
+                  }
+               if (fits && n == 2) pattern = d;
+            }
+   if (pattern == nullptr) return e;
+   CmmSimpleName * fn = new CmmSimpleName;
+   fn->kind = simpleName;
+   fn->id = pattern->item_name;
+   fn->item_decl = pattern;
+   fn->item_type = pattern->item_type;
+   copy_location (fn, b);
+   CmmCallExpr * call = new CmmCallExpr;
+   call->kind = callExpr;
+   call->left = fn;
+   call->param_list = new CmmItemSect;
+   CmmExpr * l = b->left;
+   CmmExpr * r = b->right;
+   call->param_list->add (l);
+   call->param_list->add (r);
+   copy_location (call, b);
+   // (compiled only when its code is called: the body that names it need not be used - a == b of
+   // QPair <int, QCss::StyleRule> in a method of a container, StyleRule has no operator ==)
+   int ostart = lib_optional_begin ();
+   CmmSimpleDecl * s_only = tpl_only_pattern;
+   tpl_only_pattern = pattern;
+   tpl_call (call, nullptr);
+   tpl_only_pattern = s_only;
+   lib_optional_end (ostart);
+   CmmSimpleDecl * inst = convSimpleDecl (call->left->item_decl);
+   // the expression stays as it was: the instance is a function operator== of the unit now, found
+   // as the other operators that are not members (cpp_operators) - the operators have no name
+   // that a call could tell them apart by
+   l->remove ();
+   r->remove ();
+   b->left = l;
+   b->right = r;
+   if (inst != nullptr && inst != pattern && inst->template_decl == nullptr)
+   {
+      if (! cpp_operators.contains (inst)) cpp_operators.add (inst);
+      b->cpp_state = 0;   // (asked again: the instance is there)
+   }
+   return e;
 }
 
 CmmExpr * CmmCompiler::lib_member_operator (CmmExpr * e, CmmSimpleDecl * func)
@@ -9262,8 +11514,261 @@ void CmmCompiler::on_binary_expr (CmmExpr * e)
 
 /* novy uzel vyrazu (binarni, ?:, pretypovani, postfix) - jednou, po on_binary_expr; e je reference
    na promennou parseru (pozdeji nahrada uzlu, bod 7 planu) */
+/* Placement new and the explicit call of a destructor as the two primitives of the compiler
+   (docs/refactoring.md R11): "construct the object at an address" and "destroy the object at an
+   address". The parser makes them calls of two reserved members that every generator knows:
+      new (p) T (args)   =>  ((T *) p)->__cm_construct (args)   the value is the address
+      p->~T ()           =>  p->__cm_destroy ()                 (also x.~T ())
+   (The text of an instance of a template has them as written; dump.cc rewrites only the forms
+   with a scalar type, p->~int () and new (p) int (x).) */
+static CmmSimpleName * reserved_member (string id, CmmBasic * where)
+{
+   CmmSimpleName * n = new CmmSimpleName;
+   n->id = id;
+   n->src_file = where->src_file;
+   n->src_line = where->src_line;
+   n->src_col = where->src_col;
+   return n;
+}
+
+static void at_place (CmmBasic * b, CmmBasic * where)
+{
+   b->src_file = where->src_file;
+   b->src_line = where->src_line;
+   b->src_col = where->src_col;
+}
+
+/* (T *) value for the type of new T (the pointer specifiers of the type and one more) */
+static CmmCastExpr * new_type_cast (CmmNewExpr * n, CmmExpr * value)
+{
+   CmmExpr * tspec = n->type1->type_spec != nullptr ? n->type1->type_spec->toExpr () : nullptr;
+   if (tspec == nullptr) return nullptr;
+   CmmSubexprExpr * ts = new CmmSubexprExpr;
+   ts->param = tspec;
+   ts->ptr = n->type1->ptr != nullptr ? n->type1->ptr : new CmmPtrSpecifierSect;
+   CmmPtrSpecifier * star = new CmmPtrSpecifier;
+   star->cv_spec = new CmmCvSpecifier;
+   ts->ptr->add (star);
+   CmmType * type = spec_type (n->type1->type_spec);
+   if (type != nullptr)
+      for (CmmPtrSpecifier * s = ts->ptr->first; s != nullptr; s = s->next)
+      {
+         CmmPointerDeclarator * q = new CmmPointerDeclarator;
+         q->type_from = type;
+         type = q;
+      }
+   CmmCastExpr * c = new CmmCastExpr;
+   c->left = ts;
+   c->right = value;
+   c->item_type = type;
+   at_place (ts, n);
+   at_place (c, n);
+   return c;
+}
+
+/* ~T as the name of a member, also when the argument of an instance is a qualified name or a
+   template: ~SPriv::Span (~SPriv, then ::Span), ~QList <int> */
+static bool destructor_field (CmmName * n)
+{
+   while (n != nullptr)
+   {
+      if (n->kind == destructorName) return true;
+      if (CmmCompoundName * c = n->toCompoundName ()) n = c->left;
+      else if (CmmTemplateName * t = n->toTemplateName ()) n = t->left;
+      else return false;
+   }
+   return false;
+}
+
+static CmmExpr * lower_placement (CmmExpr * e)
+{
+   if (CmmNewExpr * n = e->toNewExpr ())
+   {
+      if (n->place == nullptr || n->type1 == nullptr || n->type1->first != nullptr) return e;   // (new (p) T [n]: no)
+      CmmCastExpr * c = new_type_cast (n, n->place);
+      if (c == nullptr) return e;
+      CmmType * type = c->item_type;
+      CmmPtrFieldExpr * f = new CmmPtrFieldExpr;
+      f->left = c;
+      f->field_name = reserved_member ("__cm_construct", n);
+      CmmCallExpr * call = new CmmCallExpr;
+      call->left = f;
+      call->param_list = n->init_list != nullptr ? n->init_list : new CmmItemSect;
+      call->item_type = type;
+      at_place (f, n);
+      at_place (call, n);
+      return call;
+   }
+   if (CmmCallExpr * call = e->toCallExpr ())
+      if (call->left != nullptr)
+         if (CmmAccessExpr * a = call->left->toAccessExpr ())
+            if (destructor_field (a->field_name))
+            {
+               // (the name ~QString was looked up: QString is a class whose constructors would be
+               // taken for the member called - the primitive has no declaration)
+               a->field_name = reserved_member ("__cm_destroy", a->field_name);
+               a->item_decl = nullptr;
+               call->item_decl = nullptr;
+            }
+   return e;
+}
+
+/* new T [n] and delete [] p of a class of C-- (or of the source) with a constructor or a
+   destructor: calls of the templates of lib/cmm-containers.h (docs/refactoring.md R11)
+      new T [n]    =>  cm_new_objects ((T *) 0, n, cookie)   cookie: T has a destructor
+      delete [] p  =>  cm_delete_objects (p)                 (only with a destructor)
+   The instance is made with the other calls of function templates (TplAstCalls). */
+static CmmExpr * template_call (CmmDecl * pattern, string name, CmmBasic * where)
+{
+   CmmSimpleName * fn = reserved_member (name, where);
+   fn->item_decl = pattern;
+   fn->item_type = pattern->item_type;
+   CmmCallExpr * call = new CmmCallExpr;
+   call->left = fn;
+   call->param_list = new CmmItemSect;
+   at_place (call, where);
+   return call;
+}
+
+CmmExpr * CmmCompiler::lower_new_array (CmmExpr * e)
+{
+   if (CmmNewExpr * n = e->toNewExpr ())
+   {
+      if (n->place != nullptr || n->type1 == nullptr || n->type1->first == nullptr || n->type1->first->next != nullptr) return e;
+      if (n->type1->ptr != nullptr && n->type1->ptr->first != nullptr) return e;   // (new T * [n]: pointers)
+      CmmClass * cls = complete_class (class_of_type (spec_type (n->type1->type_spec)));
+      // (a class of a header of a library too, in a source compiled with --lib-headers: new
+      //  QStyleOptionGraphicsItem [numItems] of QGraphicsView::paintEvent was memory filled with
+      //  zeros, no constructor ran and delete [] destroyed nothing)
+      if (cls == nullptr || (is_cpp_class (cls) && cmm_lib_main == "") || ! (needs_ctor (cls) || needs_dtor (cls))) return e;
+      CmmDecl * pattern = lookup ("cm_new_objects");
+      if (pattern == nullptr || pattern->template_decl == nullptr) return e;
+      CmmIntValue * zero = new CmmIntValue;
+      zero->value = "0";
+      zero->item_type = int_literal_type ("0");
+      at_place (zero, n);
+      CmmCastExpr * c = new_type_cast (n, zero);
+      if (c == nullptr) return e;
+      CmmIntValue * cookie = new CmmIntValue;
+      cookie->value = needs_dtor (cls) ? "1" : "0";
+      cookie->item_type = int_literal_type ("0");
+      at_place (cookie, n);
+      CmmExpr * call = template_call (pattern, "cm_new_objects", n);
+      call->toCallExpr ()->param_list->add (c);
+      call->toCallExpr ()->param_list->add (n->type1->first->value);
+      call->toCallExpr ()->param_list->add (cookie);
+      return call;
+   }
+   if (CmmDeleteExpr * d = e->toDeleteExpr ())
+   {
+      if (! d->a_array || d->param == nullptr) return e;
+      CmmClass * cls = complete_class (class_of_ptr (d->param->item_type));
+      if (cls == nullptr || (is_cpp_class (cls) && cmm_lib_main == "") || ! needs_dtor (cls)) return e;
+      CmmDecl * pattern = lookup ("cm_delete_objects");
+      if (pattern == nullptr || pattern->template_decl == nullptr) return e;
+      CmmExpr * call = template_call (pattern, "cm_delete_objects", d);
+      call->toCallExpr ()->param_list->add (d->param);
+      return call;
+   }
+   return e;
+}
+
+/* pointers to data members (docs/refactoring.md R11): the pointer is the offset of the member
+      & S::m      =>  & ((S *) 0)->m                  (a non-static field m)
+      x .* pm     =>  * cm_member_at (& x, pm)        (lib/cmm-containers.h)
+      p ->* pm    =>  * cm_member_at (p, pm)
+   (a pointer to a method, (o .* pmf) (args), stays: its type is a pointer to a function) */
+CmmExpr * CmmCompiler::lower_member_pointer (CmmExpr * e)
+{
+   if (CmmAddrExpr * a = e->toAddrExpr ())
+   {
+      CmmCompoundName * cn = a->param != nullptr ? a->param->toCompoundName () : nullptr;
+      if (cn == nullptr || cn->left == nullptr) return e;
+      CmmDecl * d = cn->item_decl;
+      if (d == nullptr && cn->right != nullptr) d = cn->right->item_decl;
+      CmmSimpleDecl * f = d != nullptr ? d->toSimpleDecl () : nullptr;
+      if (f == nullptr || f->is_function || ! is_field (f) || is_static_field (f)) return e;
+      CmmClass * cls = convClass (cn->left->item_decl);
+      if (cls == nullptr) return e;
+      // ((S *) 0)
+      CmmSubexprExpr * ts = new CmmSubexprExpr;
+      ts->param = cn->left;
+      ts->ptr = new CmmPtrSpecifierSect;
+      CmmPtrSpecifier * star = new CmmPtrSpecifier;
+      star->cv_spec = new CmmCvSpecifier;
+      ts->ptr->add (star);
+      CmmIntValue * zero = new CmmIntValue;
+      zero->value = "0";
+      zero->item_type = int_literal_type ("0");
+      CmmPointerDeclarator * cp = new CmmPointerDeclarator;
+      cp->type_from = cls;
+      CmmCastExpr * c = new CmmCastExpr;
+      c->left = ts;
+      c->right = zero;
+      c->item_type = cp;
+      CmmSubexprExpr * par = new CmmSubexprExpr;   // (the cast in parentheses: ((S *) 0)->m)
+      par->param = c;
+      par->ptr = new CmmPtrSpecifierSect;
+      par->item_type = cp;
+      CmmSimpleName * fn = reserved_member (f->item_name, cn);
+      fn->item_decl = f;
+      fn->item_type = f->item_type;
+      CmmPtrFieldExpr * pf = new CmmPtrFieldExpr;
+      pf->left = par;
+      pf->field_name = fn;
+      pf->item_decl = f;
+      pf->item_type = f->item_type;
+      a->param = pf;
+      CmmPointerDeclarator * rt = new CmmPointerDeclarator;
+      rt->type_from = f->item_type;
+      a->item_type = rt;
+      at_place (ts, cn); at_place (zero, cn); at_place (c, cn); at_place (par, cn); at_place (pf, cn);
+      return e;
+   }
+   if (e->kind == dotMemberExpr || e->kind == arrowMemberExpr)
+   {
+      CmmBinaryExpr * b = e->toBinaryExpr ();
+      CmmType * rt = b != nullptr && b->right != nullptr ? strip_type (b->right->item_type) : nullptr;
+      CmmPointerDeclarator * pd = rt != nullptr ? rt->toPointerDeclarator () : nullptr;
+      if (pd == nullptr || pd->type_from == nullptr || strip_type (pd->type_from)->toFunctionDeclarator () != nullptr) return e;
+      CmmDecl * pattern = lookup ("cm_member_at");
+      if (pattern == nullptr || pattern->template_decl == nullptr) return e;
+      CmmExpr * obj = b->left;
+      if (e->kind == dotMemberExpr)
+      {
+         CmmAddrExpr * ao = new CmmAddrExpr;
+         ao->param = b->left;
+         CmmPointerDeclarator * ot = new CmmPointerDeclarator;
+         ot->type_from = strip_reference (b->left->item_type);   // (v.at (r) .* pm: const LS &)
+         ao->item_type = ot;
+         at_place (ao, b);
+         obj = ao;
+      }
+      CmmExpr * call = template_call (pattern, "cm_member_at", b);
+      call->toCallExpr ()->param_list->add (obj);
+      call->toCallExpr ()->param_list->add (b->right);
+      call->item_type = pd;
+      CmmDerefExpr * de = new CmmDerefExpr;
+      de->param = call;
+      de->item_type = pd->type_from;
+      at_place (de, b);
+      return de;
+   }
+   return e;
+}
+
 void CmmCompiler::on_new_expr (CmmExpr * & e)
 {
+   if (e != nullptr && ! in_template_pattern ())
+      e = lower_placement (e);   // new (p) T (args), p->~T ()
+   if (e != nullptr && ! in_template_pattern ())
+      e = lower_new_array (e);   // new T [n], delete [] p
+   if (e != nullptr && ! in_template_pattern ())
+      e = lower_member_pointer (e);   // & S::m, x .* pm, p ->* pm
+   // Qt 5: connect with the object of a lambda expression
+   if (e != nullptr && ! in_template_pattern ())
+      if (CmmCallExpr * qc = e->toCallExpr ())
+         lambda_qt_connect (qc);
    infer_expr_type (e);
    if (! in_template_pattern ())
    {
@@ -9330,6 +11835,9 @@ void CmmCompiler::on_new_expr (CmmExpr * & e)
       parser_overload_expr (e, func);       // vyber pretizene varianty (bod 7.4)
       if (CmmCallExpr * call = e->toCallExpr ())
          sema_call_args (call);
+      // a < b of QPair <A, B>: the instance of the operator template (also in a function of a
+      // header: key1 < key2 of qMapLessThanKey <QPair <int, int> > made for a method of QMap)
+      if (! cmm_tolerant) e = lib_template_operator (e, func);
       if (! in_cpp_extern ())
       {
          lib_cond_object (e, func);             // c ? "" : s + t of std::string => c ? string ("") : s + t
@@ -9349,6 +11857,12 @@ void CmmCompiler::on_new_expr (CmmExpr * & e)
             if (cmm_lib_main != "" && func != nullptr && ne->type1 != nullptr && ne->type1->type_spec != nullptr &&
                 (ne->type1->ptr == nullptr || ne->type1->ptr->first == nullptr))
                new_class = class_of_type (spec_type (ne->type1->type_spec));
+         // (T <A> (...) as a temporary - Q_ARG (bool, on) is QArgument <bool> ("bool", on): the call
+         // has no type yet, its name is bound to the instance of the class)
+         if (CmmCallExpr * tc = e->toCallExpr ())
+            if (cmm_lib_main != "" && func != nullptr && new_class == nullptr && tc->left != nullptr && tc->left->item_decl != nullptr)
+               if (CmmClass * cc = tc->left->item_decl->toClass ())
+                  new_class = cc;
          if (new_class != nullptr && ! lib_wanted_class_set.contains (new_class))
          {
             lib_wanted_class_set.store (new_class, true);
@@ -9411,6 +11925,7 @@ void CmmCompiler::on_member_initializer_end (CmmMemberInitializer * initializer)
 bool CmmCompiler::in_template_pattern ()
 {
    if (pending_template != nullptr && ! tpl_explicit_spec (pending_template)) return true;
+   if (lambda_read > 0) return true;   // a lambda expression is read as a pattern: its class is made of its text
    // odlozene telo sablony metody (parse_deferred po } tridy - pending_template uz neplati)
    if (CmmSimpleDecl * f = current_function ())
       if (f->template_decl != nullptr && ! tpl_explicit_spec (f->template_decl)) return true;
@@ -9418,6 +11933,601 @@ bool CmmCompiler::in_template_pattern ()
       if (CmmClass * cls = display.get (i)->toClass ())
          if (cls->template_decl != nullptr && ! tpl_explicit_spec (cls->template_decl)) return true;
    return false;
+}
+
+/* ======================================================================
+
+   Lambda expressions (2026-12-16; cmm.g lambda_expr, docs/lambda.md)
+
+      [=] (int k) { show (name, k); }          in a method of W, name is its local variable
+
+   The expression is read as a pattern (in_template_pattern: no lowering in its body). Then
+   on_lambda_value makes a class of its text, before the declaration that is being read:
+
+      struct cm_lambda_H_N
+      {
+         W * cm_this;                          // only when the body names this or a member of W
+         QString name;                         // captured by copy;  by reference: QString * name
+         cm_lambda_H_N (W * cm_this_a, const QString & name_a) : cm_this (cm_this_a), name (name_a) { }
+         cm_lambda_H_N (const cm_lambda_H_N & cm_o) : cm_this (cm_o.cm_this), name (cm_o.name) { }
+         void operator () (int k) const { cm_this->show (name, k); }
+      };
+
+   and the expression is replaced by the construction  cm_lambda_H_N (this, name).  In the text
+   of the body a member of W gets cm_this -> (W :: when it is static, a type or a constant), this
+   is cm_this, a variable captured by reference is (* name). H is a number of the file name: the
+   classes of two sources have different names. The type of the result is the type after ->,
+   the type of the first returned value, or void. The rest of the compiler sees a class and a
+   call of its constructor only.
+
+   Not done: a capture with an initializer ([x = f ()]), generic lambdas (auto parameters),
+   captured arrays, a conversion to a pointer to a function.
+
+   ====================================================================== */
+
+void CmmCompiler::on_open_lambda (CmmLambdaExpr * le)
+{
+   lambda_read ++;
+   lambda_base.add (display.size ());
+   CmmScope * scope = createLocalScope ();   // the parameters
+   scope->hidden_scope = true;
+   openScope (scope);
+}
+
+void CmmCompiler::on_lambda_parameters (CmmLambdaExpr * le)
+{
+   if (le->parameters == nullptr) return;
+   for (CmmItem * p = le->parameters->first; p != nullptr; p = p->next)
+      if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+         if (pd->item_name != "") enterIntoScope (display.top (), pd);
+}
+
+void CmmCompiler::on_close_lambda (CmmLambdaExpr * le)
+{
+   int base = lambda_base.last ();
+   lambda_base.pop ();
+   while (display.size () > base) closeScope ();
+   lambda_read --;
+}
+
+/* class a declaration is a member of (an item of an enumeration of a class: that class) */
+static CmmClass * lambda_owner (CmmDecl * d)
+{
+   CmmScope * sc = d != nullptr ? d->item_context : nullptr;
+   for (int guard = 0; sc != nullptr && guard < 4; guard ++)
+   {
+      if (CmmClass * c = sc->toClass ()) return c;
+      if (sc->toEnum () == nullptr) return nullptr;
+      sc = sc->item_context;
+   }
+   return nullptr;
+}
+
+static bool lambda_is_base (CmmClass * cls, CmmClass * owner)
+{
+   for (int guard = 0; cls != nullptr && guard < 50; guard ++)
+   {
+      if (cls == owner) return true;
+      if (cls->base_list != nullptr)
+         for (CmmBaseItem * b = cls->base_list->first != nullptr ? cls->base_list->first->next : nullptr; b != nullptr; b = b->next)
+            if (b->from_cls != nullptr && lambda_is_base (complete_class (convClass (b->from_cls->item_decl)), owner)) return true;
+      cls = base_class (cls);
+   }
+   return false;
+}
+
+/* a name of the body: a local variable of the function around (captured), a member of the
+   class of the method around (cm_this -> name, W :: name) */
+void CmmCompiler::lambda_name (CmmExpr * e)
+{
+   CmmDecl * d = e->item_decl;
+   if (d == nullptr) return;
+   CmmSimpleDecl * sd = d->toSimpleDecl ();
+   if (sd != nullptr && ! sd->is_function && d->item_context != nullptr && e->kind == simpleName)
+      for (int i = lambda_func; i < display.size (); i ++)
+         if (display.get (i) == d->item_context)
+         {
+            if (is_static_decl (sd)) return;
+            bool known = false;
+            for (int k = 0; k < lambda_vars.size (); k ++) if (lambda_vars.get (k) == sd) known = true;
+            if (! known) lambda_vars.add (sd);
+            lambda_refs.add (e);   // (its text when the way of the capture is known)
+            return;
+         }
+   CmmClass * owner = lambda_owner (d);
+   if (owner == nullptr || lambda_cls == nullptr || ! lambda_is_base (lambda_cls, owner)) return;
+   if (sd != nullptr && ! is_static_decl (sd) && sd->toConstructorDecl () == nullptr)
+   {
+      lambda_uses_this = true;
+      lambda_prefix.store (e, "cm_this ->");
+   }
+   else if (e->kind == simpleName)
+      lambda_prefix.store (e, lambda_cls->item_name + " ::");
+}
+
+class LambdaItems : public TreeIfc
+{
+public:
+   Sequence <CmmBasic *> nodes;
+   void add (string name, CmmBasic * value) override
+   {
+      if (value != nullptr) nodes.add (value);
+   }
+};
+
+void CmmCompiler::lambda_scan (CmmBasic * b, int depth)
+{
+   if (b == nullptr || depth > 500) return;
+   CmmBasic * skip = nullptr;
+   if (CmmExpr * e = b->toExpr ())
+   {
+      if (e->kind == thisExpr)
+      {
+         lambda_uses_this = true;
+         lambda_whole.store (e, "cm_this");
+         return;
+      }
+      if (e->kind == simpleName || e->kind == compoundName) { lambda_name (e); return; }
+      if (CmmAccessExpr * a = e->toAccessExpr ()) skip = a->field_name;   // x.name: a member of x
+   }
+   if (CmmReturnStat * r = b->toReturnStat ())
+      if (lambda_result == nullptr && r->return_expr != nullptr) lambda_result = r->return_expr;
+   if (CmmMemberInitializer * mi = b->toMemberInitializer ()) skip = mi->simp_name;
+   LambdaItems items;
+   b->subitems (& items);
+   for (int k = 0; k < items.nodes.size (); k ++)
+      if (items.nodes.get (k) != skip) lambda_scan (items.nodes.get (k), depth + 1);
+}
+
+/* an expression given as a text, read in the scopes of this parser */
+CmmExpr * CmmCompiler::parse_nested_expr (string text, string file_name)
+{
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   cmm_nested_parent = root;
+   CmmInitCompiler * sub = new CmmInitCompiler;
+   cmm_nested_parent = nullptr;
+   sub->tpl_root = root;
+   sub->app_unit = tpl_root != nullptr ? app_unit : cmm_app_cur_unit;   // cmm --dcl
+   sub->ast_templates = 1;
+   while (sub->display.size () > 0) sub->display.pop ();
+   for (int k = 0; k < display.size (); k ++) sub->display.push (display.get (k));
+   sub->global_scope = root->global_scope;
+   sub->func_depth = func_depth;
+   sub->openString (text);
+   sub->setFileName (file_name);
+   sub->nextToken ();
+   CmmExpr * e = sub->parse_assignment_expr ();
+   sub->checkEnd ();
+   return e;
+}
+
+static string lambda_strip (string s)
+{
+   while (s.length () > 0 && s [s.length () - 1] == ' ') s = s.substr (0, s.length () - 1);
+   return s;
+}
+
+void CmmCompiler::on_lambda_value (CmmExpr * & e)
+{
+   CmmLambdaExpr * le = e != nullptr ? e->toLambdaExpr () : nullptr;
+   if (le == nullptr || le->body == nullptr) return;
+   // in a template or in another lambda expression: when the text of the instance is read
+   if (in_template_pattern () || cmm_tolerant) return;
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   string file = recallFileName (le->src_file);
+
+   // the names of the body
+   lambda_cls = enclosing_class ();
+   lambda_func = display.size ();
+   for (int i = display.size () - 1; i >= 0; i --)
+      if (CmmSimpleDecl * f = display.get (i)->toSimpleDecl ())
+         if (f->is_function || constructor_parameters (f) != nullptr) { lambda_func = i; break; }
+   if (lambda_func == display.size ()) lambda_cls = nullptr;   // not in a function
+   lambda_uses_this = false;
+   lambda_vars.clear ();
+   lambda_refs.clear ();
+   lambda_prefix.clear ();
+   lambda_whole.clear ();
+   lambda_mode.clear ();
+   lambda_result = nullptr;
+   lambda_scan (le->body, 0);
+
+   // the way every variable is captured
+   int all = 0;
+   bool with_this = false;
+   if (le->captures != nullptr)
+      for (CmmLambdaCapture * c = le->captures->first; c != nullptr; c = c->next)
+      {
+         if (c->a_this) with_this = true;
+         else if (c->name == "") all = c->by_reference ? 2 : 1;
+      }
+   for (int k = 0; k < lambda_vars.size (); k ++)
+   {
+      CmmSimpleDecl * v = lambda_vars.get (k);
+      int mode = all;
+      if (le->captures != nullptr)
+         for (CmmLambdaCapture * c = le->captures->first; c != nullptr; c = c->next)
+            if (c->name != "" && c->name == v->item_name) mode = c->by_reference ? 2 : 1;
+      if (mode == 0)
+      {
+         error_at_place ("Variable " + v->item_name + " is not captured by the lambda expression", file, le->src_line, le->src_col);
+         mode = 1;
+      }
+      lambda_mode.store (v, mode);
+   }
+   if (lambda_uses_this && all == 0 && ! with_this)
+      error_at_place ("this is not captured by the lambda expression", file, le->src_line, le->src_col);
+
+   // members, parameters of the constructors and their initializers
+   unsigned int hash = 2166136261u;
+   string hname = file + "\n" + cmm_lib_main;   // (a lambda expression of a header: another class in every source)
+   for (int i = 0; i < (int) hname.length (); i ++) hash = (hash ^ (unsigned char) hname [i]) * 16777619u;
+   char hex [20];
+   snprintf (hex, sizeof (hex), "%08x", hash);
+   string name = "cm_lambda_" + string (hex) + "_" + IntToStr (++ root->lambda_count);
+   string fields = "";
+   string params = "";
+   string inits = "";
+   string copies = "";
+   string args = "";
+   if (lambda_uses_this && lambda_cls != nullptr)
+   {
+      fields = "   " + lambda_cls->item_name + " * cm_this ;\n";
+      params = lambda_cls->item_name + " * cm_this_a";
+      inits = "cm_this ( cm_this_a )";
+      copies = "cm_this ( cm_o . cm_this )";
+      args = "this";
+   }
+   for (int k = 0; k < lambda_vars.size (); k ++)
+   {
+      CmmSimpleDecl * v = lambda_vars.get (k);
+      int mode = lambda_mode.get (v);
+      CmmType * t = v->item_type != nullptr ? v->item_type : declared_type (v->type_spec, v->declarator);
+      bool is_const = false;
+      for (int guard = 0; t != nullptr && guard < 10; guard ++)
+      {
+         if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) t = r->type_from;
+         else if (CmmDeclSpec * ds = t->toDeclSpec ()) t = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+         else if (CmmConstSpecifier * cs = t->toConstSpecifier ()) { is_const = true; t = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr; }
+         else break;
+      }
+      string tt = lambda_strip (tpl_full_type_text (t));
+      if (tt == "")
+      {
+         error_at_place ("Type of the captured variable " + v->item_name + " is not known", file, le->src_line, le->src_col);
+         tt = "int";
+      }
+      string n = v->item_name;
+      string comma = params != "" ? " , " : "";
+      if (mode == 2)
+      {
+         string pt = (is_const ? "const " : "") + tt + " *";
+         fields = fields + "   " + pt + " " + n + " ;\n";
+         params = params + comma + pt + " " + n + "_a";
+         args = args + comma + "& " + n;
+      }
+      else
+      {
+         bool plain = tt [tt.length () - 1] == '*';   // (a pointer: no reference to it)
+         fields = fields + "   " + tt + " " + n + " ;\n";
+         params = params + comma + (plain ? tt + " " : "const " + tt + " & ") + n + "_a";
+         args = args + comma + n;
+      }
+      inits = inits + comma + n + " ( " + n + "_a )";
+      copies = copies + comma + n + " ( cm_o . " + n + " )";
+   }
+   // (the names of the body: now the ways are known)
+   for (int k = 0; k < lambda_refs.size (); k ++)
+   {
+      CmmExpr * r = lambda_refs.get (k);
+      CmmSimpleDecl * v = r->item_decl->toSimpleDecl ();
+      if (lambda_mode.get (v) == 2) lambda_whole.store (r, "( * " + v->item_name + " )");
+   }
+
+   // the type of the result
+   string result = "void";
+   if (le->result_type != nullptr) result = lambda_strip (lambda_part_text (le, 1, lambda_prefix, lambda_whole));
+   else if (lambda_result != nullptr)
+   {
+      CmmType * rt = lambda_result->item_type;
+      for (int guard = 0; rt != nullptr && guard < 10; guard ++)
+      {
+         if (CmmReferenceDeclarator * r = rt->toReferenceDeclarator ()) rt = r->type_from;
+         else if (CmmDeclSpec * ds = rt->toDeclSpec ()) rt = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+         else if (CmmConstSpecifier * cs = rt->toConstSpecifier ()) rt = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr;
+         else break;
+      }
+      result = lambda_strip (tpl_full_type_text (rt));
+      if (result == "")
+      {
+         error_at_place ("Type of the result of the lambda expression is not known (write -> type)", file, le->src_line, le->src_col);
+         result = "void";
+      }
+   }
+
+   // (the constructors outside of the class: public symbols - the object given by value to an
+   // instance of a template of a header is copied by a call of the symbol of the constructor)
+   string ptext = lambda_part_text (le, 0, lambda_prefix, lambda_whole);
+   string text = "struct " + name + "\n{\n" + fields +
+                 "   " + name + " ( " + params + " ) ;\n" +
+                 "   " + name + " ( const " + name + " & cm_o ) ;\n" +
+                 "   " + result + " operator ( ) ( " + ptext + " )" + (le->a_mutable ? "" : " const") + "\n" +
+                 lambda_part_text (le, 2, lambda_prefix, lambda_whole) + "\n} ;\n" +
+                 name + " :: " + name + " ( " + params + " )" + (inits != "" ? " : " + inits : string ("")) + " { }\n" +
+                 name + " :: " + name + " ( const " + name + " & cm_o )" + (copies != "" ? " : " + copies : string ("")) + " { }\n";
+   if (getenv ("CMM_LAMBDA_OUT") != nullptr) fprintf (stderr, "---- lambda %s:%d\n%s", file.c_str (), le->src_line, text.c_str ());
+
+   // (types of the parameters: a slot of Qt gets its arguments as pointers, lambda_qt_connect)
+   string ptypes = "";
+   if (le->parameters != nullptr)
+      for (CmmItem * p = le->parameters->first; p != nullptr; p = p->next)
+         if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+         {
+            CmmType * pt = pd->item_type != nullptr ? pd->item_type : declared_type (pd->type_spec, pd->declarator);
+            for (int guard = 0; pt != nullptr && guard < 10; guard ++)
+            {
+               if (CmmReferenceDeclarator * r = pt->toReferenceDeclarator ()) pt = r->type_from;
+               else if (CmmDeclSpec * ds = pt->toDeclSpec ()) pt = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+               else if (CmmConstSpecifier * cs = pt->toConstSpecifier ()) pt = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr;
+               else break;
+            }
+            ptypes = ptypes + lambda_strip (tpl_full_type_text (pt)) + "\t";
+         }
+   root->lambda_params.store (name, ptypes);
+
+   // the class: the names of the namespaces and classes around the function are known in it
+   nested_extra_scopes.clear ();
+   for (int i = 0; i < lambda_func && i < display.size (); i ++)
+      if (display.get (i) != root->global_scope && (display.get (i)->toNamespace () != nullptr || display.get (i)->toClass () != nullptr))
+         nested_extra_scopes.add (display.get (i));
+   CmmDeclSect * list = parse_nested (text, file, false);
+   while (list != nullptr && list->first != nullptr)
+   {
+      CmmItem * item = list->first;
+      item->remove ();
+      if (item->toClass () != nullptr) cmm_lambda_classes.add (item->toClass ());
+      add_global (item);
+   }
+
+   // the expression: an object of the class
+   CmmExpr * value = parse_nested_expr (name + " ( " + args + " )", file);
+   if (value != nullptr)
+   {
+      copy_location (value, le);
+      e = value;
+   }
+}
+
+/* Qt 5: connect (sender, & C::signal, functor), connect (sender, & C::signal, context, functor
+   [, type]) with an object of a lambda expression (also in an instance of a template of Qt:
+   QMenu::addAction (text, functor)). The templates of QObject::connect for a functor
+   (QtPrivate::FunctionPointer, QFunctorSlotObject, parameter packs) are not read by cmm, so
+   the call is replaced by a call of a function made here for the class F of the functor and
+   the signal:
+
+      struct cm_qt_slot_F                  // the members of QtPrivate::QSlotObjectBase and the functor
+      {
+         int ref;                          // QAtomicInt m_ref
+         void * impl;                      // ImplFn m_impl
+         F func;
+         static void call (int which, QtPrivate::QSlotObjectBase * self, QObject * r, void * * a, bool * ret)
+         {
+            if (which == 0) delete (cm_qt_slot_F *) self;                               // Destroy
+            else if (which == 1) ((cm_qt_slot_F *) self)->func (* (T1 *) a [1], ...);   // Call
+         }
+         cm_qt_slot_F (const F & f) : ref (1), impl ((void *) & call), func (f) { }
+      };
+      (not a class derived from QSlotObjectBase: its inline constructor needs the constructor
+      of QBasicAtomicInteger <int>, a function no library has - the build of qview would ask
+      g++ for it; the two members are the whole class in Qt 5 and Qt 6)
+      void cm_qt_connect_F_N (const QObject * sender, const QObject * context, const F & f, Qt::ConnectionType type)
+      {
+         void * sig [2];                   // a pointer to a member function of the Itanium ABI
+         sig [0] = (void *) & C::signal;   // (the address from the global offset table, a_got_extern)
+         sig [1] = nullptr;
+         QObject::connectImpl (sender, sig, context != nullptr ? context : sender, nullptr,
+                               (QtPrivate::QSlotObjectBase *) new cm_qt_slot_F (f), type, nullptr, & C::staticMetaObject);
+      }
+
+   Qt 4 has no connect of this kind. There the same calls are accepted for the signals of
+   Qt 4 and the functor is the only slot of a small object, a child of the context (or of the
+   sender), connected by the number of the signal (as QSignalSpy does it):
+
+      struct cm_qt_slot_F : public QObject
+      {
+         F func;
+         cm_qt_slot_F (QObject * parent, const F & f) : QObject (parent), func (f) { }
+         int qt_metacall (QMetaObject::Call c, int id, void * * a)
+         {
+            id = QObject::qt_metacall (c, id, a);
+            if (id < 0 || c != QMetaObject::InvokeMetaMethod) return id;
+            if (id == 0) func (* (T1 *) a [1], ...);
+            return id - 1;
+         }
+      };
+      ... QMetaObject::connect (sender, sender->metaObject ()->indexOfSignal ("signal(T1)"), slot,
+                                slot->metaObject ()->methodCount (), (int) type, nullptr);
+
+   It is what the templates of Qt make (QObject::connectImpl is the function of the library
+   they call). The functor gets the first arguments of the signal, as many as it has
+   parameters. The result of connect (QMetaObject::Connection) is not available. */
+bool CmmCompiler::lambda_qt_connect (CmmCallExpr * call)
+{
+   if (cmm_lib_main == "" || call->left == nullptr || call->param_list == nullptr) return false;
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   if (root->lambda_params.size () == 0) return false;
+   string fname = "";
+   if (call->left->kind == simpleName) fname = get_simple_name (call->left);
+   else if (CmmCompoundName * cn = call->left->toCompoundName ()) { if (cn->right != nullptr && cn->right->kind == simpleName) fname = get_simple_name (cn->right); }
+   else if (CmmAccessExpr * ae = call->left->toAccessExpr ()) { if (ae->field_name != nullptr) fname = get_simple_name (ae->field_name); }
+   if (fname != "connect") return false;
+   if (getenv ("CMM_LAMBDA_DEBUG") != nullptr) fprintf (stderr, "connect at line %d\n", call->src_line);
+   Sequence <CmmExpr *> args;
+   for (CmmItem * p = call->param_list->first; p != nullptr; p = p->next)
+   {
+      if (p->toExpr () == nullptr) return false;
+      args.add (p->toExpr ());
+   }
+   int n = args.size ();
+   if (n < 3 || n > 5) return false;
+   // & C::signal
+   CmmAddrExpr * sa = args.get (1)->toAddrExpr ();
+   CmmSimpleDecl * sig = sa != nullptr && sa->param != nullptr ? convSimpleDecl (sa->param->item_decl) : nullptr;
+   CmmClass * sc = sig != nullptr ? member_class (sig) : nullptr;
+   if (sc == nullptr) return false;
+   // the functor: an object of a class of a lambda expression
+   int fi = n == 3 ? 2 : 3;
+   // (std::move (slot) in the templates of Qt: slot)
+   CmmExpr * functor = args.get (fi);
+   if (CmmCallExpr * mc = functor->toCallExpr ())
+      if (mc->left != nullptr && mc->param_list != nullptr && mc->param_list->first != nullptr && mc->param_list->first->next == nullptr)
+      {
+         string mn = "";
+         if (mc->left->kind == simpleName) mn = get_simple_name (mc->left);
+         else if (CmmCompoundName * mcn = mc->left->toCompoundName ()) { if (mcn->right != nullptr && mcn->right->kind == simpleName) mn = get_simple_name (mcn->right); }
+         if ((mn == "move" || mn == "forward") && mc->param_list->first->toExpr () != nullptr)
+            functor = mc->param_list->first->toExpr ();
+      }
+   CmmType * ft = functor->item_type;
+   if (ft == nullptr && functor->toName () != nullptr)
+      if (CmmSimpleDecl * fv = convSimpleDecl (functor->item_decl))
+         ft = fv->item_type != nullptr ? fv->item_type : declared_type (fv->type_spec, fv->declarator);
+   for (int guard = 0; ft != nullptr && guard < 10; guard ++)
+   {
+      if (CmmReferenceDeclarator * r = ft->toReferenceDeclarator ()) ft = r->type_from;
+      else if (CmmDeclSpec * ds = ft->toDeclSpec ()) ft = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+      else if (CmmConstSpecifier * cs = ft->toConstSpecifier ()) ft = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr;
+      else break;
+   }
+   CmmClass * fc = ft != nullptr ? convClass (ft) : nullptr;
+   if (fc == nullptr)   // (the construction of the object itself)
+      if (CmmCallExpr * oc = functor->toCallExpr ())
+         if (oc->left != nullptr) fc = convClass (oc->left->item_decl);
+   if (getenv ("CMM_LAMBDA_DEBUG") != nullptr) fprintf (stderr, "   signal %s, functor type %s class %s\n", sig->item_name.c_str (), ft != nullptr ? ft->type_name ().c_str () : "-", fc != nullptr ? fc->item_name.c_str () : "-");
+   if (fc == nullptr || ! root->lambda_params.contains (fc->item_name)) return false;
+   string f = fc->item_name;
+   string file = recallFileName (call->src_file);
+   string cname = lambda_strip (tpl_full_type_text (sc));
+   if (cname == "") cname = sc->item_name;
+   string key = f + " " + cname + "::" + sig->item_name;
+   // Qt 4 (no QObject::connectImpl; CMM_QT4_CONNECT=1: this way with Qt 5 too, for the test)
+   bool qt4 = getenv ("CMM_QT4_CONNECT") != nullptr;
+   if (! qt4)
+   {
+      CmmClass * qo = convClass (lookup ("QObject"));
+      if (qo == nullptr) return false;
+      qo = complete_class (qo);
+      qt4 = qo != nullptr && ! qo->item_dict.contains ("connectImpl");
+   }
+   if (! root->lambda_connects.contains (key))
+   {
+      string text = "";
+      string slot = "cm_qt_slot_" + f;
+      if (! root->lambda_connects.contains (f))
+      {
+         root->lambda_connects.store (f, slot);
+         string cargs = "";
+         string rec = root->lambda_params.get (f);
+         string one = "";
+         int inx = 0;
+         for (int i = 0; i < (int) rec.length (); i ++)
+         {
+            if (rec [i] != '\t') { one = one + rec.substr (i, 1); continue; }
+            inx ++;
+            cargs = cargs + (cargs != "" ? " , " : "") + "* ( " + one + " * ) a [ " + IntToStr (inx) + " ]";
+            one = "";
+         }
+         if (qt4)
+            text = "struct " + slot + " : public QObject\n{\n" +
+                   "   " + f + " func ;\n" +
+                   "   " + slot + " ( QObject * parent , const " + f + " & f ) : QObject ( parent ) , func ( f ) { }\n" +
+                   "   int qt_metacall ( QMetaObject :: Call c , int id , void * * a )\n   {\n" +
+                   "      id = QObject :: qt_metacall ( c , id , a ) ;\n" +
+                   "      if ( id < 0 || c != QMetaObject :: InvokeMetaMethod ) return id ;\n" +
+                   "      if ( id == 0 ) func ( " + cargs + " ) ;\n" +
+                   "      return id - 1 ;\n   }\n} ;\n";
+         else
+         text = "struct " + slot + "\n{\n" +
+                "   int ref ;\n" +
+                "   void * impl ;\n" +
+                "   " + f + " func ;\n" +
+                "   static void call ( int which , QtPrivate :: QSlotObjectBase * self , QObject * r , void * * a , bool * ret )\n   {\n" +
+                "      if ( which == 0 ) delete ( " + slot + " * ) self ;\n" +
+                "      else if ( which == 1 ) ( ( " + slot + " * ) self ) -> func ( " + cargs + " ) ;\n   }\n" +
+                "   " + slot + " ( const " + f + " & f ) : ref ( 1 ) , impl ( ( void * ) & call ) , func ( f ) { }\n} ;\n";
+      }
+      string func = "cm_qt_connect_" + f + "_" + IntToStr (root->lambda_connects.size ());
+      root->lambda_connects.store (key, func);
+      if (qt4)
+      {
+         // the signature of the signal as moc writes it: triggered(bool)
+         string sign = sig->item_name + "(";
+         bool first = true;
+         for (CmmDeclarator * d = sig->declarator; d != nullptr; d = d->inner_declarator)
+            if (CmmFunctionDeclarator * fd = d->toFunctionDeclarator ())
+            {
+               if (fd->parameters != nullptr)
+                  for (CmmItem * p = fd->parameters->first; p != nullptr; p = p->next)
+                     if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+                     {
+                        CmmType * pt = pd->item_type != nullptr ? pd->item_type : declared_type (pd->type_spec, pd->declarator);
+                        for (int guard = 0; pt != nullptr && guard < 10; guard ++)
+                        {
+                           if (CmmReferenceDeclarator * r = pt->toReferenceDeclarator ()) pt = r->type_from;
+                           else if (CmmDeclSpec * ds = pt->toDeclSpec ()) pt = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+                           else if (CmmConstSpecifier * cs = pt->toConstSpecifier ()) pt = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr;
+                           else break;
+                        }
+                        string one = tpl_full_type_text (pt);
+                        string packed = "";
+                        for (int i = 0; i < (int) one.length (); i ++)
+                           if (one [i] != ' ') packed = packed + one.substr (i, 1);
+                        if (packed.substr (0, 5) == "const") packed = "const " + packed.substr (5);
+                        if (packed == "void") continue;
+                        sign = sign + (first ? "" : ",") + packed;
+                        first = false;
+                     }
+               break;
+            }
+         sign = sign + ")";
+         text = text + "void " + func + " ( const QObject * sender , const QObject * context , const " + f + " & f , Qt :: ConnectionType type )\n{\n" +
+                "   " + slot + " * slot = new " + slot + " ( ( QObject * ) ( context != nullptr ? context : sender ) , f ) ;\n" +
+                "   QMetaObject :: connect ( sender , sender -> metaObject ( ) -> indexOfSignal ( \"" + sign + "\" ) , slot , " +
+                "slot -> metaObject ( ) -> methodCount ( ) , ( int ) type , nullptr ) ;\n}\n";
+      }
+      else
+      text = text + "void " + func + " ( const QObject * sender , const QObject * context , const " + f + " & f , Qt :: ConnectionType type )\n{\n" +
+             "   void * sig [ 2 ] ;\n" +
+             "   sig [ 0 ] = ( void * ) & " + cname + " :: " + sig->item_name + " ;\n" +
+             "   sig [ 1 ] = nullptr ;\n" +
+             "   QObject :: connectImpl ( sender , sig , context != nullptr ? context : sender , nullptr , ( QtPrivate :: QSlotObjectBase * ) new " + slot +
+             " ( f ) , type , nullptr , & " + cname + " :: staticMetaObject ) ;\n}\n";
+      if (getenv ("CMM_LAMBDA_OUT") != nullptr) fprintf (stderr, "---- connect %s:%d\n%s", file.c_str (), call->src_line, text.c_str ());
+      // (a call in an instance of a template of a header: the code belongs to the source, the
+      // declarations of a header are declarations of a library)
+      nested_extra_scopes.clear ();
+      CmmDeclSect * list = parse_nested (text, cmm_lib_file (call->src_file) ? cmm_lib_main : file, false);
+      while (list != nullptr && list->first != nullptr)
+      {
+         CmmItem * item = list->first;
+         item->remove ();
+         add_global (item);
+      }
+   }
+   // connect (sender, signal, [context,] functor [, type])  =>  cm_qt_connect_F_N (sender, context, functor, type)
+   CmmExpr * left = parse_nested_expr (root->lambda_connects.get (key), file);
+   CmmExpr * context = n == 3 ? parse_nested_expr ("nullptr", file) : args.get (2);
+   CmmExpr * type = n == 5 ? args.get (4) : parse_nested_expr (n == 3 ? "Qt :: DirectConnection" : "Qt :: AutoConnection", file);
+   if (left == nullptr || context == nullptr || type == nullptr) return false;
+   copy_location (left, call->left);
+   if (functor != args.get (fi)) functor->remove ();
+   for (int k = 0; k < n; k ++) args.get (k)->remove ();
+   call->left = left;
+   call->param_list->add (args.get (0));
+   call->param_list->add (context);
+   call->param_list->add (functor);
+   call->param_list->add (type);
+   return true;
 }
 
 /* funkce, jejiz telo se cte (nullptr mimo funkci) */

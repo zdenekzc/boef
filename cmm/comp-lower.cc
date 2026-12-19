@@ -212,6 +212,12 @@ public:
       // function of a library header: overload and conversions of the arguments by cpp_resolve
       // (a parameter Qt::Alignment is not a class of C-- with a converting constructor)
       if (cmm_lib_dirs.size () > 0 && cmm_lib_file (f->src_file)) return;
+      // a method of a class of the library defined in the compiled source (the name is bound to
+      // one definition - correctContext (item.context, a, w) to correctContext (const
+      // QShortcutEntry &)): the same
+      if (cmm_lib_main != "" && ((f->outer_class != nullptr && is_cpp_class (f->outer_class)) ||
+                                 (member_class (f) != nullptr && is_cpp_class (member_class (f)))))
+         return;
       CmmItemSect * params = params_of (f);
       CmmItem * p = params != nullptr ? params->first : nullptr;
       for (CmmItem * a = call->param_list->first; a != nullptr && p != nullptr; a = a->next, p = p->next)
@@ -566,6 +572,19 @@ static CmmClass * op_class (CmmExpr * e)
    return cls;
 }
 
+/* --lib-headers: a class of the source with a base class of a library (class QIdnWhitelist :
+   public QStringList): the operators of the base are found by the generator */
+static bool lib_base_class (CmmClass * cls, int depth)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr || depth > 20) return false;
+   if (is_cpp_class (cls)) return true;
+   if (cls->base_list != nullptr)
+      for (CmmBaseItem * b = cls->base_list->first; b != nullptr; b = b->next)
+         if (b->from_cls != nullptr && lib_base_class (convClass (b->from_cls->item_decl), depth + 1)) return true;
+   return false;
+}
+
 #include "operator-lower.h"   // class OperatorLower
 
 /* ---- methods of OperatorLower ---- */
@@ -877,6 +896,36 @@ CmmExpr * OperatorLower::lower_arrow (CmmAccessExpr * acc)
    return acc;
 }
 
+/* f is an operator function defined in the compiled source (not declared in a header) and
+   every parameter is a class of a library header that is the class of its argument (or its
+   base class) */
+static bool lib_source_operator (CmmSimpleDecl * f, Sequence <CmmExpr *> & args)
+{
+   if (f == nullptr || cmm_lib_file (f->src_file) || f->template_decl != nullptr) return false;
+   CmmItemSect * params = nullptr;
+   for (CmmDeclarator * d = f->declarator; d != nullptr && params == nullptr; d = d->inner_declarator)
+      if (CmmFunctionDeclarator * fd = d->toFunctionDeclarator ()) params = fd->parameters;
+   CmmItem * p = params != nullptr ? params->first : nullptr;
+   for (int i = 0; i < args.size (); i ++, p = p->next)
+   {
+      CmmSimpleDecl * pd = p != nullptr ? p->toSimpleDecl () : nullptr;
+      if (pd == nullptr || pd->item_type == nullptr || is_pointer_type (pd->item_type)) return false;
+      CmmClass * pc = complete_class (class_of_type (pd->item_type));
+      CmmType * at = args.get (i) != nullptr ? args.get (i)->item_type : nullptr;
+      if (pc == nullptr || ! is_cpp_class (pc) || at == nullptr || is_pointer_type (at) || is_array_type (at)) return false;
+      CmmClass * ac = complete_class (class_of_type (at));
+      if (ac == nullptr) return false;
+      bool same = false;
+      for (int guard = 0; ac != nullptr && guard < 30 && ! same; guard ++)
+      {
+         if (ac == pc) same = true;
+         ac = complete_class (base_class (ac));
+      }
+      if (! same) return false;
+   }
+   return p == nullptr;
+}
+
 CmmExpr * OperatorLower::lower (CmmExpr * e)
 {
    if (e == nullptr) return e;
@@ -918,7 +967,22 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
    bool other = false;     // druhy operand je objekt (3 * p => operator_mul (3, p))
    for (int i = 0; i < rest.size (); i++)
       if (op_class (rest.get (i)) != nullptr) other = true;
-   if (cls == nullptr && ! other) return e;
+   // --lib-headers: an operator defined in the source for two objects of classes of headers
+   // (QDataStream & operator<< (QDataStream & s, const BMP_FILEHDR & bf) of qbmphandler.cpp,
+   // with no declaration in a header): the function of the source with these classes
+   bool lib_free = false;
+   if (cls == nullptr && ! other && cmm_lib_main != "" && e->toBinaryExpr () != nullptr && rest.size () == 1)
+   {
+      Sequence <CmmExpr *> both;
+      both.add (obj);
+      both.add (rest.get (0));
+      for (int i = 0; i < free_ops.size () && ! lib_free; i++)
+      {
+         CmmSimpleDecl * f = free_ops.get (i);
+         if (f->item_name == name && op_param_count (f) == 2 && lib_source_operator (f, both)) lib_free = true;
+      }
+   }
+   if (cls == nullptr && ! other && ! lib_free) return e;
 
    // metoda leve strany
    CmmSimpleDecl * fm = nullptr;
@@ -945,7 +1009,8 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
       {
          CmmSimpleDecl * f = free_ops.get (i);
          if (f->item_name != name || op_param_count (f) != all.size ()) continue;
-         int s = ov_score (f, all);
+         if (lib_free && ! lib_source_operator (f, all)) continue;
+         int s = lib_free ? 5 : ov_score (f, all);
          if (s > sf) { sf = s; ff = f; }
       }
    }
@@ -1418,11 +1483,42 @@ void parser_operator_decl (CmmSimpleDecl * d)
    if (member_class (d) != nullptr || d->method_implementation) parser_ops->name_ctor_params (d);
 }
 
+/* --lib-headers: operator<< (debug, vec.toList ()) - an operator called by its name with two
+   arguments (operator<< (QDebug, const QVector <T> &) of qdebug.h) is the expression a << b;
+   nullptr = another expression */
+static CmmExpr * lib_operator_call_expr (CmmExpr * e)
+{
+   CmmCallExpr * call = e->toCallExpr ();
+   if (cmm_lib_main == "" || call == nullptr || call->left == nullptr || call->left->kind != specialName) return nullptr;
+   string op = cpp_special_op (call->left->toSpecialFuction ());
+   if (op == "") return nullptr;
+   const CmmKind kinds [] = { shlExpr, shrExpr, eqExpr, neExpr, ltExpr, gtExpr, leExpr, geExpr, addExpr, subExpr, mulExpr, divExpr };
+   int found = -1;
+   for (int i = 0; i < 12 && found < 0; i ++)
+      if (cpp_kind_op (kinds [i]) == op) found = i;
+   if (found < 0) return nullptr;
+   CmmExpr * a = nullptr;
+   CmmExpr * b = nullptr;
+   int n = 0;
+   for (CmmItem * item = call->param_list != nullptr ? call->param_list->first : nullptr; item != nullptr; item = item->next, n ++)
+      if (n == 0) a = item->toExpr (); else if (n == 1) b = item->toExpr ();
+   if (n != 2 || a == nullptr || b == nullptr) return nullptr;
+   a->remove ();
+   b->remove ();
+   CmmBinaryExpr * be = new CmmBinaryExpr;
+   be->kind = kinds [found];
+   be->src_file = e->src_file; be->src_line = e->src_line; be->src_col = e->src_col;
+   be->left = a;
+   be->right = b;
+   return be;
+}
+
 CmmExpr * parser_operator_expr (CmmExpr * e, CmmSimpleDecl * cur_func)
 {
    if (e == nullptr) return e;
    if (parser_ops == nullptr) parser_operators_reset ();
    parser_ops->cur_func = cur_func;
+   if (CmmExpr * be = lib_operator_call_expr (e)) e = be;
    if (CmmCallExpr * call = e->toCallExpr ())
    {
       if (parser_ops->count > 0) parser_ops->explicit_call (call);
@@ -1981,6 +2077,7 @@ public:
       for (int i = 0; i < ops.size (); i++)
          if (CmmClass * cls = type_name (ops.get (i)) ? nullptr : op_class (ops.get (i)))
          {
+            if (cmm_lib_main != "" && lib_base_class (cls, 0)) continue;
             string msg = "No operator " + sym + " for class " + cls->item_name;
             if (e->kind == logAndExpr || e->kind == logOrExpr || e->kind == logNotExpr)
                msg += " (operator" + sym + " cannot be overloaded, declare a conversion operator bool ())";
@@ -2180,6 +2277,8 @@ public:
       CmmInitSimple * is = d->init->value->toInitSimple ();
       if (is == nullptr || is->inner_expr == nullptr) return;
       if (d->is_function || is_func_decl (d)) return;
+      // unsigned char data [13] = "NETSCAPE2.0"; - an array of characters of any sign from a text
+      if (is->inner_expr->kind == stringValue && is_array_type (d->item_type)) return;
       string m = mismatch (d->item_type, is->inner_expr);
       if (m != "") report (is->inner_expr, "Incompatible initialization of " + d->item_name + ": " + m);
    }
@@ -2233,6 +2332,17 @@ public:
       CmmSimpleDecl * f = called_decl (call);
       if (f == nullptr || ! (f->is_function || is_func_decl (f)) || is_ctor_decl (f)) return;
       if (cpp_is_function (f)) return;   // trida C++ (Qt): cpp_resolve
+      // the definition of a function with more overloads declared in a header of the library:
+      // the overload is chosen later (cpp-common.cc cpp_resolve_common)
+      if (cmm_lib_main != "" && member_class (f) == nullptr && f->item_context != nullptr && ! cmm_lib_file (f->src_file))
+      {
+         int others = 0;
+         for (int k = 0; k < f->item_context->item_list.size (); k ++)
+            if (CmmSimpleDecl * o = convSimpleDecl (f->item_context->item_list.get (k)))
+               if (o->item_name == f->item_name && o->is_function && o->template_decl == nullptr && cmm_lib_file (o->src_file))
+                  others ++;
+         if (others > 1) return;
+      }
       int args = 0;
       if (call->param_list != nullptr)
          for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)

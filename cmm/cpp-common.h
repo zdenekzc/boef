@@ -93,8 +93,10 @@ CmmExpr * strip_parens (CmmExpr * e);
 CmmEnumItem * cpp_enum_item (CmmExpr * e);
 CmmClass * cpp_ctor_class (CmmExpr * left);
 string cpp_decl_op (CmmSimpleDecl * f);
+bool cpp_has_arrow_op (CmmExpr * obj);   // obj->member with an object (QPointer <T>): its operator ->
 string cpp_special_op (CmmSpecialFuction * sf);   // operator of the name: "+", "="
 string cpp_kind_op (CmmKind k);
+CmmClass * cpp_new_class (CmmName * name);           // class of new T (also by a typedef)
 CppArg cpp_arg (CmmExpr * e);
 CppArg cpp_arg_compute (CmmExpr * e);
 int cpp_score (CppType & p, CppArg & a, bool convert);
@@ -121,6 +123,7 @@ CmmClass * cpp_root_class_common (CmmClass * cls);   // over classes of the sour
 CmmClass * cpp_lookup_class (CmmClass * cls);
 string cpp_class_attr (CmmClass * cls, string name);
 CmmSimpleDecl * cpp_overridden (CmmClass * base, CmmSimpleDecl * m);
+bool cpp_result_hidden (CmmSimpleDecl * f);   // the result through a hidden first argument (this is in rsi)
 void cpp_secondary_vptrs (CmmClass * base, Sequence <CmmClass *> & classes, Sequence <int> & offsets,
                           Sequence <int> & points);   // QPaintDevice v QWidget (atribut vptr)
 CmmSimpleDecl * cpp_select_score (Sequence <CmmSimpleDecl *> & cands, Sequence <CmmExpr *> & args, int & result_score);

@@ -64,6 +64,25 @@ do
          fi
       fi
    fi
+   # connect with a lambda expression in the way made for Qt 4 (a QObject with one slot,
+   # ../docs/lambda.md), forced with Qt 5: the same output
+   case $r in OK*)
+      if grep -q "cmm-qt4-connect" $src
+      then
+         rm -f $OUT/$p-qt4.o $OUT/$p-qt4.bin
+         if ! CMM_QT4_CONNECT=1 $CMM --lib-headers --lib-inline --mangle=itanium $QT_SYS --pasm $OUT/$p-qt4.asm $src > $OUT/$p-qt4.log 2>&1 || [ ! -f $OUT/$p-qt4.o ]
+         then r="FAIL  cmm, connect of Qt 4: $(grep -a -m1 ' error: \|^error: \|Signal' $OUT/$p-qt4.log | cut -c1-100)"
+         elif ! g++ -no-pie -Wl,--gc-sections $OUT/$p-qt4.o $OUT/cminirt.o $QT_BUILD/qt-inline.o $QT_LIBS -o $OUT/$p-qt4.bin -lm 2> $OUT/$p-qt4.link
+         then r="FAIL  link, connect of Qt 4: $(grep -m1 'undefined\|error' $OUT/$p-qt4.link | cut -c1-100)"
+         else
+            QT_QPA_PLATFORM=offscreen timeout 20 $OUT/$p-qt4.bin > $OUT/$p-qt4.out 2>&1; got=$?
+            if [ $got != $want ] || ! cmp -s $OUT/$p-qt4.out $OUT/$p.ref
+            then r="FAIL  connect of Qt 4: exit code $got, g++ $want, output (diff $OUT/$p-qt4.out $OUT/$p.ref)"
+            else r="$r, connect of Qt 4 too"
+            fi
+         fi
+      fi ;;
+   esac
    case $r in OK*) ok=$((ok+1)) ;; *) fail=$((fail+1)) ;; esac
    printf "  %-12s %s\n" $p "$r"
 done

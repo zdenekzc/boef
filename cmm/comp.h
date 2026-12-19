@@ -48,6 +48,7 @@ struct CmmDeferredBody
    bool init;                        // = hodnota polozky (ne telo)
    Sequence <CmmScope *> scopes;     // --lib-headers, body of a header read on demand: the scopes around the function
    CmmCompiler * owner;              // parser s tokeny tela (telo metody instance sablony na pozadani)
+   int app_unit = 0;                 // cmm --dcl: the top level declaration of a shared header the body belongs to
    CmmClass * inst;                  // nejvnejsi trida (instance) - nove instance pred ni
 };
 
@@ -158,6 +159,7 @@ public:
    void on_class (CmmClass * cls) override;
    void on_open_class (CmmClass * cls) override;
    void on_close_class (CmmClass * cls) override;
+   void on_start_class (CmmClass * cls) override;
    void on_member_initializer (CmmMemberInitializer * initializer) override;
 
    /* enumeration type */
@@ -188,6 +190,9 @@ public:
    void on_open_function_params (CmmFunctionDeclarator * decl) override;
    void on_close_function_params (CmmFunctionDeclarator * decl) override;
    Sequence <bool> params_scope;   // on_open_function_params otevrel rozsah tridy
+   Sequence <int> params_scope_outer;   // and the number of scopes of enclosing classes opened before it (A::B::f)
+   CmmScope * origin_outer_scope (CmmSimpleDecl * decl);   // class around the nested class of a method defined outside
+   Dictionary <CmmSimpleDecl *, bool> origin_outer_opened;   // on_open_function opened that scope
    CmmNamespace * reopened_namespace;   // on_namespace => on_open_namespace: znovu otevreny prostor jmen
 
    void search_original_method (CmmClass * above, CmmSimpleDecl * simple_item);
@@ -237,6 +242,7 @@ public:
    CmmSimpleDecl * tpl_function_instance (CmmSimpleDecl * pattern, Sequence <string> & args, CmmItem * before);
    bool tpl_unify (CmmType * pt, CmmType * at, string at_text, Sequence <string> & params, Dictionary <string, string> & bind, CmmTemplateName * leaf);
    bool tpl_call (CmmCallExpr * call, CmmItem * top);
+   bool tpl_value (CmmTemplateName * tn, CmmItem * top);
    bool tpl_exact_plain (CmmSimpleDecl * first, CmmCallExpr * call);   // bod 7.23
    Dictionary <string, string> tpl_fn_types;   // function types of template arguments => typedef names
    string tpl_call_arg_type (CmmExpr * e, CmmType * & at);   // type of an argument (also a temporary object)
@@ -251,6 +257,7 @@ public:
    bool tpl_class_specialization (CmmClass * cls);
    bool tpl_function_specialization (CmmSimpleDecl * decl, CmmDeclarator * declarator);
    void tpl_instantiate_functions (CmmDeclSect * list);
+   void tpl_bind_values (CmmDeclSect * list);   // f <T> as a value in the bodies read later (lib_lazy_run)
    bool use_ast_templates ();
    void tpl_instantiate_class (CmmTemplateName * tn);
    string tpl_instantiate_class_args (CmmClass * pattern, Sequence <string> & args);   // jmeno instance nebo ""
@@ -288,6 +295,7 @@ public:
    bool tpl_class_explicit (CmmClass * cls);
    bool tpl_function_explicit (CmmSimpleDecl * decl, CmmDeclarator * declarator);
    void tpl_explicit_mark (CmmDecl * inst);
+   void tpl_late_definitions ();                  // after parsing: instances of function templates defined after their calls
    void tpl_explicit_bodies ();                   // po parsovani: tela metod explicitnich instanci
    void tpl_extern_finish ();                     // po parsovani: extern template => bez tel
    CmmDeclSect * parse_nested (string text, string file_name, bool lazy = false);
@@ -300,8 +308,11 @@ public:
    bool constructor_node (CmmSimpleDecl * decl);
    bool is_deferred_body (CmmSimpleDecl * decl) override;   // cmm.g: telo preskocene
    void on_initializer (CmmSimpleDecl * decl) override;     // = hodnota polozky ve tride
-   void on_open_ctor_params (CmmConstructorDeclarator * decl) override { param_depth ++; }
-   void on_close_ctor_params (CmmConstructorDeclarator * decl) override { param_depth --; }
+   void on_open_ctor_params (CmmConstructorDeclarator * decl) override;
+   void on_close_ctor_params (CmmConstructorDeclarator * decl) override;
+   void on_open_constructor_declaration (CmmConstructorDecl * item) override;
+   void open_params_scope (CmmName * name);   // the scope of the class of A::B::f (...) for its parameters
+   CmmName * ctor_params_name = nullptr;      // the name of the constructor declaration being read
    int param_depth;                     // seznam parametru (funkce i konstruktoru)
    bool is_deferred_init (CmmSimpleDecl * decl) override;   // cmm.g: hodnota preskocena
    Dictionary <CmmSimpleDecl *, bool> deferred_init;
@@ -421,6 +432,22 @@ public:
    void convert_conversion_decl (CmmSimpleDecl * d);
    CmmDeclarator * fix_member_pointer (CmmDeclarator * top);   // int (T::*mf) (int) => int (*mf) (T *, int)   // operator T () => T operator_conv_<kod> ()
    void getToken () override;                  // cecko: posledni tokeny (functional_cast_context)
+   /* cmm --dcl (cmm-app.cc, docs/app-dcl.md): tokens of the shared headers are captured as text,
+      includes of headers that are already read are left out, #pragma cmm_app is a step of the
+      driver of an application */
+   void raw_token ();                          // CmmParser::getToken and the capture of the token
+   // tokens given back to raw_token (read ahead and then read again, with all the changes of getToken)
+   Sequence <int> rq_symbol; Sequence <int> rq_kind; Sequence <string> rq_txt; Sequence <string> rq_val;
+   Sequence <int> rq_sym; Sequence <int> rq_file; Sequence <int> rq_line; Sequence <int> rq_col;
+   int rq_pos;
+   void rq_add (int sym, TokenKind kind, string txt, char ch);   // a token made here, at the place of the current one
+   void rq_add_current ();
+   bool compound_literal ();                   // ( T [] ) { a, b } of C: __cm_literal_array ((T) 0, a, b)
+   string queryInclude (const string file_name) override;
+   bool customPragma (const string name) override;
+   int app_unit = 0;                           // nested parser (text of an instance): the declaration of the pattern
+   int nested_app_unit = 0;                    // ... for the next parse_nested
+   Sequence <int> pq_tag;                      // tokenTag of the tokens read ahead
    Sequence <string> tok_hist;                 // kruhovy zasobnik 16 tokenu
    Sequence <int> tok_syms;                    // symbols of the same tokens (<< and < have the same text)
    int recent_symbol (int back);               // 0 = current token
@@ -493,8 +520,34 @@ public:
    /* binary expression */
 
    void on_binary_expr (CmmExpr * e) override;
-   void on_new_expr (CmmExpr * & e) override;   // novy uzel vyrazu jednou (gram execute_on_new)
+   void on_new_expr (CmmExpr * & e) override;
+   CmmExpr * lower_new_array (CmmExpr * e);   // new T [n], delete [] p => templates of lib/cmm-containers.h
+   CmmExpr * lower_member_pointer (CmmExpr * e);   // & S::m, x .* pm => offsets, cm_member_at   // novy uzel vyrazu jednou (gram execute_on_new)
    bool in_template_pattern ();
+
+   /* lambda expressions (cmm.g lambda_expr, docs/lambda.md) */
+   int lambda_read = 0;                                     // lambda expressions that are being read
+   Sequence <int> lambda_base;                              // display.size () where each of them started
+   int lambda_count = 0;                                    // (of the root parser) classes made
+   CmmClass * lambda_cls = nullptr;                         // the expression that is analysed: class of this,
+   int lambda_func = 0;                                     // first scope of the function around it,
+   bool lambda_uses_this = false;                           // the body names a member of that class,
+   Sequence <CmmSimpleDecl *> lambda_vars;                  // local variables the body names
+   Sequence <CmmExpr *> lambda_refs;                        // and the places where it names them
+   Dictionary <CmmBasic *, string> lambda_prefix;           // texts for the names of the body
+   Dictionary <CmmBasic *, string> lambda_whole;
+   Dictionary <CmmDecl *, int> lambda_mode;                 // 1 copied, 2 referenced
+   CmmExpr * lambda_result = nullptr;                       // first return value of the body
+   void on_open_lambda (CmmLambdaExpr * le) override;
+   void on_lambda_parameters (CmmLambdaExpr * le) override;
+   void on_close_lambda (CmmLambdaExpr * le) override;
+   void on_lambda_value (CmmExpr * & e) override;
+   void lambda_scan (CmmBasic * b, int depth);
+   void lambda_name (CmmExpr * e);
+   CmmExpr * parse_nested_expr (string text, string file_name);
+   Dictionary <string, string> lambda_params;               // (root) class of a lambda expression: types of its parameters
+   Dictionary <string, string> lambda_connects;             // (root) class and signal: function that connects them
+   bool lambda_qt_connect (CmmCallExpr * call);
    CmmSimpleDecl * current_function ();
    bool in_cpp_extern ();
    bool in_extern_language ();
@@ -510,6 +563,22 @@ public:
    /* class Outer::Inner { ... } - definition of a nested class outside of the outer class */
    void on_class_qualifier (CmmClass * cls) override;
    Dictionary <CmmClass *, CmmScope *> class_outer;   // class => scope given by the qualifier
+   // struct { ... } x;  union U { ... } * p, q;  (not a member of a class, not in typedef): the
+   // name of the class is put before the declarators as a token - a declaration follows the class
+   void class_variable (CmmClass * cls);
+   string token_text ();                 // the text of the token (:: and not ":")
+   bool simple_type_keyword (int sym);   // unsigned, char, int, ... (getToken: const after them)
+   bool cpp_only_keyword (int sym);      // class, new, this, ... (raw_token: names in a source of C)
+   bool c_source_file (int inx);         // the file is a file of C (x.c)
+   bool type_word_before_cv ();          // the token is the name of a type that may have const after it
+   int decl_class_level;   // decl_class: the depth of class_stack of the class that is read, or -1
+   void decl_class ();
+   void on_decl_class (CmmDeclSpec * spec) override;
+   void on_const_class (CmmConstSpecifier * spec) override;
+   int class_var_count;                         // names of classes without a name
+   bool typedef_pending;                        // after the keyword typedef
+   Dictionary <CmmClass *, bool> class_typedef; // classes that are the type of a typedef
+   void on_open_typedef (CmmTypedef * decl) override;
    CmmScope * class_qualifier;                        // scope of the qualifier read so far
    bool lib_in_friend ();
    Dictionary <CmmClass *, bool> lib_skipped_spec;
@@ -521,6 +590,12 @@ public:
       at level 0 the tokens > and , end an argument and >> is read as > > */
    Sequence <int> angle_stack;
    bool angle_split;        // the second > of >> is the next token
+   int enum_tail;           // 1: } of an enum with a name was read, 2: the token after it is the next one
+   string enum_tail_name;   // (enum Mode { ... } mode; is read as enum Mode { ... }; Mode mode;)
+   bool enum_typedef;       // typedef enum ...
+   void on_start_enum (CmmEnum * decl) override;
+   void typedef_one (CmmTypedef * decl);   // one name of a typedef (on_typedef)
+   Dictionary <string, string> tpl_fn_typedefs;   // hidden typedefs of pointers to functions (tpl_arg_value)
    int lib_tpl_params = 0;  // library header: depth of < > of template <class A, class B> (class is a keyword there)
    /* library header: inline namespace N { ... } - the token after inline is read ahead; when it
       is not namespace, it is returned by the next getToken */
@@ -536,6 +611,23 @@ public:
    void pq_push ();              // current token to the end of the queue
    void pq_load (int inx);       // token of the queue becomes current
    int last_symbol;         // symbol of the previous token (track_token)
+   CmmClass * attr_class;   // class whose } is the current or the previous token (__cm_attribute__ after it)
+   int prev_raw_symbol;     // symbol of the previous token of raw_token
+   string attr_ident;       // the last name outside of [ ] (the variable of T name [n] __attribute__ ((aligned (N))))
+   int attr_brackets;       // ... the depth of [ ]
+   int prev_raw_file, prev_raw_line, prev_raw_col;   // place of the previous token of raw_token
+   Dictionary <string, long> attr_later;   // } of a class read ahead with packed / aligned (N) after it: place => 1 packed + 2 N
+   bool attr_weak, attr_ctor;   // __attribute__ ((weak)) / ((constructor)) read, for the function defined next (on_open_function)
+   #ifdef PYTHON_GRM
+      // (grm v Pythonu: parametr ma typ vytvoreneho objektu pravidla, gram: CmmExpr)
+      void on_cond_middle (CmmAssignmentExpr * expr) override { on_cond_middle_expr (expr); }
+   #else
+      void on_cond_middle (CmmExpr * expr) override { on_cond_middle_expr (expr); }
+   #endif
+   void on_cond_middle_expr (CmmExpr * expr);   // a ?: b of GNU
+   void on_init_list (CmmInitList * list) override;   // .name = value, [index] = value of C
+   void gcc_attribute ();   // __cm_attribute__ ((...)): packed, aligned (N) of a class
+   CmmClass * embed_pending;   // struct B; right after { of a struct of C (Plan 9): B is the base of the class that is opened next
    bool alignas_pending;    // alignas right after { of a class that is not open yet (on_open_class)
    bool template_keyword;   // X::template rebind <T> - the keyword was left out, the next name is a template
    bool inline_namespace;   // the namespace that is being read is inline: its names belong to the parent
@@ -544,6 +636,8 @@ public:
    bool angle_level ();     // the current token is directly in a template argument list
    void on_open_template_list (CmmTemplate * decl) override;
    void on_close_template_list (CmmTemplate * decl) override;
+   bool tpl_spec_for_args (CmmSimpleDecl * spec, CmmTemplateName * tn);   // template <> f (A *, const B *) for a call f <A, B> (...)
+   bool lib_value_context ();      // library header: T ( after = or return in a body
    bool lib_declarator_ahead ();   // T (* f) (...), T (C::* m) (...) after a type name
    void on_open_template_args (CmmTemplateArgSect * args) override;
    void on_close_template_args (CmmTemplateArgSect * args) override;
@@ -566,6 +660,8 @@ public:
    void lib_lazy_parse (CmmSimpleDecl * decl);
    void lib_lazy_body (CmmDeferredBody * d);
    bool lib_tpl_body_wanted (CmmSimpleDecl * decl);
+   bool lib_body_raw_forms ();   // new (p) T, p->~T () in the body at the current token
+   bool lib_raw_free_template;    // lib_keep_body: the body of a function template is kept as tokens
    bool lib_is_operator (CmmSimpleDecl * d);
    // methods of class templates defined outside of the class: their instances on demand (comp.cc)
    Sequence <CmmSimpleDecl *> lib_pend_defs;              // (root) the definition (pattern), nullptr: done
@@ -587,6 +683,8 @@ public:
    CmmExpr * lib_stream_function (string symbol, CmmExpr * a1, CmmExpr * a2, CmmBasic * where, CmmSimpleDecl * func);
    CmmExpr * lib_stream_operator (CmmBinaryExpr * b, CmmSimpleDecl * func);
    void lib_cond_object (CmmExpr * e, CmmSimpleDecl * func);          // c ? "text" : object => c ? T ("text") : object
+   CmmSimpleDecl * tpl_only_pattern = nullptr;   // tpl_call: the only pattern (an operator template)
+   CmmExpr * lib_template_operator (CmmExpr * e, CmmSimpleDecl * func);   // a < b: an operator template of a header (QPair)
    CmmExpr * lib_member_operator (CmmExpr * e, CmmSimpleDecl * func);   // a == b => a.compare (b) == 0 (std::string)   // s << list: instance of an operator template
    void lib_member_param_types (CmmSimpleDecl * f, CmmClass * cls);   // T::f (Mode m): types of the class
    void lib_member_statements (CmmClass * cls);   // library header: struct { ... } x; as a member
@@ -739,7 +837,7 @@ inline CmmExpr * valueParameter (CmmItem * param)
 
 /* helpers shared by comp-passes.cc and comp-lower.cc (comp.cc split, docs/refactoring.md R7) */
 CmmSimpleDecl * field_by_name (CmmClass * cls, string name);
-CmmType * int_literal_type (string text);
+// int_literal_type: type-rules.h
 
 CLOSE_NAMESPACE
 

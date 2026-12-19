@@ -72,19 +72,26 @@ long AsmModule::cpp_expr_bytes (CmmBasic * e)
       if (n->type1 != nullptr && n->type1->type_spec != nullptr && (n->type1->ptr == nullptr || n->type1->ptr->first == nullptr))
          if (CmmName * name = n->type1->type_spec->toName ())
          {
-            CmmClass * cls = complete_class (convClass (name->item_decl));
+            CmmClass * cls = cpp_new_class (name);
             if (is_cpp_class (cls))
             {
                Sequence <CmmExpr *> args;
                cpp_args (n->init_list, args);
                total = total + cpp_plan_temp_bytes (cpp_plan_ctor (cls, args));   // new T (...)
             }
+            else if (cls != nullptr && n->init_list != nullptr && n->init_list->first != nullptr)
+               total = total + cpp_ctor_param_bytes (cls);   // new T (...) of a class of the source
          }
    if (CmmCallExpr * call = e->toCallExpr ())
    {
       // funkce C-- s parametrem tridy C++ hodnotou: kopie argumentu (cpp_arg_addr)
       CmmSimpleDecl * f = called_decl (call);
       CmmItemSect * plist = f != nullptr ? params_of (f) : nullptr;
+      if (f != nullptr && ! cpp_is_function (f)) total = total + cpp_ref_param_bytes (f);
+      // T (a, b) - a temporary object of a class of the source
+      if (call->left != nullptr && (call->left->kind == simpleName || call->left->kind == compoundName))
+         if (CmmClass * tc = convClass (call->left->item_decl))
+            total = total + cpp_ctor_param_bytes (tc);
       if (plist != nullptr)
          for (CmmItem * p = plist->first; p != nullptr; p = p->next)
             if (CmmSimpleDecl * pd = p->toSimpleDecl ())
@@ -99,9 +106,12 @@ long AsmModule::cpp_expr_bytes (CmmBasic * e)
       if (plist == nullptr && cmm_lib_main != "")
          for (CmmItem * a = call->param_list != nullptr ? call->param_list->first : nullptr; a != nullptr; a = a->next)
             if (CmmExpr * ax = a->toExpr ())
+            {
+               total = total + 8;   // (the value of a QFlags <E> passed by its address: cpp_arg_addr_v)
                if (ax->item_type != nullptr && ! is_pointer_type (ax->item_type))
                   if (CmmClass * ac = class_of_type (ax->item_type))
                      if (is_cpp_class (ac)) total = total + cpp_class_bytes (ac);
+            }
       // default values of the arguments that the call leaves out (f () with const QString & s =
       // QString ()): the generator evaluates them at the call
       if (plist != nullptr && cmm_lib_main != "")
@@ -127,16 +137,57 @@ long AsmModule::cpp_expr_bytes (CmmBasic * e)
 }
 
 /* misto pro cele telo funkce: kazdy docasny objekt vlastni (bez opakovaneho pouziti) */
+/* --lib-headers: the temporary objects of the arguments of a function or a constructor of the
+   compiled source with parameters const T &, T a class of the library - an argument of another
+   type is converted by a constructor of T (cpp_arg_addr): the size of T for every such parameter */
+long AsmModule::cpp_ref_param_bytes (CmmSimpleDecl * f)
+{
+   long total = 0;
+   CmmItemSect * plist = f != nullptr && cmm_lib_main != "" ? params_of (f) : nullptr;
+   if (plist != nullptr)
+      for (CmmItem * p = plist->first; p != nullptr; p = p->next)
+         if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+         {
+            CmmClass * pc = class_of_type (pd->item_type);
+            if (pc != nullptr && is_cpp_class (pc) && is_ref_decl (pd))
+               total = total + cpp_class_bytes (complete_class (pc)) + 16;
+         }
+   return total;
+}
+
+/* the same for the constructors of a class of the source: the largest of them */
+long AsmModule::cpp_ctor_param_bytes (CmmClass * cls)
+{
+   long best = 0;
+   cls = complete_class (cls);
+   if (cls == nullptr || is_cpp_class (cls) || cmm_lib_main == "") return 0;
+   Sequence <CmmSimpleDecl *> ctors;
+   constructors (cls, ctors);
+   for (int i = 0; i < ctors.size (); i++)
+   {
+      long b = cpp_ref_param_bytes (ctors.get (i));
+      if (b > best) best = b;
+   }
+   return best;
+}
+
 long AsmModule::cpp_stat_bytes (CmmItem * stat)
 {
    if (stat == nullptr || cpp_classes.size () == 0) return 0;
    long total = cpp_expr_bytes (stat);
+   if (CmmSimpleDecl * sd = stat->toSimpleDecl ())
+      if (sd->construction_list.size () > 0 && ! sd->is_function)
+         total = total + cpp_ctor_param_bytes (class_of_type (sd->item_type));   // T x (Qt::black, ...) of a class of the source
    // lokalni objekty trid C++: konstruktor a jeho argumenty (T x = "text")
    if (CmmSimpleDecl * d = stat->toSimpleDecl ())
    {
       CmmClass * cls = class_of_type (d->item_type);
       if (static_object_array (d) != nullptr) total = total + object_array_bytes (d);
-      else if (cls != nullptr && is_cpp_class (cls) && ! is_ref_decl (d))
+      // (not a parameter without a name: the arguments of T x (y); are read as parameters of a
+      // function declarator - QChar status (zero); with a QLatin1Char zero asked for the
+      // constructor QLatin1Char () of a variable that does not exist)
+      else if (cls != nullptr && is_cpp_class (cls) && ! is_ref_decl (d) &&
+               ! (d->item_name == "" && d->declarator != nullptr && d->declarator->kind == emptyDeclarator))
       {
          Sequence <CmmExpr *> cons;
          for (int i = 0; i < d->construction_list.size (); i++) cons.add (d->construction_list.get (i));
@@ -335,6 +386,14 @@ void AsmModule::cpp_full_end (int mark, bool keep_result)
          desc_arg (cpp_live_desc [i]);
          rt_finish ("cm_drop", 2);
       }
+      else if (cpp_live_cls [i] != nullptr && ! is_cpp_class (complete_class (cpp_live_cls [i])))
+      {
+         // the result of a method of a class of a header that is an object of a class of the
+         // source (QRenderRule of QStyleSheetStyle::renderRule): its destructor of the unit
+         ObjLoc loc;
+         loc.mem = m;
+         destruct_object (loc, complete_class (cpp_live_cls [i]));
+      }
       else
       {
          a_lea (rdi, m);
@@ -485,7 +544,10 @@ void AsmModule::cpp_push_value (CppNode * n, int avail, Sequence <int> & kinds)
          real = true;   // ... (printf ("%g", x): an argument after the parameters has no type of a parameter)
    }
    a_push (rax); depth ++;
-   kinds.add (real ? 1 : 0);
+   // (a parameter float of a function of a library - tt_set_size (font, 13) of toaru/text.h, a
+   // QVector3D of Qt: single precision in its register, kind 3; a value is a double here)
+   bool single = real && n->ptype.kind == T_REAL && n->ptype.ptr == 0 && ! n->ptype.ref && n->ptype.base == "float";
+   kinds.add (single ? 3 : (real ? 1 : 0));
 }
 
 /* volani: self_off - this je docasny objekt / promenna v ramci (konstruktor), jinak n->self;
@@ -496,6 +558,9 @@ static long cpp_loc_off = 2;    // this is the object at cpp_self_loc (a global 
 
 void AsmModule::cpp_call_node (CppNode * n, long self_off, int avail)
 {
+   // the check of Q_OBJECT in qobject_cast <T> (reinterpret_cast <T> (0)->qt_check_for_QOBJECT_macro
+   // (* reinterpret_cast <T> (object)), an instance of a member template that has no code): nothing
+   if (n->kind == CN_CALL && n->symbol.find ("qt_check_for_QOBJECT_macro") != string::npos) { a_mov_ri (rax, 0); return; }
    Sequence <int> kinds;
    long sret_off = cpp_none_off;
    bool flags = n->kind == CN_CALL && n->res == CR_FLAGS;
@@ -592,6 +657,7 @@ void AsmModule::cpp_call_node (CppNode * n, long self_off, int avail)
          }
          break;
       case CR_REAL:
+         if (n->rtype.kind == T_REAL && n->rtype.ptr == 0 && n->rtype.base == "float") a_cvt_x (true, 0);   // a float result: to a double
          a_movq_rx (rax, 0);
          break;
       case CR_REF:
@@ -667,7 +733,7 @@ int AsmModule::cpp_load_args (Sequence <int> & kinds, int & nxmm)
    nxmm = 0;
    int nstack = 0;
    for (int i = 0; i < n; i++)
-      if (kinds [i] == 1 && nxmm < 8) regs.add (100 + nxmm ++);
+      if ((kinds [i] == 1 || kinds [i] == 3) && nxmm < 8) regs.add (100 + nxmm ++);
       else if (kinds [i] == 0 && ngp < 6) regs.add (PARAM_REGS [ngp ++]);
       else { regs.add (-1); nstack ++; }
    int pad = ((depth + nstack) % 2) != 0 ? 1 : 0;
@@ -686,7 +752,12 @@ int AsmModule::cpp_load_args (Sequence <int> & kinds, int & nxmm)
    for (int i = 0; i < n; i++)
    {
       Memory src = mem_reg (rsp); src.offset = 8 * below + 8 * (n - 1 - i);
-      if (regs [i] >= 100) { a_load (r11, src); a_movq_xr (regs [i] - 100, r11); }
+      if (regs [i] >= 100)
+      {
+         a_load (r11, src);
+         a_movq_xr (regs [i] - 100, r11);
+         if (kinds [i] == 3) a_cvt_x (false, regs [i] - 100);   // float: cvtsd2ss
+      }
       else if (regs [i] >= 0) a_load (regs [i], src);
    }
    return n + below;
@@ -1059,8 +1130,85 @@ void AsmModule::init_object_array (CmmSimpleDecl * d)
 /* argument funkce C-- pro parametr tridy C++ hodnotou (copy_cls): docasny objekt
    (vysledek volani) primo, jinak kopie kopirovacim konstruktorem do docasneho objektu
    (rusi volajici na konci vyrazu, volany parametr nerusi) - jako cpp_user_arg v c2c-cpp.cc */
-void AsmModule::cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, int r, int avail)
+/* A method of a class of the source that overrides a virtual method of its base of C++ is
+   called through the virtual table by code that follows the ABI of C++ (the methods of the
+   base, compiled in another unit: QCss::StyleSelector::basicSelectorMatches calls nodeNameEquals
+   (node, name) of QStyleSheetStyleSelector with the union NodePtr in a register). Such a method
+   takes its small objects of classes of C++ the same way, and the calls of it in the source give
+   them so. Only when every object parameter by value is of one integer eightbyte; QFlags <E>
+   stay as they are (cpp_flags_param). */
+bool AsmModule::src_abi_value (CmmClass * cls)
 {
+   cls = complete_class (cls);
+   if (cls == nullptr || ! is_cpp_class (cls) || cpp_nontrivial (cls)) return false;
+   long bytes = cpp_class_bytes (cls);
+   if (bytes <= 0 || bytes > 8) return false;
+   int ek [2];
+   return cpp_classify (cls, ek) == 1 && ek [0] != 1;
+}
+
+bool AsmModule::src_abi_method (CmmClass * cls, CmmSimpleDecl * f)
+{
+   if (cmm_lib_main == "" || cls == nullptr || f == nullptr || is_cpp_class (cls) || is_static_decl (f)) return false;
+   if (is_ctor_decl (f) || is_dtor_decl (f)) return false;
+   CmmClass * root = cpp_root_class_common (cls);
+   if (root == nullptr || cpp_overridden (root, f) == nullptr) return false;
+   bool any = false;
+   CmmItemSect * ps = params_of (f);
+   for (CmmItem * item = ps != nullptr ? ps->first : nullptr; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * p = item->toSimpleDecl ())
+      {
+         if (is_ref_decl (p) || p->item_type == nullptr || is_pointer_type (p->item_type) || is_array_type (p->item_type)) continue;
+         CmmClass * pc = class_of_type (p->item_type);
+         if (pc == nullptr || cpp_flags_param (p)) continue;
+         if (! src_abi_value (pc)) return false;
+         any = true;
+      }
+   return any;
+}
+
+void AsmModule::cpp_arg_addr_v (CmmExpr * arg, CmmClass * copy_cls, CmmClass * ref_cls, int r, int avail, long value_bytes)
+{
+   if (flags_value_args.contains (arg))
+   {
+      // QFlags <E> of Qt 4 for a function called through a pointer: the address of its value
+      gen (arg, rax, avail);
+      Memory sm = cpp_frame (cpp_alloc_bytes (8));
+      a_store (sm, rax);
+      a_lea (r, sm);
+      return;
+   }
+   cpp_arg_addr (arg, copy_cls, ref_cls, r, avail);
+   if (value_bytes > 0)
+   {
+      Memory m = mem_reg (r);
+      m.size = value_bytes == 1 ? 1 : value_bytes == 2 ? 2 : value_bytes <= 4 ? 4 : 8;
+      a_load (r, m);
+   }
+}
+
+void AsmModule::cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, CmmClass * ref_cls, int r, int avail)
+{
+   if (copy_cls == nullptr && ref_cls != nullptr)
+   {
+      // a function or a constructor of the compiled source with a parameter const T &, T a class
+      // of the library: a value that is not an object of the class is converted by a constructor
+      // of T (PenPrivate (Qt::black, ...) for const QBrush &, QLatin1String for const QString &)
+      CppArg ca = cpp_arg (arg);
+      bool other = ca.kind == A_INT || ca.kind == A_BOOL || ca.kind == A_REAL || ca.kind == A_STR;
+      if (ca.kind == A_OBJ && ca.cls != nullptr && is_cpp_class (ca.cls) &&
+          complete_class (ca.cls) != ref_cls && cpp_base_offset (complete_class (ca.cls), ref_cls) < 0)
+         other = true;
+      if (other)
+      {
+         CppType bp;
+         bp.kind = T_CLASS; bp.cls = ref_cls; bp.ref = true; bp.is_const = true;
+         CppNode * bn = cpp_plan_arg (bp, arg);
+         cpp_exec (bn, avail);
+         if (r != rax) a_mov_rr (r, rax);
+         return;
+      }
+   }
    if (copy_cls != nullptr && cmm_lib_main != "" && cpp_nontrivial (copy_cls))
    {
       // an argument for a parameter of the class by value, as a function of C++ gets it: a copy
@@ -1096,7 +1244,7 @@ bool AsmModule::cpp_new (CmmNewExpr * n, int t, int avail)
    if (cpp_classes.size () == 0 || n->type1 == nullptr || n->type1->type_spec == nullptr) return false;
    if (n->type1->ptr != nullptr && n->type1->ptr->first != nullptr) return false;
    CmmName * name = n->type1->type_spec->toName ();
-   CmmClass * cls = name != nullptr ? complete_class (convClass (name->item_decl)) : nullptr;
+   CmmClass * cls = cpp_new_class (name);
    if (! is_cpp_class (cls)) return false;
    Sequence <CmmExpr *> args;
    cpp_args (n->init_list, args);
@@ -1446,8 +1594,7 @@ void AsmModule::cpp_derived_thunks (CmmClass * cls)
          {
             if (! m->is_function || is_ctor_decl (m) || is_dtor_decl (m) || is_static_decl (m)) continue;
             if (cpp_overridden (sc [k], m) == nullptr) continue;
-            CppType rt = cpp_result_type (m);
-            bool sret = cpp_is_object (rt) && ! rt.ref && cpp_nontrivial (rt.cls);   // this az v rsi
+            bool sret = cpp_result_hidden (m);   // this az v rsi
             int l = cpp_thunk_label (cls->item_name + "_cm_b" + IntToStr (so [k]) + "_" + m->item_name);
             a_func_begin (l, label_text [l]);
             a_op_ri (OP_SUB, sret ? rsi : rdi, so [k]);
@@ -2059,7 +2206,10 @@ void AsmModule::code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym,
                Memory m = mem_reg (rcx); m.offset = loc.off;
                a_store (m, rax);
             }
-            else if (object && copy_init_field (field, init) != nullptr)
+            // (a member of a class of C++ - def (d) with a QFontDef in the constructor of
+            // QFontCache::Key: its copy constructor, also the implicit one, construct_object below;
+            // the bytes were copied and the counts of uses of its QStrings were wrong)
+            else if (object && ! is_cpp_class (complete_class (fc)) && copy_init_field (field, init) != nullptr)
             {
                CmmExpr * src = copy_init_field (field, init);
                count_expr (src);
@@ -2406,8 +2556,10 @@ void AsmModule::code_lib_thunks (Sequence <LibThunk *> & thunks)
       bool sret = false;
       if (th->decl != nullptr)
       {
-         CppType rt = cpp_result_type (th->decl);
-         sret = cpp_is_object (rt) && ! rt.ref && cpp_nontrivial (rt.cls);   // this is in rsi
+         // (also a trivial object returned in memory and QFlags <E> of Qt 4, returned by address
+         // here - Qt::Orientations QBoxLayout::expandingDirections () const called by its
+         // QLayoutItem: the thunk moved the place of the result, not this)
+         sret = cpp_result_hidden (th->decl);   // this is in rsi
       }
       func_local = false;
       func_weak = true;
@@ -2545,7 +2697,22 @@ bool AsmModule::implicit_dtor_parts (CmmClass * cls, Sequence <long> & offsets, 
       {
          long long acount = 0;
          CmmClass * ac = cpp_array_class (field->item_type, acount);
-         if (ac != nullptr && cpp_needs_dtor (ac)) return false;   // array of objects
+         if (ac != nullptr && cpp_needs_dtor (ac))
+         {
+            // an array of objects (QDockAreaLayoutInfo docks [4]): the elements from the last one
+            ac = complete_class (ac);
+            LibLayout * al = cpp_lib_layout (ac);
+            CmmSimpleDecl * ad = cpp_dtor (ac);
+            string asym = ad != nullptr ? cpp_symbol (ad) : cpp_special_symbol (ac, "D1Ev");
+            long aoff = l->field_offsets.contains (field) ? l->field_offsets.get (field) : -1;
+            if (! is_cpp_class (ac) || asym == "" || aoff < 0 || al == nullptr || al->state != LL_OK || acount <= 0) return false;
+            for (long long e = acount - 1; e >= 0; e --)
+            {
+               offsets.add (aoff + e * al->size);
+               symbols.add (asym);
+               classes.add (ad == nullptr ? ac : nullptr);
+            }
+         }
          continue;
       }
       fc = complete_class (fc);
@@ -2720,7 +2887,23 @@ bool AsmModule::implicit_ctor_parts (CmmClass * cls, Sequence <long> & base_offs
             {
                long long acount = 0;
                CmmClass * ac = cpp_array_class (field->item_type, acount);
-               if (ac != nullptr && cpp_needs_default_ctor (ac)) return false;   // array of objects
+               if (ac != nullptr && cpp_needs_default_ctor (ac))
+               {
+                  // an array of objects (QDockAreaLayoutInfo docks [4]): each element by its constructor
+                  ac = complete_class (ac);
+                  LibLayout * al = cpp_lib_layout (ac);
+                  if (! is_cpp_class (ac) || al == nullptr || al->state != LL_OK || acount <= 0 || field->init != nullptr) return false;
+                  CppNode * aplan = cpp_plan_ctor (ac, none);
+                  long aoff = l->field_offsets.contains (field) ? l->field_offsets.get (field) : -1;
+                  string avalues;
+                  if (aplan->symbol == "" || ! implicit_ctor_args (aplan, avalues) || aoff < 0) return false;
+                  for (long long e = 0; e < acount; e ++)
+                  {
+                     offsets.add (aoff + e * al->size);
+                     symbols.add (avalues + aplan->symbol);
+                  }
+                  continue;
+               }
                // a value in the class (T * p = nullptr; int n = -1;): constants only, stored by
                // code_implicit_ctors
                if (field->init != nullptr)
@@ -2939,7 +3122,7 @@ void AsmModule::code_lib_lazy ()
          ret_var = nullptr;
          depth = 0;
          lib_lazy_failed ++;
-         if (getenv ("CMM_LIB_VERBOSE") != nullptr) info ("function of a header not compiled (a call of the library): " + last_error_msg);
+         not_compiled ("function of a header " + sym + " (a call of the library): " + last_error_msg);
       }
    }
 }
@@ -2956,6 +3139,34 @@ bool AsmModule::lib_atomic_op (string symbol, int & op, int & bytes)
    // the std::atomic based Qt 5 classes below.
    if (symbol == "_ZN15QBasicAtomicInt3refEv") { op = 0; bytes = 4; return true; }
    if (symbol == "_ZN15QBasicAtomicInt5derefEv") { op = 1; bytes = 4; return true; }
+   // (the other operations of qatomic_x86_64.h of Qt 4 are inline assembly of gcc too:
+   // testAndSet... is lock cmpxchg, fetchAndAdd... lock xadd, fetchAndStore... xchg - for
+   // QBasicAtomicInt and for every QBasicAtomicPointer <T>, where the symbol ends with the
+   // name of the method and its parameters; Q_GLOBAL_STATIC uses testAndSetOrdered)
+   if (symbol.substr (0, 20) == "_ZN15QBasicAtomicInt")
+   {
+      string m = symbol.substr (20);
+      if (m == "17testAndSetOrderedEii" || m == "17testAndSetRelaxedEii" || m == "17testAndSetAcquireEii" || m == "17testAndSetReleaseEii")
+      { op = 5; bytes = 4; return true; }
+      if (m == "18fetchAndAddOrderedEi" || m == "18fetchAndAddRelaxedEi" || m == "18fetchAndAddAcquireEi" || m == "18fetchAndAddReleaseEi")
+      { op = 6; bytes = 4; return true; }
+      if (m == "20fetchAndStoreOrderedEi" || m == "20fetchAndStoreRelaxedEi" || m == "20fetchAndStoreAcquireEi" || m == "20fetchAndStoreReleaseEi")
+      { op = 7; bytes = 4; return true; }
+   }
+   if (symbol.substr (0, 25) == "_ZN19QBasicAtomicPointerI")
+   {
+      // (two parameters T *, T * - not testAndSetOrdered (T *, T *, T * &) of Qt 5, whose
+      // parameters end with a reference)
+      const char * tas [] = { "E17testAndSetOrderedEP", "E17testAndSetRelaxedEP", "E17testAndSetAcquireEP", "E17testAndSetReleaseEP" };
+      for (int k = 0; k < 4; k ++)
+      {
+         size_t pos = symbol.rfind (tas [k]);
+         if (pos != string::npos && symbol.find ('R', pos + strlen (tas [k])) == string::npos) { op = 5; bytes = 8; return true; }
+      }
+      const char * fas [] = { "E20fetchAndStoreOrderedEP", "E20fetchAndStoreRelaxedEP", "E20fetchAndStoreAcquireEP", "E20fetchAndStoreReleaseEP" };
+      for (int k = 0; k < 4; k ++)
+         if (symbol.rfind (fas [k]) != string::npos) { op = 7; bytes = 8; return true; }
+   }
 
    // QMapNode <K, V>::destroySubTree () for a key and a value without destructors (int, pointers):
    // callDestructorIfNecessary and doDestroySubTree (std::false_type) do nothing - the choice is
@@ -3049,8 +3260,8 @@ void AsmModule::code_lib_atomics ()
    }
 }
 
-/* new (p) T (x) of the text of an instance of a template (written as ((T *) (p))->__cm_construct (x),
-   dump.cc): the constructor of T for the object at p; the value is p */
+/* new (p) T (x) (the parser and the text of an instance of a template write it as
+   ((T *) (p))->__cm_construct (x)): the constructor of T for the object at p; the value is p */
 bool AsmModule::lib_placement_new (CmmCallExpr * call, int t, int avail)
 {
    if (call->left != nullptr)
@@ -3059,9 +3270,35 @@ bool AsmModule::lib_placement_new (CmmCallExpr * call, int t, int avail)
              get_simple_name (ca->field_name) == "__cm_construct" && ca->left != nullptr && ca->kind == ptrFieldExpr)
          {
             CmmClass * cc = complete_class (class_of_ptr (ca->left->item_type));
+            // new (p) T (other); new (p) T; with a type that is no class (T named by a typedef of a
+            // pointer to a function - a method of QList <QtPluginInstanceFunction>): the value is
+            // stored at p (zero without an argument)
+            if (cc == nullptr)
+               if (CmmType * et = elem_type (ca->left->item_type))
+                  if (class_of_type (et) == nullptr && ! is_real_type (et) && ! is_aggregate (et))
+                  {
+                     CmmExpr * src = nullptr;
+                     int sn = 0;
+                     if (call->param_list != nullptr)
+                        for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next, sn ++) src = a->toExpr ();
+                     if (sn == 0 || (sn == 1 && src != nullptr))
+                     {
+                        count_expr (ca->left);
+                        if (src != nullptr) count_expr (src);
+                        gen (ca->left, rax, avail | CALLER);
+                        a_push (rax); depth ++;
+                        if (src != nullptr) gen (src, rax, avail | CALLER);
+                        else a_mov_ri (rax, 0);
+                        a_mov_rr (r11, rax);
+                        a_pop (rax); depth --;
+                        store (mem_reg (rax), r11, et);
+                        if (t != rax) a_mov_rr (t, rax);
+                        return true;
+                     }
+                  }
             // new (p) T (other) of a class of the source without a constructor (a method of
             // QList <UsageInfo>): a copy of the object at p
-            if (cc != nullptr && ! is_cpp_class (cc) && cmm_imacros != "" && ! needs_ctor (cc) && call->param_list != nullptr &&
+            if (cc != nullptr && ! is_cpp_class (cc) && ! needs_ctor (cc) && call->param_list != nullptr &&
                 call->param_list->first != nullptr && call->param_list->first->next == nullptr)
                if (CmmExpr * src = call->param_list->first->toExpr ())
                   if (src->item_type != nullptr && ! is_pointer_type (src->item_type) &&
@@ -3082,6 +3319,53 @@ bool AsmModule::lib_placement_new (CmmCallExpr * call, int t, int avail)
                      if (t != rax) a_mov_rr (t, rax);
                      return true;
                   }
+            // new (p) T (other) of a class of the source with constructors, none of them the copy
+            // constructor (a method of QList <QModifKeyName>): a copy of the object, member by member
+            if (cc != nullptr && ! is_cpp_class (cc) && needs_ctor (cc) && user_copy_ctor (cc) == nullptr &&
+                call->param_list != nullptr && call->param_list->first != nullptr && call->param_list->first->next == nullptr)
+               if (CmmExpr * src = call->param_list->first->toExpr ())
+                  if (src->item_type != nullptr && ! is_pointer_type (src->item_type) &&
+                      complete_class (class_of_type (src->item_type)) == cc)
+                  {
+                     int rp = pick (avail & CALLEE, -1);
+                     int rs = rp >= 0 ? pick (avail & CALLEE & ~ bit (rp), -1) : -1;
+                     int tmp = rs >= 0 ? pick (avail & ~ bit (rp) & ~ bit (rs), -1) : -1;
+                     if (rp < 0 || rs < 0 || tmp < 0) fail ("No register available (placement new)");
+                     count_expr (ca->left);
+                     count_expr (src);
+                     gen (ca->left, rp, avail);
+                     gen_addr (src, rs, avail & ~ bit (rp));
+                     copy_value (rp, rs, cc, tmp);
+                     if (t != rp) a_mov_rr (t, rp);
+                     return true;
+                  }
+            // new (p) T; new (p) T (a, b) of a class of the source (QVector <QWizardField>::realloc,
+            // QVarLengthArray <QT_PointF>): its constructor for the object at p, nothing for a
+            // class without constructors and without arguments
+            if (cc != nullptr && ! is_cpp_class (cc))
+            {
+               Sequence <CmmExpr *> sargs;
+               if (call->param_list != nullptr)
+                  for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next)
+                     if (CmmExpr * x = a->toExpr ()) sargs.add (x);
+               if (needs_ctor (cc) || sargs.size () == 0)
+               {
+                  int rp = pick (avail & CALLEE, -1);
+                  if (rp < 0) fail ("No register available (placement new)");
+                  count_expr (ca->left);
+                  for (int i = 0; i < sargs.size (); i ++) count_expr (sargs.get (i));
+                  gen (ca->left, rp, avail);
+                  if (needs_ctor (cc))
+                  {
+                     SelfArg pself;
+                     pself.mode = SELF_REG;
+                     pself.reg = rp;
+                     call_ctor (cc, pself, sargs, call, nullptr, avail & ~ bit (rp));
+                  }
+                  if (t != rp) a_mov_rr (t, rp);
+                  return true;
+               }
+            }
             if (cc == nullptr || ! is_cpp_class (cc)) fail ("Placement new: the class of the object is not known");
             Sequence <CmmExpr *> cargs;
             if (call->param_list != nullptr)
@@ -3108,6 +3392,15 @@ bool AsmModule::lib_placement_new (CmmCallExpr * call, int t, int avail)
                a_load (rdx, rm);
                copy_object (rdx, rax, cpp_class_exact (cc), r11);
                a_mov_rr (rax, rdx);
+               cpp_full_end (mark, true);
+               if (t != rax) a_mov_rr (t, rax);
+               return true;
+            }
+            if (n->symbol == "" && cargs.size () == 0)
+            {
+               // new (p) T; of a class without constructors (a struct of C: QLayoutStruct,
+               // HB_GlyphAttributes in QVector <T>::realloc, QVarLengthArray): only the place
+               gen (ca->left, rax, avail | CALLER);
                cpp_full_end (mark, true);
                if (t != rax) a_mov_rr (t, rax);
                return true;

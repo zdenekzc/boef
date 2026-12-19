@@ -19,6 +19,9 @@
 #include "dump.h" /* cecko: --dump-decl, --dump-ast (vypisy vnitrniho stavu) */
 #include "cpp-lib.h" /* --lib-symbols */
 #include "cmm-front.h" /* text programu: jednotka, sablony, vyjimky (cmm_parse_source) */
+// --toaru-exe: the static linker of pasm for ToaruOS (../asm/pasmlib.h, libpasm.a)
+extern "C" int PasmLink (const char * out, const char * const * inputs, int count, char * msg, int msg_size);
+#include "cmm-app.h"   /* cmm --dcl: several sources of an application in one run */
 #include "sem-types.h" /* CMM_CHECK_TYPES: semanticke typy (bod 7) */
 
 OPEN_NAMESPACE
@@ -127,6 +130,11 @@ static void usage ()
    err_putln ("                              host compiler (g++ -std=c++11 -dM -E -x c++ /dev/null), for the real libstdc++");
    err_putln ("  --lib-inline                with --lib-headers and --pasm: also the inline functions of the library headers (not only of");
    err_putln ("                              the headers of the program) are compiled by cmm when it can, others stay calls of the library");
+   err_putln ("  --dcl FILENAME SOURCES...   an application: the headers of the libraries are read once for all the sources,");
+   err_putln ("                              the used declarations are kept in FILENAME for the next run (docs/app-dcl.md)");
+   err_putln ("  --dcl-dir DIR               ... directory of the outputs X.asm, X.uses, X.log (default .)");
+   err_putln ("  --dcl-jobs N                ... N sources are compiled at the same time (default 1)");
+   err_putln ("  --dcl-full                  ... the headers are read, FILENAME is written again");
    err_putln ("  --lib-uses FILENAME         with --lib-headers and --pasm: what the unit needs from g++ - files, called functions");
    err_putln ("                              of C++; lib-support.py makes one file of support code for g++ from the files of all");
    err_putln ("                              units (inline functions of the headers, instances of templates)");
@@ -138,6 +146,8 @@ static void usage ()
    err_putln ("                              and write the declarations of the library headers (-isystem) it uses");
    err_putln ("  --c2py FILENAME             c2py.cc: preklad do Pythonu (experiment)");
    err_putln ("  --pasm FILENAME.asm         instr-pasm.cc: seznam instrukci pro pasm (../asm/asmlist.h) => .asm, .o, .lst");
+   err_putln ("  --toaru-exe FILENAME        --pasm and the link for ToaruOS (crt0.o, crti.o, libc.a, crtn.o of --toaru-lib DIR,");
+   err_putln ("                              default /lib; a source that is not .c also --toaru-rt FILE, default toaru/cminirt.o)");
    err_putln ("  --basic                     basic.cc: interpret (strom programu), spusti main");
    err_putln ("  --rc-string                 std::string jako trida C-- nad cm_string (lib/cmm-string-rc.h, vychozi)");
    err_putln ("  --plain-string              std::string jako trida s vlastnim polem znaku (lib/cmm-string.h)");
@@ -235,9 +245,16 @@ static int cmm_run (int argc, char * argv [])
       }
 
       string pasm_name;
+      string dcl_name = "";              // --dcl FILE (cmm-app.cc)
+      string dcl_dir = ".";
+      bool dcl_full = false;
+      Sequence <string> app_sources;
       string py_name;       // --c2py
       string lowered_name;  // --dump-lowered
       string uses_name;     // --uses
+      string toaru_exe;           // --toaru-exe
+      string toaru_lib = "/lib";  // --toaru-lib
+      string toaru_rt;            // --toaru-rt
       bool lib_headers = false;   // --lib-headers
       string lib_symbols_name;   // --lib-symbols
       string lib_classes_name;   // --lib-classes
@@ -271,11 +288,31 @@ static int cmm_run (int argc, char * argv [])
          else if (txt == "-imacros")
             cmm_imacros = next_option (i, argc, argv);   // macros of the host compiler (real libstdc++)
 
+         else if (txt == "--pic")
+         {
+            // an object for a shared library: also the global variables this unit defines are read
+            // and written through the global offset table (a program linked before has its own
+            // copy of optind, environ - R_X86_64_COPY), a weak function is called by its symbol
+            cmm_pic = true;
+            cmm_far_externs = true;
+         }
+
+         else if (txt == "--far-externs")
+            cmm_far_externs = true;   // (a module of the kernel of ToaruOS: R_X86_64_GOTPCREL, not PC32)
+
          else if (txt == "--lib-inline")
             cmm_lib_inline_all = true;
 
          else if (txt == "--lib-uses")
             cmm_lib_uses = next_option (i, argc, argv);
+         else if (txt == "--dcl")
+            dcl_name = next_option (i, argc, argv);   // an application: several sources, used declarations of the headers
+         else if (txt == "--dcl-dir")
+            dcl_dir = next_option (i, argc, argv);    // ... directory of X.asm, X.uses, X.log of the sources
+         else if (txt == "--dcl-jobs")
+            cmm_app_jobs = atoi (next_option (i, argc, argv).c_str ());   // ... sources compiled at the same time
+         else if (txt == "--dcl-full")
+            dcl_full = true;                          // ... the headers are read (the file is written again)
 
          else if (txt == "--lib-symbols")
             lib_symbols_name = next_option (i, argc, argv);
@@ -298,6 +335,19 @@ static int cmm_run (int argc, char * argv [])
 
          else if (txt == "--pasm")
             pasm_name = next_option (i, argc, argv);
+
+         // --toaru-exe OUT: a source of C compiled for ToaruOS and linked by the static linker
+         // of pasm (PasmLink) with crt0.o, crti.o, libc.a, crtn.o of --toaru-lib DIR (/lib)
+         else if (txt == "--toaru-exe")
+            toaru_exe = next_option (i, argc, argv);
+
+         else if (txt == "--toaru-lib")
+            toaru_lib = next_option (i, argc, argv);
+
+         // --toaru-rt FILE: the runtime of C-- (cminirt.o compiled for ToaruOS), linked to a
+         // program that is not a source of C (default: toaru/cminirt.o beside cmm)
+         else if (txt == "--toaru-rt")
+            toaru_rt = next_option (i, argc, argv);
 
          else if (txt == "--lower-lifetime")
             want_lower_lifetime = true;
@@ -357,13 +407,15 @@ static int cmm_run (int argc, char * argv [])
             cmm_wide_int = true;   // mezivysledky int 64bitove (pasm, basic)
          else if (txt == "--basic")
             basic = true;
+
          else
          {
             if (txt[0] == '-')
                error ("Unknown option");
-            if (inp_name != "")
+            if (inp_name != "" && dcl_name == "")
                error ("Input file name already defined");
             inp_name = txt;
+            app_sources.add (txt);   // (--dcl: before the sources)
          }
       }
 
@@ -374,10 +426,17 @@ static int cmm_run (int argc, char * argv [])
       }
 
       if (ti_name != "") inp_name = ti_source (ti_name);   // --instances: zdroj z hlavicek a instanci
+      bool toaru_c = false;       // --toaru-exe: the source is a source of C
+      if (toaru_exe != "")
+      {
+         toaru_c = inp_name.length () > 2 && inp_name.substr (inp_name.length () - 2) == ".c";
+         if (toaru_c) lib_headers = true;   // (another source is C--: its own headers, the runtime cminirt)
+         if (pasm_name == "") pasm_name = toaru_exe + ".asm";
+      }
       if (lib_headers)
       {
          // every included file is a library header (the source of a library is compiled)
-         cmm_lib_main = inp_name;
+         cmm_lib_main = dcl_name != "" ? cmm_app_main_name : inp_name;
          // the alternative tokens of C++ (if (a >= 1 and a <= n)): keywords there, names in C--
          defines.add ("and=&&"); defines.add ("or=||"); defines.add ("not=!"); defines.add ("not_eq=!=");
          defines.add ("bitand=&"); defines.add ("bitor=|"); defines.add ("xor=^"); defines.add ("compl=~");
@@ -389,8 +448,8 @@ static int cmm_run (int argc, char * argv [])
 
       if (want_lower_lifetime && ! dump.any ())
          error ("--lower-lifetime is only for --dump-ast / --dump-decl (step 2a: no backend reads CmmDestroyStat yet)");
-      if (pasm_name == "" && py_name == "" && ! basic && ! dump.any () && lowered_name == "" && uses_name == "" && lib_symbols_name == "" && lib_classes_name == "")
-         error ("Missing output: --c2py FILENAME, --pasm FILENAME.asm, --basic (or --dump-decl, --dump-ast, --dump-lowered)");
+      if (dcl_name == "" && pasm_name == "" && py_name == "" && ! basic && ! dump.any () && lowered_name == "" && uses_name == "" && lib_symbols_name == "" && lib_classes_name == "")
+         error ("Missing output: --c2py FILENAME, --pasm FILENAME.asm, --toaru-exe FILENAME, --basic (or --dump-decl, --dump-ast, --dump-lowered)");
       {
          // nahradni hlavicky C-- (adresar include vedle cmm.bin) - systemove
          string self = argv [0];
@@ -411,8 +470,30 @@ static int cmm_run (int argc, char * argv [])
          if (getenv ("CMM_WEAK") != nullptr) cmm_weak_instances = true;
          if (getenv ("CMM_MANGLE") != nullptr) cmm_mangle_itanium = string (getenv ("CMM_MANGLE")) == "itanium";
          cmm_sys_include = sys_dir + "/";
-         CmmInitCompiler * parser = new_parser (incl_dirs, defines, sys_dir);
-         CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, inp_name, basic);
+         CmmInitCompiler * parser = nullptr;
+         CmmDeclSect * decl_list = nullptr;
+         if (dcl_name != "")
+         {
+            // an application (cmm-app.cc): this process reads the headers, a copy of it is made
+            // for every source - the call returns in the copies, the code below is run for one source
+            if (! lib_headers || pasm_name != "") error ("--dcl: with --lib-headers, without --pasm (X.asm for every source, --dcl-dir)");
+            string signature = "";
+            for (int k = 1; k < argc; k ++)
+            {
+               string a = argv [k];
+               if (a == "--dcl-full" || app_sources.contains (a)) continue;
+               if (a == "--dcl" || a == "--dcl-dir" || a == "--dcl-jobs") { k ++; continue; }
+               signature = signature + a + " ";
+            }
+            decl_list = cmm_app_parse (parser, app_sources, dcl_name, dcl_dir, incl_dirs, defines, sys_dir, signature, dcl_full);
+            inp_name = cmm_app_source ();
+            pasm_name = cmm_app_output (".asm");
+         }
+         else
+         {
+            parser = new_parser (incl_dirs, defines, sys_dir);
+            decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, inp_name, basic);
+         }
          cmm_lib_report ();   // -isystem: summary of the library headers
          if (lib_symbols_name != "") cpp_lib_symbols_write (decl_list, lib_symbols_name);
          if (lib_classes_name != "") cpp_lib_classes_write (decl_list, lib_classes_name);
@@ -444,6 +525,28 @@ static int cmm_run (int argc, char * argv [])
             product.store ();
          }
          if (pasm_name != "") { pasm_compile (decl_list, pasm_name, sys_dir); cmm_time ("gen-pasm"); }
+         if (toaru_exe != "")
+         {
+            string obj = pasm_name;
+            if (obj.length () > 4 && obj.substr (obj.length () - 4) == ".asm") obj = obj.substr (0, obj.length () - 4);
+            obj = obj + ".o";
+            string f0 = toaru_lib + "/crt0.o", f1 = toaru_lib + "/crti.o", f3 = toaru_lib + "/libc.a", f4 = toaru_lib + "/crtn.o";
+            string rt = toaru_rt;
+            if (rt == "")
+            {
+               string self = argv [0];
+               string::size_type slash = self.rfind ('/');
+               rt = (slash == string::npos ? string (".") : self.substr (0, slash)) + "/toaru/cminirt.o";
+            }
+            const char * inputs [6] = { f0.c_str (), f1.c_str (), obj.c_str (), f3.c_str (), f4.c_str (), nullptr };
+            int count = 5;
+            if (! toaru_c) { inputs [3] = rt.c_str (); inputs [4] = f3.c_str (); inputs [5] = f4.c_str (); count = 6; }
+            char link_msg [512];
+            link_msg [0] = 0;
+            if (PasmLink (toaru_exe.c_str (), inputs, count, link_msg, sizeof (link_msg)) != 0)
+               error (string (link_msg [0] != 0 ? link_msg : "link: failed"));
+            cmm_time ("link-toaru");
+         }
          if (basic) err_code = (int) basic_run (decl_list, sys_dir);   // navratovy kod = vysledek main
       }
    }
@@ -457,6 +560,7 @@ static int cmm_run (int argc, char * argv [])
 
    if (err_code == 0)
       show_info ("O.K.");
+   cmm_app_finish (err_code);   // --dcl: the process of one source ends here
 
    clearFileNames (); // to prevent strange errors during cleanup
 

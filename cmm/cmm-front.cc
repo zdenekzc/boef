@@ -2,6 +2,7 @@
    for ( : ) nad tridou, vyjimky (exc_lower), --plain-classes (cls_lower), pak parser;
    sablony rozviji parser v AST (comp.cc tpl_instantiate_class, tpl_instantiate_functions). */
 
+#include <time.h>
 #include "std.h"
 #include "str.h"
 #include "conv.h"
@@ -70,6 +71,15 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       }
       // (the name of the function in a message - qWarning (...) of Qt, assert (...) of glibc: not
       // known to the lexer)
+      {
+         // __DATE__ ("Dec 19 2026") and __TIME__ ("09:07:31") of the compilation
+         time_t now = time (nullptr);
+         char date_text [40], time_text [40];
+         strftime (date_text, sizeof (date_text), "\"%b %e %Y\"", localtime (& now));
+         strftime (time_text, sizeof (time_text), "\"%H:%M:%S\"", localtime (& now));
+         parser->symbols.defineSymbol ("__DATE__", date_text);
+         parser->symbols.defineSymbol ("__TIME__", time_text);
+      }
       parser->symbols.defineSymbol ("__PRETTY_FUNCTION__", "\"\"");
       parser->symbols.defineSymbol ("__FUNCTION__", "\"\"");
       parser->symbols.defineSymbol ("__extension__", "");
@@ -108,6 +118,32 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
    parser->symbols.defineSymbol ("__cplusplus", "201103L");   // C-- je podmnozina C++ (#ifdef __cplusplus v hlavickach)
    parser->symbols.defineSymbolWithParams ("__attribute", "x", "");    // (libstdc++: _GLIBCXX_ABI_TAG_CXX11 is __attribute ((__abi_tag__ ("cxx11"))))
    parser->symbols.defineSymbolWithParams ("__attribute__", "x", "");   // atributy GNU se vynechaji (Qt 2: qDebug (...) __attribute__ ((format ...)))
+   // va_start / va_arg / va_end of <stdarg.h> of gcc (library headers): the va_list is a pointer to
+   // the va_list of the ABI that the function with ... keeps in its frame (gen_va of instr-asm.cc)
+   if (cmm_lib_dirs.size () > 0)
+   {
+      parser->symbols.defineSymbol ("__builtin_va_list", "void *");
+      parser->symbols.defineSymbolWithParams ("__builtin_va_start", "v,l", "((v) = __cm_va_start ())");
+      parser->symbols.defineSymbolWithParams ("__builtin_c23_va_start", "v", "((v) = __cm_va_start ())");
+      parser->symbols.defineSymbolWithParams ("__builtin_va_arg", "v,T", "(* (T *) __cm_va_arg_addr (v, (T *) 0))");
+      parser->symbols.defineSymbolWithParams ("__builtin_va_end", "v", "((void) 0)");
+      parser->symbols.defineSymbolWithParams ("__builtin_va_copy", "d,s", "((d) = (s))");   // (the same va_list: not a copy)
+      // HUGE_VAL, INFINITY, NAN of <math.h> of glibc (qvalidator.cpp, qpainterpath.cpp): constants
+      // (a value too large for a double is the infinity), also in the value of a global variable
+      parser->symbols.defineSymbolWithParams ("__builtin_huge_val", "()", "(1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_huge_valf", "()", "((float) 1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_huge_vall", "()", "((long double) 1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_inf", "()", "(1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_inff", "()", "((float) 1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_infl", "()", "((long double) 1e10000)");
+      parser->symbols.defineSymbolWithParams ("__builtin_nan", "s", "(0.0 / 0.0)");
+      parser->symbols.defineSymbolWithParams ("__builtin_nanf", "s", "((float) (0.0 / 0.0))");
+      parser->symbols.defineSymbolWithParams ("__builtin_nanl", "s", "((long double) (0.0 / 0.0))");
+      // offsetof of <stddef.h> of gcc; the frame of the function (rbp) and its return address
+      parser->symbols.defineSymbolWithParams ("__builtin_offsetof", "T,m", "((unsigned long) & ((T *) 0)->m)");
+      // (the place is never reached: no code)
+      parser->symbols.defineSymbolWithParams ("__builtin_unreachable", "()", "((void) 0)");
+   }
    if (cmm_wide_int) parser->symbols.defineSymbol ("__CMM_WIDE_INT__", "1");
    parser->symbols.defineSymbol ("__CMM_PLAIN_STRING__", "1");   // string je trida C-- (lib/cmm-containers.h), include/string je prazdna
    if (cmm_rc_string) parser->symbols.defineSymbol ("__CMM_RC_STRING__", "1");   // lib/cmm-string-rc.h
@@ -208,21 +244,14 @@ string read_source (string name)
    return result;
 }
 
-/* text programu inp_name => deklarace (parser je pripraveny: new_parser nebo setup_parser);
-   basic: interpret neumi vyjimky */
-CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequence <string> & defines,
-                                string sys_dir, string inp_name, bool basic)
+/* The text of the source inp_name after the passes over the text (for ( : ), exceptions,
+   --plain-classes); rewritten: the text differs from the file. first: the parser that the
+   passes ask about the types of the program. (A part of cmm_parse_source until 2026-12-16;
+   cmm --dcl, cmm-app.cc, reads the text of a source in a process that already has the headers.) */
+string cmm_source_text (TplParser * first, string inp_name, bool basic, bool & rewritten)
 {
-   // sablony v hlavnim souboru: rozvinuti v textu (cmm-classes.cc), funkcni sablony
-   // potrebuji typy argumentu volani z prvniho pruchodu (CmmTplParser)
-   cmm_time (nullptr);
    string source = read_source (inp_name);
-   bool rewritten = false;   // text upraven (for ( : ), vyjimky) => parser cte source
-   CmmTplParser first;
-   first.incl_dirs = &incl_dirs;
-   first.defines = &defines;
-   first.sys_dir = sys_dir;
-   first.inp_name = inp_name;
+   rewritten = false;   // text upraven (for ( : ), vyjimky) => parser cte source
    // sablony: v AST (comp.cc tpl_instantiate_class), textove rozvinuti tpl_expand smazano 2026-12-06
    // for (x : s) nad tridou se size () a operator [] (i Sequence z lib/cmm-containers.h)
    if (! cmm_tolerant && range_check (source))
@@ -230,7 +259,7 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
       string r_err = "";
       int r_line = 0;
       int r_col = 0;
-      source = range_lower (source, &first, r_err, r_line, r_col);
+      source = range_lower (source, first, r_err, r_line, r_col);
       if (r_err != "") error (r_err, inp_name, r_line, r_col);
       rewritten = true;
       cmm_time ("range-for");
@@ -247,7 +276,7 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
       string exc_err = "";
       int exc_line = 0;
       int exc_col = 0;
-      source = exc_lower (source, &first, exc_err, exc_line, exc_col);
+      source = exc_lower (source, first, exc_err, exc_line, exc_col);
       if (exc_err != "") error (exc_err, inp_name, exc_line, exc_col);
       rewritten = true;
       cmm_time ("exceptions");
@@ -258,11 +287,66 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
       string c_err = "";
       int c_line = 0;
       int c_col = 0;
-      string lowered = cls_lower (source, &first, c_err, c_line, c_col);
+      string lowered = cls_lower (source, first, c_err, c_line, c_col);
       if (c_err != "") error (c_err, inp_name, c_line, c_col);
       if (lowered != source) { source = lowered; rewritten = true; }
    }
    if (rewritten && getenv ("CMM_TEMPLATE_TEXT") != nullptr) printf ("%s", source.c_str ());
+   return source;
+}
+
+/* the declarations are read: instances of templates, bodies read on demand, the checks of the
+   parser (the end of cmm_parse_source; cmm --dcl: in the process of one source) */
+void cmm_parse_finish (CmmInitCompiler * parser, CmmDeclSect * decl_list, string sys_dir, string inp_name)
+{
+   if (parser->use_ast_templates ())   // sablony v AST
+   {
+      if (cmm_ti_emit)   // --instances: tela metod z pozadavku jednotek (.ti, bod 7.17)
+         for (int k = 0; k < cm_ti_requests.size (); k ++)
+         {
+            string r = cm_ti_requests.get (k);
+            int t1 = (int) r.find ('\t');
+            int t2 = (int) r.find ('\t', t1 + 1);
+            if (t1 > 0 && t2 > t1)
+               parser->ti_request (r.substr (0, t1), r.substr (t1 + 1, t2 - t1 - 1), r.substr (t2 + 1));
+         }
+      if (cmm_ti_emit) parser->ti_check_hashes ();   // --instances: kontrola ODR (bod 7.18)
+      if (cmm_ti_emit)   // --instances: instance funkcnich sablon (radky F, bod 7.20)
+         for (int k = 0; k < cm_ti_functions.size (); k ++)
+            parser->ti_function_request (cm_ti_functions.get (k));
+      parser->tpl_late_definitions ();   // template <class T> bool f (T *); ... f (& x) ... template <class T> bool f (T *) { }
+      parser->tpl_explicit_bodies ();   // template class Box <int>; - vsechny metody (bod 7.19)
+      parser->tpl_parse_lazy ();   // tela pouzitych metod instanci
+      parser->tpl_instantiate_functions (decl_list);
+      parser->tpl_parse_lazy ();
+      parser->lib_lazy_run ();        // --lib-headers: bodies of inline functions of the headers of the program
+      parser->tpl_parse_lazy ();      // (methods of instances their code uses)
+      if (cmm_lib_main != "") parser->tpl_bind_values (decl_list);   // (f <T> as a value in those bodies)
+      parser->tpl_extern_finish ();   // extern template - jen deklarace (bod 7.19)
+      if (! cmm_ti_emit) tpl_ast_drop_unused (decl_list, parser->tpl_inst_names);   // --instances: tela z pozadavku
+   }
+   parser_checks_finish ();      // kontroly typu a operatoru (bod 7.8) - hlaseni se zdrojovymi jmeny funkci
+   parser->ti_finish (inp_name, sys_dir, plain_header (sys_dir));   // --ti: instance do .ti, jen deklarace
+   parser_overloads_finish ();   // jmena f__i / _Z1fi, id jmen (bod 7.4)
+   if (cmm_ti_emit) parser->ti_drop_others (decl_list);   // --instances: objekt jen s instancemi
+   cmm_time ("parse");
+}
+
+/* text programu inp_name => deklarace (parser je pripraveny: new_parser nebo setup_parser);
+   basic: interpret neumi vyjimky */
+CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequence <string> & defines,
+                                string sys_dir, string inp_name, bool basic)
+{
+   // sablony v hlavnim souboru: rozvinuti v textu (cmm-classes.cc), funkcni sablony
+   // potrebuji typy argumentu volani z prvniho pruchodu (CmmTplParser)
+   cmm_time (nullptr);
+   CmmTplParser first;
+   first.incl_dirs = &incl_dirs;
+   first.defines = &defines;
+   first.sys_dir = sys_dir;
+   first.inp_name = inp_name;
+   bool rewritten = false;
+   string source = cmm_source_text (&first, inp_name, basic, rewritten);
 
    if (rewritten)
    {
@@ -283,35 +367,7 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
    CmmDeclSect * decl_list = parser->parse_declaration_list ();
    parser->checkEnd ();
    if (cmm_tolerant) return decl_list;   // --uses: the sources are only read
-   if (parser->use_ast_templates ())   // sablony v AST
-   {
-      if (cmm_ti_emit)   // --instances: tela metod z pozadavku jednotek (.ti, bod 7.17)
-         for (int k = 0; k < cm_ti_requests.size (); k ++)
-         {
-            string r = cm_ti_requests.get (k);
-            int t1 = (int) r.find ('\t');
-            int t2 = (int) r.find ('\t', t1 + 1);
-            if (t1 > 0 && t2 > t1)
-               parser->ti_request (r.substr (0, t1), r.substr (t1 + 1, t2 - t1 - 1), r.substr (t2 + 1));
-         }
-      if (cmm_ti_emit) parser->ti_check_hashes ();   // --instances: kontrola ODR (bod 7.18)
-      if (cmm_ti_emit)   // --instances: instance funkcnich sablon (radky F, bod 7.20)
-         for (int k = 0; k < cm_ti_functions.size (); k ++)
-            parser->ti_function_request (cm_ti_functions.get (k));
-      parser->tpl_explicit_bodies ();   // template class Box <int>; - vsechny metody (bod 7.19)
-      parser->tpl_parse_lazy ();   // tela pouzitych metod instanci
-      parser->tpl_instantiate_functions (decl_list);
-      parser->tpl_parse_lazy ();
-      parser->lib_lazy_run ();        // --lib-headers: bodies of inline functions of the headers of the program
-      parser->tpl_parse_lazy ();      // (methods of instances their code uses)
-      parser->tpl_extern_finish ();   // extern template - jen deklarace (bod 7.19)
-      if (! cmm_ti_emit) tpl_ast_drop_unused (decl_list, parser->tpl_inst_names);   // --instances: tela z pozadavku
-   }
-   parser_checks_finish ();      // kontroly typu a operatoru (bod 7.8) - hlaseni se zdrojovymi jmeny funkci
-   parser->ti_finish (inp_name, sys_dir, plain_header (sys_dir));   // --ti: instance do .ti, jen deklarace
-   parser_overloads_finish ();   // jmena f__i / _Z1fi, id jmen (bod 7.4)
-   if (cmm_ti_emit) parser->ti_drop_others (decl_list);   // --instances: objekt jen s instancemi
-   cmm_time ("parse");
+   cmm_parse_finish (parser, decl_list, sys_dir, inp_name);
    return decl_list;
 }
 

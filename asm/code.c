@@ -756,6 +756,7 @@ typedef struct
 #define R_X86_64_64     1
 #define R_X86_64_PC32   2
 #define R_X86_64_PLT32  4
+#define R_X86_64_GOTPCREL 9
 #define R_X86_64_32    10
 
 static ElfRela * RelaTab [ElfSegMax + 1];  /* relokace segmentu [1..ElfSegMax] */
@@ -831,11 +832,15 @@ static void OpenElf (void)
 
    ElfObj = eobj;
 
-   /* ELF32 nebo ELF64 - vsechny segmenty musi byt stejne */
+   /* ELF32 nebo ELF64 - vsechny segmenty musi byt stejne.  A relocatable object (-c) may
+      mix them: the sections are only bytes, the kernel of ToaruOS has 16 and 32 bit
+      startup code next to the 64 bit one (bootstrap.pasm, ap-bootstrap.pasm). */
    Elf64 = SegHead.first != NULL && SegHead.first->data->ope.Seg64;
-   if (ElfObj && SegHead.first != NULL && ! Elf64) Abort (EobjUse64);
-   for (ref = SegHead.first; ref != NULL; ref = ref->next)
-      if (ref->data->ope.Seg64 != Elf64) Abort (ElfMixed);
+   if (ElfObj)
+      Elf64 = true;             /* the object is always ELF64 (relocations of x86-64) */
+   if (! ElfObj)
+      for (ref = SegHead.first; ref != NULL; ref = ref->next)
+         if (ref->data->ope.Seg64 != Elf64) Abort (ElfMixed);
    /* Zakladna obrazce: Linux 0x400000 (ELF64) / 0x08048000 (ELF32),
       ToaruOS 0x3F000000 - duvod i mereni u definice ElfBase64Toaru.
       Relokovatelny objekt (-c) zakladnu nema, tu urci az linker. */
@@ -855,7 +860,8 @@ static void OpenElf (void)
    {
       ExprRec * o = &ref->data->ope;
 
-      if (! o->Seg32) Abort (ElfUse16);
+      /* a USE16 segment is allowed in a relocatable object (-c): only bytes again */
+      if (! o->Seg32 && ! ElfObj) Abort (ElfUse16);
       if (o->align == AbsSeg) Abort (ElfAbsSeg);
       if (o->SegInx != ElfCnt + 1) Abort (Bug);
 
@@ -929,11 +935,37 @@ static longint ElfAddr (TreePtr target, longint offs)
    }
 }
 
+/* EXTRN X: QWORD 'name@GOTPCREL' (2026-12-16): X is the entry of the global offset table with
+   the address of the symbol name, MOV RAX, QWORD PTR [X] reads it (relocation
+   R_X86_64_GOTPCREL to name). The address of a function of a shared library taken this way
+   is the one the library itself uses (Qt is linked with -Bsymbolic-functions: LEA RAX, name
+   in a program that is not position independent gives the address of an entry of its PLT,
+   and QObject::connect does not find the signal). */
+static const char * ElfSymName (TreePtr t);
+
+static bool ElfGotName (TreePtr t)
+{
+   const char * s = t->extname;
+   size_t n = strlen (s);
+   return n > 9 && strcmp (s + n - 9, "@GOTPCREL") == 0;
+}
+
+/* (the same symbol declared without @GOTPCREL, or the entry itself) */
+static TreePtr ElfGotBase (TreePtr t)
+{
+   size_t n = strlen (t->extname) - 9;
+   for (ListPtr ref = ExtHead.first; ref != NULL; ref = ref->next)
+      if (ref->data != t && strlen (ElfSymName (ref->data)) == n && strncmp (ElfSymName (ref->data), t->extname, n) == 0)
+         return ref->data;
+   return t;
+}
+
 /* index symbolu objektu ELF: 1..SegCnt sekce, potom externi symboly, potom verejne */
 static int ElfSym (TreePtr target)
 {
    if (target->ope.sort == segment)
       return target->ope.SegInx;
+   if (target->ope.ExtInx > 0 && ElfGotName (target)) target = ElfGotBase (target);
    if (target->ope.ExtInx > 0 && (target->ope.sort == mem || target->ope.sort == imm) &&
        target->ope.target == target)
       return SegHead.count + target->ope.ExtInx;
@@ -988,6 +1020,7 @@ static void WriteElf (ResultRec * res)
                   break;
                case FixRel:
                   type = R_X86_64_PC32;
+                  if (res->FixTarget->ope.sort != segment && ElfGotName (res->FixTarget)) type = R_X86_64_GOTPCREL;
                   addend = (int64_t) res->FixVal - res->FixWidth;
                   break;
                case FixNear:
@@ -1291,7 +1324,9 @@ static const char * ElfSymName (TreePtr t)
 
 static bool ElfCodeSeg (TreePtr seg)
 {
-   return strstr (seg->name, "CODE") != NULL || strstr (seg->name, "TEXT") != NULL;
+   /* (.init and .fini: the code run before and after main, crti.o / crtn.o) */
+   return strstr (seg->name, "CODE") != NULL || strstr (seg->name, "TEXT") != NULL ||
+          strcmp (seg->name, ".INIT") == 0 || strcmp (seg->name, ".FINI") == 0;
 }
 
 /* segment EH_FRAME => sekce .eh_frame (CFI pro unwind, viz cmm/instr-pasm.cc) */
@@ -1326,14 +1361,48 @@ static void ElfShdr (ElfBuf * b, uint32_t name, uint32_t type, uint64_t flags,
    BufNum (b, entsize, 8);
 }
 
-static void ElfSymEnt (ElfBuf * b, uint32_t name, int info, int shndx, uint64_t value)
+static void ElfSymEntSize (ElfBuf * b, uint32_t name, int info, int shndx, uint64_t value, uint64_t size)
 {
    BufNum (b, name, 4);
    BufNum (b, info, 1);
    BufNum (b, 0, 1);          /* st_other */
    BufNum (b, shndx, 2);
    BufNum (b, value, 8);
-   BufNum (b, 0, 8);          /* st_size */
+   BufNum (b, size, 8);       /* st_size */
+}
+
+static void ElfSymEnt (ElfBuf * b, uint32_t name, int info, int shndx, uint64_t value)
+{
+   ElfSymEntSize (b, name, info, shndx, value, 0);
+}
+
+/* The PUBLIC symbols of the data segments are objects (STT_OBJECT) with a size: the linker
+   needs it when a program refers to a variable of a shared library without the GOT (the copy
+   relocation of stderr, errno of a libc.so; with the size 0 the program gets an empty
+   variable of its own). The size is the distance to the next PUBLIC symbol of the segment, or
+   to its end - not less than the variable. */
+typedef struct { int seg; int64_t val; } ElfPubPos;
+
+static int ElfPubCmp (const void * a, const void * b)
+{
+   const ElfPubPos * x = (const ElfPubPos *) a;
+   const ElfPubPos * y = (const ElfPubPos *) b;
+   if (x->seg != y->seg) return x->seg < y->seg ? -1 : 1;
+   if (x->val != y->val) return x->val < y->val ? -1 : 1;
+   return 0;
+}
+
+static uint64_t ElfPubSize (const ElfPubPos * tab, int cnt, int seg, int64_t val, int64_t seg_len)
+{
+   int lo = 0, hi = cnt;   /* the first entry after (seg, val) */
+   while (lo < hi)
+   {
+      int mid = (lo + hi) / 2;
+      if (tab [mid].seg < seg || (tab [mid].seg == seg && tab [mid].val <= val)) lo = mid + 1;
+      else hi = mid;
+   }
+   int64_t end = (lo < cnt && tab [lo].seg == seg) ? tab [lo].val : seg_len;
+   return end > val ? (uint64_t) (end - val) : 0;
 }
 
 static void CloseElfObj (void)
@@ -1375,6 +1444,8 @@ static void CloseElfObj (void)
       if (ElfArraySeg (segs [i]) == 14) strcpy (name, ".init_array");
       else if (ElfArraySeg (segs [i]) == 15) strcpy (name, ".fini_array");
       else if (ElfEhFrameSeg (segs [i])) strcpy (name, ".eh_frame");
+      /* a segment named as a section (.init, .fini, .rodata.x): the section has that name */
+      else if (lower [0] == '.') snprintf (name, sizeof (name), "%s", lower);
       else if (code && ! text_used) { strcpy (name, ".text"); text_used = true; }
       else if (! code && ! data_used) { strcpy (name, ".data"); data_used = true; }
       else snprintf (name, sizeof (name), "%s.%s", code ? ".text" : ".data", lower);
@@ -1405,7 +1476,37 @@ static void CloseElfObj (void)
       ElfSymEnt (&symtab, 0, 3, i, 0);                     /* STB_LOCAL, STT_SECTION */
    int first_global = n + 1;
    for (ListPtr ref = ExtHead.first; ref != NULL; ref = ref->next)
-      ElfSymEnt (&symtab, BufStr (&strtab, ElfSymName (ref->data)), 0x10, 0, 0);   /* STB_GLOBAL, UNDEF */
+   {
+      const char * sname = ElfSymName (ref->data);
+      char gname [ChsLen + 1];
+      if (ElfGotName (ref->data))   /* 'name@GOTPCREL': the symbol name */
+      {
+         size_t len = strlen (sname) - 9;
+         if (len >= sizeof (gname)) len = sizeof (gname) - 1;
+         memcpy (gname, sname, len);
+         gname [len] = 0;
+         sname = gname;
+      }
+      ElfSymEnt (&symtab, BufStr (&strtab, sname), 0x10, 0, 0);   /* STB_GLOBAL, UNDEF */
+   }
+   int pub_cnt = 0;
+   for (ListPtr ref = PubHead.first; ref != NULL; ref = ref->next) pub_cnt ++;
+   ElfPubPos * pub_tab = (ElfPubPos *) malloc ((size_t) (pub_cnt + 1) * sizeof (ElfPubPos));
+   pub_cnt = 0;
+   if (pub_tab != NULL)
+   {
+      for (ListPtr ref = PubHead.first; ref != NULL; ref = ref->next)
+      {
+         ExprRec * o = &ref->data->ope;
+         if (o->sort == mem && o->target != NULL && o->target->ope.sort == segment)
+         {
+            pub_tab [pub_cnt].seg = o->target->ope.SegInx;
+            pub_tab [pub_cnt].val = (int64_t) o->val;
+            pub_cnt ++;
+         }
+      }
+      qsort (pub_tab, (size_t) pub_cnt, sizeof (ElfPubPos), ElfPubCmp);
+   }
    for (ListPtr ref = PubHead.first; ref != NULL; ref = ref->next)
    {
       TreePtr t = ref->data;
@@ -1413,7 +1514,15 @@ static void CloseElfObj (void)
       uint32_t name = BufStr (&strtab, ElfSymName (t));
       int bind = t->weak ? 0x20 : 0x10;   /* STB_WEAK / STB_GLOBAL */
       if (o->sort == mem && o->target != NULL && o->target->ope.sort == segment)
-         ElfSymEnt (&symtab, name, bind, o->target->ope.SegInx, (uint64_t) (int64_t) o->val);
+      {
+         int si = o->target->ope.SegInx;
+         TreePtr sg = segs [si];
+         if (pub_tab != NULL && ! ElfCodeSeg (sg) && ! ElfEhFrameSeg (sg) && ElfArraySeg (sg) == 0)
+            ElfSymEntSize (&symtab, name, bind | 1 /* STT_OBJECT */, si, (uint64_t) (int64_t) o->val,
+                           ElfPubSize (pub_tab, pub_cnt, si, (int64_t) o->val, (int64_t) ElfLen [si]));
+         else
+            ElfSymEnt (&symtab, name, bind, si, (uint64_t) (int64_t) o->val);
+      }
       else if (o->sort == imm && o->target == NULL && o->add == NULL)
          ElfSymEnt (&symtab, name, 0x10, 0xFFF1, (uint64_t) (int64_t) o->val);   /* SHN_ABS */
       else
@@ -1507,6 +1616,7 @@ static void CloseElfObj (void)
       if (r != 0) Abort (ElfFault);
    }
 
+   free (pub_tab);
    free (file.p);
    free (strtab.p);
    free (shstr.p);
@@ -3073,7 +3183,8 @@ static void LnkArchive (const small * p, size_t n, const char * name)
       num [10] = 0;
       sz = (size_t) strtoul (num, NULL, 10);
       if (h [58] != 0x60 || h [59] != 0x0A || pos + 60 + sz > n) LnkError ("Bad archive", name);
-      if (h [0] != '/')                       /* "/" tabulka symbolu, "//" dlouha jmena */
+      /* "/" tabulka symbolu, "//" dlouha jmena; "/123" is a member with a long name (pthread_pthread.o) */
+      if (! (h [0] == '/' && (h [1] == ' ' || h [1] == '/')))
       {
          a.moff [a.count] = pos + 60;
          a.msize [a.count] = sz;
@@ -3201,6 +3312,7 @@ static void LnkBody (const char * out, const char * const * inputs, int count)
    uint64_t addr, initbeg = 0, initend = 0, gotaddr = 0, edata, bssbeg, end;
    small * img;
    int i, j, k, grp, pass;
+   bool started = false;
    int g_got, g_ia0, g_ia1, g_bss, g_edata, g_end, g_end2;
 
    /* 1. vstupy */
@@ -3262,6 +3374,7 @@ static void LnkBody (const char * out, const char * const * inputs, int count)
          addr += (uint64_t) LnkGotCnt * 8;
          edata = addr;
       }
+      started = false;
       for (pass = 0; pass < 2; pass++)
          for (i = 0; i < LnkObjCnt; i++)
          {
@@ -3271,7 +3384,11 @@ static void LnkBody (const char * out, const char * const * inputs, int count)
             {
                const small * sh = LnkShdr (o, j);
                if (LnkGroup (o, j) != grp) continue;
-               addr = LnkAlignUp (addr, LnkRd (sh + 48, 8));
+               /* (.init, .fini: the pieces of crti.o, crtn.o and of the objects are one function
+                  - _init, _fini: no gap of zeros between them, whatever alignment the sections ask) */
+               if (! ((grp == LnkInit || grp == LnkFini) && started))
+                  addr = LnkAlignUp (addr, LnkRd (sh + 48, 8));
+               started = true;
                o->secaddr [j] = addr;
                addr += LnkRd (sh + 32, 8);
             }

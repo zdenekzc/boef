@@ -68,6 +68,7 @@ class InputItem
       string token_text;
       string token_val;
       char token_sym;
+      int token_tag;   // MixedInput::tokenTag of the token (kept across mark / rewind)
 
       char inp_ch;
       bool inp_started;
@@ -343,6 +344,8 @@ class MixedInput
       string tokenTxt; // original token
       string tokenVal; // value of string
       char   tokenSym; // value of separator
+      int    tokenTag = -1; // value attached to the current token by the client of the lexer, kept in the
+                            // queue of RewindInput (cmm --dcl: offset of the token in the captured text)
 
       bool   anyWhiteSpace; // true => space or comment encountered (sticky bit)
 

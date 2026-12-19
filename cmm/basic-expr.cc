@@ -85,6 +85,8 @@ char * Basic::addr_of (CmmExpr * e)
       CmmSimpleDecl * field = access_field (access);
       if (is_static_field (field)) return field_addr (field, nullptr);
       char * obj = kind == ptrFieldExpr ? (char *) eval (access->left) : addr_of (access->left);
+      // & ((S *) 0)->m - a pointer to a data member (lower_member_pointer in comp.cc): the offset
+      if (obj == nullptr && kind == ptrFieldExpr && ! is_ref_decl (field)) return (char *) (long) field_offset (field);
       return field_addr (field, obj);
    }
    if (kind == thisExpr) return this_obj;
@@ -548,6 +550,38 @@ value_t Basic::eval_call (CmmCallExpr * call)
             construct (p, cls, exprs);
             return (value_t) p;
          }
+
+   // new (p) T (args) => ((T *) p)->__cm_construct (args), p->~T () => p->__cm_destroy ()
+   // (lower_placement in comp.cc): the object at the address
+   if (CmmAccessExpr * pa = left->toAccessExpr ())
+      if (pa->field_name != nullptr && pa->field_name->item_decl == nullptr && pa->left != nullptr)
+      {
+         string id = get_simple_name (pa->field_name);
+         bool arrow = pa->kind == ptrFieldExpr;
+         if (id == "__cm_construct")
+         {
+            char * p = (char *) eval (pa->left);
+            CmmType * et = elem_type (pa->left->item_type);
+            CmmClass * cls = complete_class (class_of_type (et));
+            if (cls != nullptr && ! needs_ctor (cls) && exprs.size () == 1 &&
+                complete_class (class_of_type (exprs.get (0)->item_type)) == cls)
+               memcpy (p, addr_of (exprs.get (0)), class_size (cls));   // a copy of an object without a constructor
+            else if (cls != nullptr)
+               construct (p, cls, exprs);
+            else if (exprs.size () == 1)
+               store (p, et, convert (eval (exprs.get (0)), type_of (exprs.get (0)), et));
+            else
+               store (p, et, 0);
+            return (value_t) p;
+         }
+         if (id == "__cm_destroy")
+         {
+            char * obj = arrow ? (char *) eval (pa->left) : addr_of (pa->left);
+            CmmClass * cls = complete_class (arrow ? class_of_ptr (pa->left->item_type) : class_of_type (pa->left->item_type));
+            if (cls != nullptr && needs_dtor (cls)) run_dtor (cls, obj);
+            return 0;
+         }
+      }
 
    /* metody: o.f (), p->f (), f () v metode, T::f () (bez virtualniho volani) */
    CmmExpr * obj = nullptr;

@@ -906,13 +906,22 @@ public:
       if (a [a.length () - 1] == '*') return true;
       // (an enum - Sequence <OutputStyle>: by its name, with or without the names of its scopes)
       if (tpl_enum_names.contains (a)) return true;
+      // (a name with its scopes is an enum only with those scopes: QFontCache::Key is a class,
+      // Qt::Key an enum - new (p) Key (akey) of QMap <QFontCache::Key, T>::node_create was written
+      // as an assignment to the memory of the new node)
       size_t colons = a.rfind ("::");
+      if (colons != string::npos && a.find ('<') == string::npos && a.find (' ') == string::npos) return false;
       if (colons != string::npos && tpl_enum_names.contains (a.substr (colons + 2))) return true;
       string first = a;
       size_t sp = first.find (' ');
       if (sp != string::npos) first = first.substr (0, sp);
       return first == "int" || first == "unsigned" || first == "signed" || first == "long" || first == "short" ||
              first == "char" || first == "bool" || first == "double" || first == "float";
+   }
+
+   static bool ends_with_star (string a)
+   {
+      return a.length () > 0 && a [a.length () - 1] == '*';
    }
 
    static int matching_paren (Sequence <string> & t, int open)
@@ -929,17 +938,88 @@ public:
    /* Two forms that have a meaning only for classes, written for a parameter T that is a scalar
       type in this instance (QList <int>, QList <Item *>):
          p->~T ()            nothing is called: the expression p alone
-         new (p) T (x)       no constructor: * reinterpret_cast <T *> (p) = (x) */
+         new (p) T (x)       no constructor: * reinterpret_cast <T *> (p) = (x)
+      With a class they stay as they are: the parser reads them (lower_placement of comp.cc). */
    void scalar_forms (Sequence <string> & in, Sequence <string> & out)
    {
       for (int k = 0; k < in.size (); k ++)
       {
          string t = in.get (k);
+         // T * j, * i; with T a pointer (QVector <QFormLayoutItem *>::realloc): the text would declare
+         // QFormLayoutItem * * j, * i - i with one star less; every declarator gets its own T
+         if (subst.contains (t) && ends_with_star (subst.get (t)) &&
+             (k == 0 || in.get (k - 1) == ";" || in.get (k - 1) == "{" || in.get (k - 1) == "}") &&
+             k + 1 < in.size () && in.get (k + 1) != "(" && in.get (k + 1) != "::" && in.get (k + 1) != "<")
+         {
+            int depth = 0;
+            int end = -1;
+            bool comma = false;
+            for (int i = k + 1; i < in.size () && end < 0; i ++)
+            {
+               string u = in.get (i);
+               if (u == "(" || u == "[" || u == "{") depth ++;
+               else if (u == ")" || u == "]" || u == "}") { depth --; if (depth < 0) break; }
+               else if (depth == 0 && u == ";") end = i;
+               else if (depth == 0 && u == ",") comma = true;
+            }
+            if (end > 0 && comma)
+            {
+               Sequence <string> part, part_out;
+               depth = 0;
+               for (int i = k + 1; i <= end; i ++)
+               {
+                  string u = in.get (i);
+                  if (u == "(" || u == "[" || u == "{") depth ++;
+                  else if (u == ")" || u == "]" || u == "}") depth --;
+                  if (depth == 0 && (u == "," || u == ";"))
+                  {
+                     out.add (t);
+                     scalar_forms (part, part_out);
+                     for (int j = 0; j < part_out.size (); j ++) out.add (part_out.get (j));
+                     out.add (";");
+                     part.clear ();
+                     part_out.clear ();
+                  }
+                  else part.add (u);
+               }
+               k = end;
+               continue;
+            }
+         }
          if ((t == "->" || t == ".") && k + 4 < in.size () && in.get (k + 1) == "~" && subst.contains (in.get (k + 2)) &&
              scalar_arg (subst.get (in.get (k + 2))) && in.get (k + 3) == "(" && in.get (k + 4) == ")")
          {
             k += 4;
             continue;
+         }
+         // typename A::B (x) in an expression (if (typename QHash <Key, Node>::const_iterator (i) ==
+         // hash.constEnd ()) of QCache <K, T>::remove): read as a declaration in a condition -
+         // written as static_cast < typename A::B > (x), the same conversion for a class
+         if (t == "typename" && k > 0)
+         {
+            string before = in.get (k - 1);
+            bool expression = before == "(" || before == "!" || before == "==" || before == "!=" || before == "&&" ||
+                              before == "||" || before == "," || before == "=" || before == "return" || before == "?" || before == ":";
+            int angle = 0;
+            int open = -1;
+            for (int i = k + 1; expression && i < in.size () && open < 0; i ++)
+            {
+               string u = in.get (i);
+               if (u == "<") angle ++;
+               else if (u == ">") angle --;
+               else if (u == ">>") angle -= 2;
+               else if (u == "(" && angle == 0) open = i;
+               else if (angle == 0 && u != "::" && ! (u.length () > 0 && (isalnum ((unsigned char) u [0]) || u [0] == '_'))) break;
+               else if (angle > 0 && (u == ";" || u == "{" || u == "}")) break;
+            }
+            if (open > k + 1)
+            {
+               out.add ("static_cast"); out.add ("<");
+               for (int i = k; i < open; i ++) out.add (in.get (i));
+               out.add (">");
+               k = open - 1;   // (the parenthesis and the argument: the next tokens)
+               continue;
+            }
          }
          // T () with a scalar type (createNode (h, akey, T (), node) of QHash <K, V> with a pointer:
          // int * () cannot be read): the zero of the type
@@ -948,14 +1028,6 @@ public:
          {
             out.add ("("); out.add ("("); out.add (t); out.add (")"); out.add ("0"); out.add (")");
             k += 2;
-            continue;
-         }
-         // p->~T () with a class: the parser has no such form - written as the call of a member
-         // with a reserved name, the generator calls the destructor of the class of p
-         if ((t == "->" || t == ".") && k + 4 < in.size () && in.get (k + 1) == "~" && in.get (k + 3) == "(" && in.get (k + 4) == ")")
-         {
-            out.add (t); out.add ("__cm_destroy"); out.add ("("); out.add (")");
-            k += 4;
             continue;
          }
          if (t == "new" && k + 1 < in.size () && in.get (k + 1) == "(")
@@ -988,27 +1060,20 @@ public:
                   continue;
                }
             }
-            // new (p) C (x) with a class: the parser reads new (type); written as the call of a
-            // member with a reserved name on the place - the generator calls the constructor there
-            else if (close > 0 && close + 2 < in.size () && in.get (close + 2) == "(" && in.get (close + 1).length () > 0 &&
-                     (isalpha ((unsigned char) in.get (close + 1) [0]) || in.get (close + 1) [0] == '_'))
+            // new (p) T; without arguments (QVector <T>::realloc of Qt 4: new (pNew ++) T;) with a
+            // scalar: the zero of the type
+            else if (close > 0 && close + 2 < in.size () && subst.contains (in.get (close + 1)) &&
+                     scalar_arg (subst.get (in.get (close + 1))) && (in.get (close + 2) == ";" || in.get (close + 2) == ")" || in.get (close + 2) == ","))
             {
-               int close2 = matching_paren (in, close + 2);
-               if (close2 > 0)
-               {
-                  Sequence <string> place, value, place_out, value_out;
-                  for (int i = k + 2; i < close; i ++) place.add (in.get (i));
-                  for (int i = close + 3; i < close2; i ++) value.add (in.get (i));
-                  scalar_forms (place, place_out);
-                  scalar_forms (value, value_out);
-                  out.add ("("); out.add ("("); out.add (in.get (close + 1)); out.add ("*"); out.add (")"); out.add ("(");
-                  for (int i = 0; i < place_out.size (); i ++) out.add (place_out.get (i));
-                  out.add (")"); out.add (")"); out.add ("->"); out.add ("__cm_construct"); out.add ("(");
-                  for (int i = 0; i < value_out.size (); i ++) out.add (value_out.get (i));
-                  out.add (")");
-                  k = close2;
-                  continue;
-               }
+               string arg = subst.get (in.get (close + 1));
+               Sequence <string> place, place_out;
+               for (int i = k + 2; i < close; i ++) place.add (in.get (i));
+               scalar_forms (place, place_out);
+               out.add ("("); out.add ("*"); out.add ("reinterpret_cast"); out.add ("<"); out.add (arg + " *"); out.add (">"); out.add ("(");
+               for (int i = 0; i < place_out.size (); i ++) out.add (place_out.get (i));
+               out.add (")"); out.add ("="); out.add ("0"); out.add (")");
+               k = close + 1;
+               continue;
             }
          }
          out.add (t);
@@ -1034,7 +1099,11 @@ public:
 
    void custom_function (CmmSimpleDecl * func) override
    {
-      if (func == nullptr || func->body != nullptr || ! cmm_lib_tpl_bodies.contains (func)) { ToLowered::custom_function (func); return; }
+      if (func == nullptr || (func->body != nullptr && ! cmm_lib_tpl_raw_free.contains (func)) || ! cmm_lib_tpl_bodies.contains (func))
+      {
+         ToLowered::custom_function (func);
+         return;
+      }
       send_expr (func->type_spec);
       simple_item_declarator (func);
       send_raw_body (func);
@@ -1071,6 +1140,23 @@ public:
          if (subst.contains (id)) { send (subst.get (id)); return; }
          if (id == tpl_name && ! (func_pattern && name_done)) { name_done = true; send (alias); return; }
       }
+      // T () and T (x) with T = a pointer (return T (); in qvariant_cast <QGraphicsItem *> of
+      // Qt 4): QGraphicsItem * () cannot be read - the zero of the type, a cast
+      if (CmmCallExpr * call = expr != nullptr ? expr->toCallExpr () : nullptr)
+         if (call->left != nullptr && call->left->kind == simpleName && subst.contains (call->left->toSimpleName ()->id))
+         {
+            string a = subst.get (call->left->toSimpleName ()->id);
+            while (a.length () > 0 && a [a.length () - 1] == ' ') a = a.substr (0, a.length () - 1);
+            CmmItem * p1 = call->param_list != nullptr ? call->param_list->first : nullptr;
+            if (a.length () > 0 && a [a.length () - 1] == '*' && (p1 == nullptr || (p1->next == nullptr && p1->toExpr () != nullptr)))
+            {
+               send ("("); send ("("); send (a); send (")");
+               if (p1 == nullptr) send ("0");
+               else { send ("("); send_expr (p1->toExpr ()); send (")"); }
+               send (")");
+               return;
+            }
+         }
       if (CmmTemplateName * tn = expr != nullptr ? expr->toTemplateName () : nullptr)
          if (get_simple_name (tn->left) == tpl_name)
          {
@@ -1080,6 +1166,38 @@ public:
       ToCpp::send_expr (expr);
    }
 };
+
+/* Text of a part of a lambda expression for the class made of it (comp.cc on_lambda_value):
+   a name of the body gets the text of prefix before it (cm_this -> for a member of the class
+   of the method the expression is in) or is replaced by the text of whole ((* x) for a
+   variable captured by reference, cm_this for this). */
+class LambdaPrinter : public ToLowered
+{
+public:
+   Dictionary <CmmBasic *, string> * prefix;
+   Dictionary <CmmBasic *, string> * whole;
+
+   void send_expr (CmmExpr * expr) override
+   {
+      if (expr != nullptr)
+      {
+         if (whole->contains (expr)) { send (whole->get (expr)); return; }
+         if (prefix->contains (expr)) send (prefix->get (expr));
+      }
+      ToLowered::send_expr (expr);
+   }
+};
+
+string lambda_part_text (CmmLambdaExpr * le, int part, Dictionary <CmmBasic *, string> & prefix, Dictionary <CmmBasic *, string> & whole)
+{
+   LambdaPrinter out;
+   out.prefix = & prefix;
+   out.whole = & whole;
+   if (part == 0 && le->parameters != nullptr) out.send_parameter_declaration_list (le->parameters);
+   if (part == 1 && le->result_type != nullptr) out.send_type_id (le->result_type);
+   if (part == 2 && le->body != nullptr) out.send_compound_stat (le->body);
+   return out.toString ();
+}
 
 string tpl_instance_text (CmmDecl * inner, string tpl_name, string alias, Sequence <string> & params, Sequence <string> & args)
 {

@@ -420,20 +420,20 @@ class EnvInput : public TextInput
       void skipTwoSeparators ();
       bool condSymbolDefined ();
 
-      int condIdent (bool cont);
+      long condIdent (bool cont);
       int condHasInclude ();
-      int condSimpleExpr (bool cont);
-      int condFactor (bool cont);
-      int condTerm (bool cont);
-      int condShift (bool cont);
-      int condRel (bool cont);
-      int condEq (bool cont);
-      int condAnd (bool cont);
-      int condXor (bool cont);
-      int condOr (bool cont);
-      int condLogAnd (bool cont);
-      int condLogOr (bool cont);
-      int condExpression (bool cont = true);
+      long condSimpleExpr (bool cont);
+      long condFactor (bool cont);
+      long condTerm (bool cont);
+      long condShift (bool cont);
+      long condRel (bool cont);
+      long condEq (bool cont);
+      long condAnd (bool cont);
+      long condXor (bool cont);
+      long condOr (bool cont);
+      long condLogAnd (bool cont);
+      long condLogOr (bool cont);
+      long condExpression (bool cont = true);
 
    protected:
       void getExprToken ();
@@ -501,6 +501,7 @@ class EnvOutput : public TextOutput
 {
 };
 
+extern Sequence <string> once_files;        // files with #pragma once that were opened
 extern Sequence <string> incl_from_files;   // every #include that was opened: the including file
 extern Sequence <string> incl_to_files;     //    and the included file (envio.cc includeDirective)
 

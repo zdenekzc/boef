@@ -8,6 +8,7 @@
    a template parameter, alias template, pointer to member) has no symbol (""). */
 
 #include "cpp-lib.h"
+#include "cmm-app.h"   // cmm --dcl
 #include "str.h"
 #include "conv.h"
 #include "inf.h"
@@ -21,6 +22,19 @@ Dictionary <CmmSimpleDecl *, int> cmm_lib_special;      // = delete (1), = defau
 Dictionary <CmmSimpleDecl *, bool> cmm_lib_friend;      // friend function declared in a class
 Dictionary <string, bool> cmm_lib_star_names;           // struct { ... } * p; - place of p
 Dictionary <CmmClass *, bool> cmm_lib_alignas;          // class with alignas (...) inside
+Dictionary <CmmExpr *, bool> cmm_elvis;                 // a ?: b - the conditional expression made of it (comp.cc on_cond_middle)
+Dictionary <CmmClass *, bool> cmm_class_packed;         // struct { ... } __attribute__ ((packed))
+Dictionary <string, string> cmm_symbol_redirect;        // T f () __asm__ ("name"): f => the symbol of the linker
+Dictionary <string, bool> cmm_weak_names;               // __attribute__ ((weak)) before the definition of a function: its name
+Dictionary <string, bool> cmm_ctor_names;               // __attribute__ ((constructor)) ...
+Dictionary <string, long> cmm_var_aligned;              // T name [n] __attribute__ ((aligned (N))): name => N
+Dictionary <CmmClass *, long> cmm_class_aligned;        // struct { ... } __attribute__ ((aligned (N)))
+
+string cmm_linker_name (string name)
+{
+   if (cmm_symbol_redirect.contains (name)) return cmm_symbol_redirect.get (name);
+   return name;
+}
 
 /* instance of a class template of a library header (QList_int) => the name that made it
    (QList <int>: the template and its arguments); arguments taken from the defaults as texts */
@@ -789,6 +803,7 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f);
 string cpp_lib_symbol (CmmSimpleDecl * f)
 {
    if (f == nullptr) return "";
+   if (cmm_app_track && f->item_unit != 0) cmm_app_use (f->item_unit);   // cmm --dcl: the function is named by the code
    // the class of the function, for the names of its types in the parameters
    CmmClass * saved = m_member_scope;
    CmmScope * scope = f->item_origin != nullptr ? f->item_origin : f->item_context;
@@ -1071,6 +1086,8 @@ static bool ll_const (CmmExpr * e, long & value, int depth)
       return ok;
    }
    if (CmmSubexprExpr * sub = e->toSubexprExpr ()) return ll_const (sub->param, value, depth + 1);
+   // (int) sizeof (__fd_mask) in the size of fds_bits of fd_set
+   if (e->kind == castExpr && e->toCastExpr () != nullptr) return ll_const (e->toCastExpr ()->right, value, depth + 1);
    if (e->kind == sizeofExpr)
    {
       // char array [sizeof (qint64) * ((Prealloc * sizeof (T)) / sizeof (qint64) + 1)];
@@ -1185,6 +1202,10 @@ static bool ll_simple (CmmSimpleType * t, LibField & f)
 static LibLayout * ll_instance (CmmClass * cls, CmmTemplateName * tpl, int depth);
 
 static CmmClass * ll_current_class = nullptr;   // the class whose layout is being computed (cpp_lib_layout)
+// a member of a class that is only declared yet (QVectorTypedData <QColor> with T array [1] made
+// by const QVector <QColor> colormap () const; of qcolormap.h after class QColor;): the layout
+// is not kept, it is computed again when it is asked for after the definition
+static bool ll_incomplete_hit = false;
 
 static bool ll_spec (CmmItem * spec, LibField & f, int depth)
 {
@@ -1284,7 +1305,9 @@ static bool ll_spec (CmmItem * spec, LibField & f, int depth)
    }
    if (CmmClass * cls = d->toClass ())
    {
+      if (complete_class (cls) == nullptr || complete_class (cls)->members == nullptr) ll_incomplete_hit = true;
       LibLayout * l = ll_instance (cls, spec->toExpr () != nullptr ? spec->toExpr ()->toTemplateName () : nullptr, depth);
+      if (l != nullptr && l->incomplete) ll_incomplete_hit = true;
       if (l == nullptr || l->state != LL_OK) return false;
       f.size = l->size;
       f.align = l->align;
@@ -1383,7 +1406,8 @@ static bool ll_declarator (CmmDeclarator * d, LibField & f, int depth)
    {
       if (! ll_declarator (a->inner_declarator, f, depth + 1)) return false;
       long n = 0;
-      if (a->lim == nullptr || ! ll_const (a->lim, n, 0) || n < 0) return false;
+      // (char name []; - the flexible member at the end of struct inotify_event: no bytes)
+      if (a->lim != nullptr && (! ll_const (a->lim, n, 0) || n < 0)) return false;
       f.size = f.size * n;
       return true;
    }
@@ -1487,20 +1511,30 @@ public:
    long bits;         // open bit field: bit offset from the start of the object, -1 = none
    bool fail;
    bool incomplete = false;   // a base is only declared yet
+   bool packed = false;       // __attribute__ ((packed)) after } of the class
    string why;
 
    void field (CmmSimpleDecl * owner, CmmItem * spec, CmmDeclarator * declarator, CmmExpr * width, bool is_public)
    {
       LibField f;
+      ll_incomplete_hit = false;
       if (! ll_type (spec, declarator, f, 0))
       {
          fail = true;
+         if (ll_incomplete_hit) incomplete = true;
          if (why == "") why = "member " + owner->item_name;
          return;
       }
       if (! is_public || ! f.pod) l->pod = false;
       if (f.nontrivial) l->nontrivial = true;
       l->empty = false;
+      if (packed)
+      {
+         // __attribute__ ((packed)): no padding before a member (bit fields would not keep to
+         // the units they are read through)
+         if (width != nullptr) { fail = true; if (why == "") why = "bit field " + owner->item_name + " of a packed class"; return; }
+         f.align = 1;
+      }
       if (width != nullptr)
       {
          long w = 0;
@@ -1542,6 +1576,7 @@ public:
       fail = false;
       why = "";
       l->is_union = cls->style == unionStyle;
+      packed = cmm_class_packed.contains (cls);
       if (cmm_lib_alignas.contains (cls))
       {
          fail = true;
@@ -1757,6 +1792,7 @@ public:
          }
          l->empty = false;
       }
+      if (cmm_class_aligned.contains (cls) && cmm_class_aligned.get (cls) > l->align) l->align = cmm_class_aligned.get (cls);
       l->dsize = l->pod ? ll_round (dsize > 0 ? dsize : 1, l->align) : dsize;
       l->size = ll_round (dsize > 0 ? dsize : 1, l->align);
       if (l->empty) { l->dsize = 0; l->size = 1; }

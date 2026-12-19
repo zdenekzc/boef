@@ -1220,10 +1220,10 @@ void ToPy::send_expr (CmmExpr * expr)
             else if (CmmExpr * t = new_expr->type1->type_spec->toExpr ())
                 send_expr (t);
         }
-        else if (new_expr->type2 != nullptr)
+        else if (new_expr->place != nullptr)
         {
             send ("(");
-            send_type_id (new_expr->type2);
+            send_expr (new_expr->place);
             send (")");
         }
         send ("(");

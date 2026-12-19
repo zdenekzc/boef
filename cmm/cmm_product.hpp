@@ -27,6 +27,8 @@ public:
    virtual void send_string_literal (string param);
    virtual void send_string_cont (CmmStringCont * param);
    virtual void send_string_item (CmmStringItem * param);
+   virtual void send_lambda_capture_list (CmmLambdaCaptures * param);
+   virtual void send_lambda_capture (CmmLambdaCapture * param);
    virtual void send_modern_cast_expr (CmmModernCastExpr * param);
    virtual void send_expr_list (CmmItemSect * param);
    virtual void send_allocation_expr (CmmNewExpr * param);
@@ -82,6 +84,7 @@ public:
    virtual void send_type_id (CmmTypeid * param);
    virtual void send_initializer (CmmInitializer * param);
    virtual void send_initializer_item (CmmInitItem * param);
+   virtual void send_designated_initializer (CmmInitDesignated * param);
    virtual void send_simple_initializer (CmmInitSimple * param);
    virtual void send_initializer_list (CmmInitList * param);
    virtual void send_attr_item (CmmAttr * param);

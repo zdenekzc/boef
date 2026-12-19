@@ -7,6 +7,7 @@
 
 #include <cstring>   // memcpy (CMM_LIB_TRY)
 #include "comp.h"
+#include "type-rules.h"   // pravidla typu vyrazu, vypocet celociselnych operaci
 
 OPEN_NAMESPACE
 
@@ -26,6 +27,7 @@ bool is_dtor_decl (CmmSimpleDecl * decl);
 bool is_func_decl (CmmSimpleDecl * decl);
 CmmClass * member_class (CmmDecl * decl);
 bool in_members (CmmDecl * decl);
+extern Dictionary <CmmDecl *, bool> cm_local_union_members;   // members of a local anonymous union: local variables
 bool is_field (CmmDecl * decl);
 bool is_static_field (CmmDecl * decl);
 bool is_method (CmmDecl * decl);
@@ -171,10 +173,7 @@ long long char_literal (string text);   // jako v C: char se znamenkem
 bool is_const_spec (CmmExpr * type);
 bool enum_item_value (CmmEnumItem * item, long long & v, ConstSizes * sizes);
 bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes);
-bool c_int_op (CmmKind kind, long long a, long long c, CmmType * ltype, CmmType * rtype, CmmType * result,
-               bool wide, long long & v);
-long long c_int_unary (CmmKind kind, long long a, CmmType * type, bool wide);
-long long c_int_fit (long long v, CmmType * type);
+// c_int_op, c_int_unary, c_int_fit: type-rules.h
 
 /* rozlozeni dat jako v C (x86-64) */
 extern bool cmm_wide_int;   // --wide-int: mezivysledky int 64bitove (asm, basic)
@@ -211,6 +210,7 @@ extern bool cmm_mangle_itanium;   // --mangle=itanium (cmm-classes.cc)
 /* library headers (-isystem DIR, comp.cc): C++ headers of a library (Qt) read tolerantly -
    function bodies are skipped, a declaration the parser cannot read is skipped with a warning */
 extern Sequence <string> cmm_lib_dirs;
+extern Sequence <CmmClass *> cmm_lambda_classes;   // classes made of lambda expressions (comp.cc on_lambda_value)
 extern string cmm_lib_main;             // --lib-headers: every file except this one is a library header
 extern string cmm_lib_uses;            // --lib-uses FILE: what the unit needs from g++ (instr-pasm.cc lib_uses_write)
 extern string cmm_imacros;             // -imacros FILE: predefined macros of the host compiler (g++ -dM -E)
@@ -219,6 +219,8 @@ extern int cmm_lib_declarations;       // number of declarations read from the l
 extern int cmm_lib_stray;              // groups of tokens between declarations that start no declaration
 extern int cmm_lib_user_dirs;          // number of -isystem directories given by the user
 bool cmm_lib_own_file (int file_inx);  // --lib-headers with -isystem: a header of the program itself (not of a -isystem directory)
+extern bool cmm_pic;                   // --pic: an object for a shared library (implies --far-externs)
+extern bool cmm_far_externs;           // --far-externs: addresses of extern symbols through the GOT (a module of a kernel, loaded far from it)
 extern bool cmm_lib_inline_all;        // --lib-inline: also the inline functions of the library headers are compiled by cmm
 bool cmm_lib_lazy_file (int file_inx); // a header whose inline functions are read on demand
 bool cmm_lib_file (int file_inx);

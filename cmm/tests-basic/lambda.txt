@@ -1,0 +1,9 @@
+show 15 7
+show 34 17
+total 16
+57
+5
+m 3
+m outside 2
+42
+abc

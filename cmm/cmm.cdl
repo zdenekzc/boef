@@ -1,0 +1,151 @@
+# cmm.cdl - Compiler Definition Language: celociselne a realne typy cmm a typy vyrazu
+#
+# Popisuje soucasny cmm BEZ volby --wide-int (pravidla jazyka C na x86-64, LP64, jako gcc).
+# Soubor se zatim jen pripravuje: cmm ho necte a nema z nej zadne parametry; obsahuje jen
+# realisticka pravidla a meni se spolu s prekladacem (docs/refactoring.md R10).
+#
+# Zdroje v kodu (zatim se soubor necte; pravidla jsou v type-rules.cc, docs/refactoring.md R10):
+#   velikosti typu        cmm-classes.cc  c_type_info
+#   povyseni              type-rules.cc   promoted_int, int_type_info
+#   spolecny typ          type-rules.cc   common_int, binary_int_type, binary_real_type; hruby typ on_binary_expr (comp.cc)
+#   typ literalu          type-rules.cc   int_literal_type
+#   vypocet hodnoty       type-rules.cc   c_int_op, c_int_unary, c_int_fit
+#   generatory            instr-asm.cc    normalize (orezani mezivysledku do rozsahu typu)
+#
+# Zapis:
+#   type  <jmeno typu C> = <zakladni typ>     zakladni typy: i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 b8
+#   promote <typ>, <typ> ... -> <typ>         prevod operandu, ktery vstupuje do vyrazu
+#   <levy> <op> <pravy> -> <vysledek>         typ binarni operace (operandy uz povysene)
+#       '@'  zbyvajici aritmeticke operatory (+ - * / % & | ^ << >>), pro ktere zadne
+#            drivejsi pravidlo neplati; porovnani a && || maji vlastni pravidla
+#       '*'  libovolny (povyseny) typ operandu
+#       pravidla se zkousi shora dolu, plati prvni shodne
+#   ... -> <vysledek> via @                   operandy se prevedou na typ, ktery by pro ne dala
+#                                             pravidla '@' (spolecny typ), operace probiha v nem
+#                                             (porovnani bez znamenka), vysledek ma typ <vysledek>
+#   unary <op> <typ> -> <vysledek>            unarni operace
+#   store <typ>: <pravidlo>                   co se stane s hodnotou pri ulozeni do promenne typu
+#   arith <vlastnost>                         vlastnosti vypoctu
+
+target x86_64 lp64
+
+
+# ---- jmena typu ----
+
+type bool                = b8      # 1 bajt, ulozeni: nenulova hodnota => 1
+type char                = i8      # char je na x86 se znamenkem
+type signed char         = i8
+type unsigned char       = u8
+type short               = i16
+type unsigned short      = u16
+type wchar_t             = i32
+type int                 = i32
+type unsigned            = u32     # unsigned int
+type long                = i64
+type unsigned long       = u64
+type long long           = i64
+type unsigned long long  = u64
+type enum                = i32     # kazdy vycet
+type float               = f32
+type double              = f64
+type long double         = f64     # cmm nema 80bitovy long double
+type pointer             = u64     # T *, reference, ukazatel na funkci (8 bajtu)
+
+
+# ---- povyseni: operand vstupuje do vyrazu ----
+
+promote bool, char, signed char, unsigned char, short, unsigned short -> int
+promote wchar_t, enum -> int
+promote long long -> long
+promote unsigned long long -> unsigned long
+# int, unsigned, long, unsigned long, float, double zustanou beze zmeny
+
+
+# ---- typ celociselneho literalu ----
+# (prvni typ, do ktereho se hodnota vejde; hex a oktalove literaly mohou byt i unsigned)
+
+literal decimal     -> int, long, unsigned long
+literal hex, octal  -> int, unsigned, long, unsigned long
+literal suffix u    -> unsigned, unsigned long
+literal suffix l    -> long, unsigned long
+literal suffix ul   -> unsigned long
+literal char        -> int            # 'a' ma typ int, hodnota znaku char se znamenkem
+
+
+# ---- binarni operace ----
+
+# posuny: typ leveho operandu, pravy operand na typ vysledku nema vliv
+int           << *  -> int
+int           >> *  -> int              # aritmeticky posun (se znamenkem)
+unsigned      << *  -> unsigned
+unsigned      >> *  -> unsigned         # logicky posun (nulami)
+long          << *  -> long
+long          >> *  -> long
+unsigned long << *  -> unsigned long
+unsigned long >> *  -> unsigned long
+
+# porovnani: vysledek bool, porovnava se ve spolecnem typu operandu podle pravidel '@'
+# nize (-1 < 1u je false: porovnava se bez znamenka); == a != porovnavaji bity
+*             <  *              -> bool via @
+*             <= *              -> bool via @
+*             >  *              -> bool via @
+*             >= *              -> bool via @
+*             == *              -> bool via @
+*             != *              -> bool via @
+*             && *              -> bool
+*             || *              -> bool
+
+# aritmetika ukazatelu
+pointer       +  *              -> pointer      # * je cele cislo (krok = velikost prvku)
+*             +  pointer        -> pointer
+pointer       -  *              -> pointer      # * jen cele cislo; pointer - pointer neni popsan
+
+# realna cisla
+double        @  *              -> double
+*             @  double         -> double
+float         @  *              -> float
+*             @  float          -> float
+
+# zbyvajici aritmetika + - * / % & | ^ : vetsi sirka; pri stejne sirce unsigned,
+# je-li jeden operand unsigned; long pojme kazdy unsigned
+int           @  int            -> int
+int           @  unsigned       -> unsigned
+unsigned      @  int            -> unsigned
+unsigned      @  unsigned       -> unsigned
+int           @  long           -> long
+long          @  int            -> long
+unsigned      @  long           -> long
+long          @  unsigned       -> long
+long          @  long           -> long
+*             @  unsigned long  -> unsigned long
+unsigned long @  *              -> unsigned long
+
+
+# ---- unarni operace ----
+
+unary - int           -> int          # -x, ~x, +x: povyseny typ operandu (~0u je unsigned, -c je int)
+unary ~ int           -> int
+unary - unsigned      -> unsigned
+unary ~ unsigned      -> unsigned
+unary - long          -> long
+unary ~ long          -> long
+unary - unsigned long -> unsigned long
+unary ~ unsigned long -> unsigned long
+unary ! *             -> bool
+
+
+# ---- vlastnosti vypoctu ----
+
+arith wrap                  # preteceni modulo 2^n podle sirky typu vysledku (i se znamenkem)
+arith trunc-result          # vysledek operace se hned zkrati do rozsahu sveho typu
+                            #   (int: 32 bitu se znamenkem, unsigned: 32 bitu nulami)
+arith shift-count-mask      # pocet bitu posunu: & 31 pro 32bitovy levy operand, & 63 pro 64bitovy
+arith div-trunc             # deleni a zbytek zaokrouhluji k nule; deleni nulou - chyba konstanty
+arith assign-op = op        # x op= y se pocita jako x op y a ulozi se do x
+
+
+# ---- ulozeni hodnoty ----
+
+store i8, i16, i32, u8, u16, u32: trunc      # orezani na sirku typu (znamenkove / nulami rozsirene)
+store b8: nonzero                            # nenulova hodnota => 1
+store f32, f64: convert                      # cele cislo => realne, realne => cele zaokrouhlenim k nule

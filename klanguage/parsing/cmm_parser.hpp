@@ -36,7 +36,10 @@ public:
    virtual CmmStringCont * parse_string_cont ();
    virtual CmmStringItem * parse_string_item ();
    virtual CmmThisExpr * parse_this_expr ();
+   virtual CmmExpr * parse_lambda_value ();
    virtual CmmLambdaExpr * parse_lambda_expr ();
+   virtual CmmLambdaCaptures * parse_lambda_capture_list ();
+   virtual CmmLambdaCapture * parse_lambda_capture ();
    virtual CmmSubexprExpr * parse_subexpr_expr ();
    virtual CmmExpr * parse_postfix_start ();
    virtual CmmModernCastExpr * parse_modern_cast_expr ();
@@ -133,6 +136,7 @@ public:
    virtual CmmTypeid * parse_type_id ();
    virtual CmmInitializer * parse_initializer ();
    virtual CmmInitItem * parse_initializer_item ();
+   virtual CmmInitDesignated * parse_designated_initializer ();
    virtual CmmInitSimple * parse_simple_initializer ();
    virtual CmmInitList * parse_initializer_list ();
    virtual CmmAttr * parse_attr_item ();
@@ -185,6 +189,7 @@ public:
    bool testSymbols (const unsigned char table [ ]);
    virtual void on_binary_expr (CmmExpr * item);
    virtual void on_new_expr (CmmExpr * & item);
+   virtual void on_lambda_value (CmmExpr * & item);
    virtual bool is_binary_expression (CmmExpr * item);
    virtual bool is_postfix_expression (CmmExpr * item);
    virtual bool is_cast_expression (CmmExpr * item);
@@ -229,7 +234,11 @@ public:
    virtual void on_cont_name (CmmCompoundName * item);
    virtual void on_template_name (CmmTemplateName * item);
    virtual bool is_template_name (CmmName * item);
+   virtual void on_open_lambda (CmmLambdaExpr * item);
+   virtual void on_lambda_parameters (CmmLambdaExpr * item);
+   virtual void on_close_lambda (CmmLambdaExpr * item);
    virtual void on_middle_bit_not_expr (CmmBitNotExpr * item);
+   virtual void on_cond_middle (CmmAssignmentExpr * item);
    virtual void on_expr (CmmExpr * item);
    virtual void on_open_compound_statement (CmmCompoundStat * item);
    virtual void on_close_compound_statement (CmmCompoundStat * item);
@@ -251,6 +260,8 @@ public:
    virtual void on_open_with_stat (CmmWithStat * item);
    virtual void on_close_with_stat (CmmWithStat * item);
    virtual void on_middle_decl_specifier (CmmDeclSpec * item);
+   virtual void on_decl_class (CmmDeclSpec * item);
+   virtual void on_const_class (CmmConstSpecifier * item);
    virtual void on_open_function_params (CmmFunctionDeclarator * item);
    virtual void on_close_function_params (CmmFunctionDeclarator * item);
    virtual void on_simple_declarator (CmmDeclarator * item);
@@ -258,6 +269,7 @@ public:
    virtual void on_close_ctor_params (CmmConstructorDeclarator * item);
    virtual void on_initializer (CmmSimpleDecl * item);
    virtual void on_parameter_item (CmmSimpleDecl * item);
+   virtual void on_init_list (CmmInitList * item);
    virtual void on_open_simple_declaration (CmmSimpleDecl * item);
    virtual bool is_deferred_init (CmmSimpleDecl * item);
    virtual void on_simple_item (CmmSimpleDecl * item);
@@ -277,6 +289,7 @@ public:
    virtual void on_stop_namespace (CmmNamespace * item);
    virtual void on_using (CmmUsing * item);
    virtual void on_open_extern (CmmExtern * item);
+   virtual void on_open_typedef (CmmTypedef * item);
    virtual void on_typedef (CmmTypedef * item);
    virtual void on_start_enum (CmmEnum * item);
    virtual void on_enum (CmmEnum * item);

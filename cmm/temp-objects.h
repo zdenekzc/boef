@@ -47,6 +47,7 @@ public:
    }
 
    void ref_args (CmmCallExpr * call);
+   CmmInitList * literal_list (Sequence <CmmExpr *> & args, int first);   // compound literal: its values
    CmmExpr * temp_name (CmmSimpleDecl * d, CmmExpr * old);
    CmmExpr * expr (CmmExpr * e);
    void list (CmmItemSect * items);

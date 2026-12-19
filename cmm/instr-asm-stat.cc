@@ -250,6 +250,15 @@ void AsmModule::code_cond (CmmItem * item, bool jump_if, int label)
 
 void AsmModule::code_local (CmmSimpleDecl * decl)
 {
+   CmmSimpleDecl * outer_local = cur_local;
+   cur_local = decl;
+   code_local_inner (decl);
+   cur_local = outer_local;
+}
+
+void AsmModule::code_local_inner (CmmSimpleDecl * decl)
+{
+   if (nested_funcs.contains (decl)) return;   // (a function defined in a function: its code is made with the others)
    AsmVar * v = var_of (decl);
    if (v == nullptr) return;
    if (! v->global && ! v->is_ref && class_of_type (decl->item_type) != nullptr &&
@@ -261,7 +270,14 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
    if (v->global)
    {
       CmmClass * sc = class_of_type (decl->item_type);
+      // (static QGlobalStatic <T> x = { Q_BASIC_ATOMIC_INITIALIZER (0), false }; of Q_GLOBAL_STATIC
+      // of Qt 4.8: a list of constants is the data of the variable, as for a global variable -
+      // it was copied from a temporary object that nothing filled)
+      bool aggregate_init = decl->init != nullptr && decl->init->value != nullptr && decl->init->value->toInitList () != nullptr;
       if (cmm_lib_main != "" && sc != nullptr && is_cpp_class (sc) && decl->item_type->toPointerDeclarator () == nullptr &&
+          ! v->is_ref && ! v->is_array && aggregate_init)
+         { }
+      else if (cmm_lib_main != "" && sc != nullptr && is_cpp_class (sc) && decl->item_type->toPointerDeclarator () == nullptr &&
           ! v->is_ref && ! v->is_array)
          cpp_static_local (decl);   // static QString result; in a function of a library source
       else if (static_object_array (decl) != nullptr)
@@ -276,6 +292,26 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
 /* inicializace lokalni promenne na jejim miste (i staticke lokalni pri prvnim pruchodu) */
 void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
 {
+   if (vla_decl (decl))
+   {
+      // char * args [n + 1]; - n + 1 elements from the stack (a multiple of 16 bytes: the calls
+      // keep their alignment), the address to the variable
+      if (decl->init != nullptr) fail ("An array of a variable size with an initializer: " + decl->item_name);
+      CmmArrayDeclarator * a = decl->item_type->toArrayDeclarator ();
+      long es = type_size (a->type_from);
+      if (depth != 5) fail ("An array of a variable size: the stack is in use");   // (5: the saved registers, code_function)
+      count_expr (a->lim);
+      gen (a->lim, rax, ALL_REGS);
+      if (es != 1) a_imul_rri (rax, rax, es);
+      a_op_ri (OP_ADD, rax, 15);
+      a_op_ri (OP_AND, rax, -16);
+      a_op_rr (OP_SUB, rsp, rax);
+      a_mov_rr (rax, rsp);
+      Memory m = var_mem (v);
+      m.size = 8;
+      a_store (m, rax);
+      return;
+   }
    if (decl->temp_storage)
    {
       // lower_cond_temps: vynulovane misto, hodnotu da CmmTempInitStat (prvky pole: elem_init)
@@ -394,6 +430,18 @@ void AsmModule::init_local (Memory m, CmmType * type, CmmInitItem * init)
       }
       else if (CmmClass * cls = class_of_type (type))
       {
+         order_fields (cls, list);
+         // (values of members of a union without a name: at the places of those members)
+         {
+            Sequence <CmmInitItem *> a_items;
+            Sequence <CmmSimpleDecl *> a_fields;
+            for (int k = 0; k < anon_items.size (); k ++) { a_items.add (anon_items.get (k)); a_fields.add (anon_fields.get (k)); }
+            for (int k = 0; k < a_items.size (); k ++)
+            {
+               Memory e = m; e.offset += field_offset (a_fields.get (k)) + lib_member_shift (cls, a_fields.get (k));
+               init_local (e, a_fields.get (k)->item_type, a_items.get (k));
+            }
+         }
          CmmInitItem * it = list->first;
          if (cls->members != nullptr)
             for (CmmItem * item = cls->members->first; item != nullptr && it != nullptr; item = item->next)
@@ -658,6 +706,11 @@ void AsmModule::code_stat (CmmItem * stat)
    {
       // using std::swap; in a function of a header (qSwap <T>): the names were found by the parser
    }
+   else if ((kind == caseStat || kind == defaultStat) && nested_case_labels.contains (stat))
+   {
+      // case in a statement of the body of a switch (switch_labels)
+      a_bind (nested_case_labels.get (stat));
+   }
    else
    {
       fail ("Unsupported statement: " + kind_to_str (kind));
@@ -672,6 +725,63 @@ void AsmModule::loop_body (CmmItem * body, int brk, int cont)
    code_stat (body);
    break_labels.pop ();
    continue_labels.pop ();
+}
+
+/* case and default inside a statement of the body of a switch - Duff's device (qt_memfill of
+   Qt 4): switch (n) { case 0: do { * p ++ = v; case 7: * p ++ = v; ... } while (-- k > 0); }
+   The comparisons are made with the others, the labels are bound where the statements are
+   (code_stat). The bodies of nested switches have their own labels. */
+void AsmModule::switch_labels (CmmItem * stat, Dictionary <CmmItem *, int> & labels, int & default_label)
+{
+   if (stat == nullptr) return;
+   if (CmmCaseStat * c = stat->toCaseStat ())
+   {
+      long long v;
+      if (! const_value (c->case_expr, v)) fail ("case value must be constant");
+      int l = new_label ();
+      labels.store (stat, l);
+      case_compare (c, v, l);
+   }
+   else if (stat->kind == defaultStat)
+   {
+      int l = new_label ();
+      labels.store (stat, l);
+      default_label = l;
+   }
+   else if (CmmCompoundStat * s = stat->toCompoundStat ())
+   {
+      if (s->body != nullptr)
+         for (CmmItem * item = s->body->first; item != nullptr; item = item->next)
+            switch_labels (item, labels, default_label);
+   }
+   else if (CmmIfStat * s = stat->toIfStat ())
+   {
+      switch_labels (s->then_stat, labels, default_label);
+      switch_labels (s->else_stat, labels, default_label);
+   }
+   else if (CmmWhileStat * s = stat->toWhileStat ()) switch_labels (s->body, labels, default_label);
+   else if (CmmDoStat * s = stat->toDoStat ()) switch_labels (s->body, labels, default_label);
+   else if (CmmForStat * s = stat->toForStat ()) switch_labels (s->body, labels, default_label);
+}
+
+/* the comparison of the value of the switch (rax) with a case: one value, or the range
+   case low ... high: of GNU */
+void AsmModule::case_compare (CmmCaseStat * c, long long v, int label)
+{
+   if (c->case_high == nullptr)
+   {
+      a_op_ri (OP_CMP, rax, v);
+      a_jcc (C_E, label);
+      return;
+   }
+   long long high;
+   if (! const_value (c->case_high, high)) fail ("case value must be constant");
+   int skip = new_label ();
+   a_op_ri (OP_CMP, rax, v);
+   a_jcc (C_L, skip);
+   a_op_ri (OP_CMP, rax, high);
+   a_jcc (C_LE, label);
+   a_bind (skip);
 }
 
 /* switch: porovnani s konstantami case, telo s navestimi */
@@ -693,8 +803,7 @@ void AsmModule::code_switch (CmmSwitchStat * s)
          if (! const_value (c->case_expr, v)) fail ("case value must be constant");
          int l = new_label ();
          labels.store (item, l);
-         a_op_ri (OP_CMP, rax, v);
-         a_jcc (C_E, l);
+         case_compare (c, v, l);
       }
       else if (item->kind == defaultStat)
       {
@@ -702,6 +811,7 @@ void AsmModule::code_switch (CmmSwitchStat * s)
          labels.store (item, l);
          default_label = l;
       }
+      else switch_labels (item, nested_case_labels, default_label);
    }
    a_jmp (default_label);
    break_labels.push (end);
@@ -720,16 +830,79 @@ void AsmModule::code_switch (CmmSwitchStat * s)
 
    ====================================================================== */
 
+/* a local array whose size is not a constant (C99: char * args [argc + 1];) - its place is taken
+   from the stack when the declaration is reached (local_value), the variable holds its address
+   as a parameter T a [] does. The place is given back at the end of the function. */
+bool AsmModule::vla_decl (CmmSimpleDecl * decl)
+{
+   if (cmm_lib_main == "" || decl == nullptr || decl->item_type == nullptr || is_ref_decl (decl)) return false;
+   CmmArrayDeclarator * a = decl->item_type->toArrayDeclarator ();
+   long long n = 0;
+   return a != nullptr && a->lim != nullptr && ! const_value (a->lim, n);
+}
+
+/* a source of C (--lib-headers, the main file is a .c): a parameter and a result of the type
+   float of every function are passed in single precision, as the ABI of C says - the functions
+   of the source are called by code of other compilers too. (In a register a float is kept as
+   a double; a source of C++ keeps the double between its own functions.) */
+bool AsmModule::c_float_abi ()
+{
+   return cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c";
+}
+
 void AsmModule::alloc_local (CmmSimpleDecl * decl, long & offset)
 {
    AsmVar * v = new AsmVar;
+   if (vla_decl (decl))
+   {
+      v->is_ref = false;
+      v->is_array = false;
+      offset -= 8;
+      v->offset = offset;
+      decl->addr = v;
+      return;
+   }
    v->is_ref = is_ref_decl (decl);
    v->is_array = is_array_type (decl->item_type) && ! v->is_ref;
+   if (! v->is_ref && global_align (decl) > 8)
+      fail ("Local variable " + decl->item_name + " with an alignment over 8 bytes (__attribute__ ((aligned))) is not supported");
    long size = v->is_ref ? 8 : decl_size (decl);
    size = (size + 7) / 8 * 8;
    offset -= size;
    v->offset = offset;
    decl->addr = v;
+}
+
+/* the calls __cm_literal_array (...) in the body of a function */
+class LiteralCalls : public TreeIfc
+{
+public:
+   Sequence <CmmCallExpr *> found;
+   void add (string name, CmmBasic * value) override { visit (value); }
+   void visit (CmmBasic * b)
+   {
+      if (b == nullptr) return;
+      b->subitems (this);
+      if (CmmCallExpr * c = b->toCallExpr ())
+         if (c->left != nullptr && c->left->kind == simpleName && c->left->item_decl == nullptr && c->param_list != nullptr &&
+             c->param_list->first != nullptr && get_simple_name (c->left) == "__cm_literal_array")
+            found.add (c);
+   }
+};
+
+/* the size of an element of ( T [] ) { ... }: the first argument of the call is (T) 0 */
+long AsmModule::literal_elem (CmmCallExpr * call)
+{
+   CmmExpr * first = call->param_list->first->toExpr ();
+   CmmCastExpr * ce = first != nullptr ? first->toCastExpr () : nullptr;
+   CmmSubexprExpr * sub = ce != nullptr && ce->left != nullptr ? ce->left->toSubexprExpr () : nullptr;
+   if (sub == nullptr || sub->param == nullptr) fail ("Compound literal: the type of the array is not known");
+   if (sub->ptr != nullptr && sub->ptr->first != nullptr) return 8;   // ( T * [] ) { ... }
+   CmmType * t = spec_type (sub->param);
+   if (t == nullptr || is_real_type (t)) fail ("Compound literal: the type of the element is not supported");
+   long size = type_size (t);
+   if (size != 1 && size != 2 && size != 4 && size != 8) fail ("Compound literal: an array of objects is not supported");
+   return size;
 }
 
 void AsmModule::scan_locals (CmmItem * stat, long & offset, long & min_offset)
@@ -742,8 +915,43 @@ void AsmModule::scan_locals (CmmItem * stat, long & offset, long & min_offset)
          scan_locals (item, offset, min_offset);
       offset = save; // promenne bloku - misto se znovu pouzije
    }
+   else if (stat->toClass () != nullptr || (stat->toSimpleDecl () != nullptr && stat->toSimpleDecl ()->item_name == "" &&
+                                            stat->toSimpleDecl ()->type_spec != nullptr && stat->toSimpleDecl ()->type_spec->toClass () != nullptr))
+   {
+      // --lib-headers: a local anonymous union (union { QHashData * d; Node * e; }; of qhash.cpp):
+      // its members are local variables at the same place
+      CmmClass * lc = stat->toClass () != nullptr ? stat->toClass () : stat->toSimpleDecl ()->type_spec->toClass ();
+      bool lone = false;   // (the parser entered its members as local variables)
+      if (cmm_lib_main != "" && lc->item_name == "" && lc->members != nullptr)
+         for (CmmItem * item = lc->members->first; item != nullptr; item = item->next)
+            if (cm_local_union_members.contains (item->toDecl ())) lone = true;
+      if (lone)
+      {
+         long size = 0;
+         for (CmmItem * item = lc->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * m = item->toSimpleDecl ())
+               if (m->item_name != "" && ! m->is_function && ! is_func_decl (m))
+               {
+                  long ms = is_ref_decl (m) ? 8 : decl_size (m);
+                  if (ms > size) size = ms;
+               }
+         size = (size + 7) / 8 * 8;
+         offset -= size;
+         for (CmmItem * item = lc->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * m = item->toSimpleDecl ())
+               if (m->item_name != "" && ! m->is_function && ! is_func_decl (m))
+               {
+                  AsmVar * v = new AsmVar;
+                  v->is_ref = false;
+                  v->is_array = is_array_type (m->item_type);
+                  v->offset = offset;
+                  m->addr = v;
+               }
+      }
+   }
    else if (CmmSimpleDecl * d = stat->toSimpleDecl ())
    {
+      if (nested_funcs.contains (d)) return;   // (a function defined here: not a variable)
       if (is_static_decl (d)) { global_variable (d, true); return; }
       alloc_local (d, offset);
       if (d->continue_block != nullptr)
@@ -802,9 +1010,23 @@ bool AsmModule::is_extern_var (CmmDecl * decl)
    if (var_of (decl) != nullptr) return false;
    // (--lib-headers: a variable declared in a header - extern QScreen * qt_screen;)
    // (a static const variable of a header with a value is a constant: gen)
-   if (cmm_lib_main != "" && cmm_lib_file (d->src_file) && member_class (d) == nullptr && simple_init (d) == nullptr &&
-       ! (d->init != nullptr && d->init->value != nullptr && is_array_type (d->item_type))) return true;   // (not: static const int T [] = { ... };)
+   if (cmm_lib_main != "" && cmm_lib_file (d->src_file) && member_class (d) == nullptr && ! lib_data_here (d)) return true;
    return extern_vars.contains (d) || from_system (d);
+}
+
+/* a variable of a header (or of a source included by the main file) whose data this unit makes
+   when it is used: with a simple value, a table (static const int T [] = { ... };), a static
+   variable with a value in braces (static const union { unsigned char c [8]; double d; }
+   qt_be_inf_bytes = { { 0x7f, 0xf0, ... } }; of qnumeric_p.h - no other unit has its symbol) */
+bool AsmModule::lib_data_here (CmmSimpleDecl * d)
+{
+   if (pic_vars.contains (d)) return false;   // --pic: a variable of this unit used through the GOT
+   if (simple_init (d) != nullptr) return true;
+   if (d->init == nullptr || d->init->value == nullptr) return false;
+   // (a source of C: a variable of a header with a value in braces is defined there - struct
+   //  { ... } yutani_options = { .nested = 0, ... }; of toaru/yutani-server.h)
+   if (cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c") return true;
+   return is_array_type (d->item_type) || is_static_decl (d);
 }
 
 void AsmModule::func_prologue (int label, string name)
@@ -840,7 +1062,10 @@ void AsmModule::func_epilogue ()
    inplace_params.clear ();
    inplace_slot.clear ();
    if (cur_result != nullptr && is_real_type (cur_result))
+   {
       a_movq_xr (0, rax);   // vysledek double v xmm0
+      if (c_float_abi () && is_float_type (cur_result)) a_cvt_x (false, 0);   // (a float: single precision)
+   }
    Memory m = mem_reg (rbp);
    m.offset = - (frame_size + 40);
    a_lea (rsp, m);
@@ -886,7 +1111,29 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
       for (CmmItem * p = plist->first; p != nullptr; p = p->next)
          if (CmmSimpleDecl * s = p->toSimpleDecl ())
          {
-            if (s->item_name == "" || is_void_param (s)) continue; // f (void)
+            if (is_void_param (s)) continue; // f (void)
+            if (s->item_name == "")
+            {
+               // a parameter without a name (void qt_format_text (..., int tabstops, int *, int
+               // tabarraylen, QPainter * painter) { } of qpainter.cpp) has no variable, but it
+               // takes its register or its place on the stack: the next ones are behind it
+               bool uref = is_ref_decl (s);
+               CmmClass * uc = cpp_abi_params && ! uref ? class_of_type (s->item_type) : nullptr;
+               if (uc != nullptr && is_cpp_class (uc) && ! cpp_nontrivial (uc))
+               {
+                  int uk [2];
+                  int ub = cpp_classify (uc, uk);
+                  int ugp = 0, ux = 0;
+                  for (int k = 0; k < ub; k ++) { if (uk [k] == 1) ux ++; else ugp ++; }
+                  if (ub > 0 && ngp + ugp <= 6 && nxmm + ux <= 8) { ngp += ugp; nxmm += ux; }
+                  else nstack += (int) (cpp_class_bytes (complete_class (uc)) / 8);
+                  continue;
+               }
+               bool ureal = is_real_type (s->item_type) && ! uref;
+               if (ureal ? nxmm < 8 : ngp < 6) { if (ureal) nxmm ++; else ngp ++; }
+               else nstack ++;
+               continue;
+            }
             bool ref = is_ref_decl (s);
             // method of a library class: a trivial object by value comes in registers (eightbytes
             // by their kinds) or, larger than 16 bytes or without free registers, on the stack
@@ -954,6 +1201,18 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
             params.add (s);
             param_src.add (src);
          }
+   // a function with ... : the place for the registers of the arguments and for its va_list
+   va_save_off = 0;
+   if (pdecl != nullptr && ov_has_dots (pdecl))
+   {
+      offset -= 176;
+      va_save_off = offset;
+      offset -= 24;
+      va_struct_off = offset;
+      va_gp = ngp;
+      va_fp = nxmm;
+      va_stack = nstack;
+   }
    // void repaintDecoration (QRegion r, bool post) { r &= ...; } - the parameter is the temporary
    // that the caller made by the copy constructor and destroys after the call. The callee moved
    // its bytes to the frame and changed the copy: the caller then destroyed the old state (a
@@ -1019,6 +1278,21 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
                for (int i = 0; i < field->construction_list.size (); i++)
                   obj_calls_expr (field->construction_list.get (i), calls);
             }
+   // ( T [] ) { a, b } of C99, the call __cm_literal_array ((T) 0, a, b) of comp.cc: the array has
+   // its place in the frame of the function
+   {
+      LiteralCalls lc;
+      lc.visit (body);
+      for (int i = 0; i < lc.found.size (); i ++)
+      {
+         CmmCallExpr * c = lc.found.get (i);
+         long n = 0;
+         for (CmmItem * a = c->param_list->first; a != nullptr; a = a->next) n ++;
+         long bytes = (n - 1) * literal_elem (c);
+         min_offset -= (bytes + 15) / 8 * 8;
+         literal_slots.store (c, min_offset);
+      }
+   }
    for (size_t i = 0; i < calls.size (); i++)
       if (! ret_slots.contains (calls [i]))
       {
@@ -1041,6 +1315,43 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
    }
    // priznaky podminenych docasnych objektu nad nimi (konstruktor posouva cpp_temp_base niz)
    cpp_flag_size = 8 * cpp_cond_nodes (body, false);
+   // a constructor: the temporaries of the initializers of the bases and of the members
+   // (: QObject (* QSettingsPrivate::create (..., name ().isEmpty () ? a () : b (), ...)) of
+   // qsettings.cpp; the values of the members written in the class, QTextStreamPrivate)
+   if (cmm_lib_main != "")
+   {
+      if (ctor_init != nullptr)
+         for (CmmMemberInitializer * m = ctor_init->first; m != nullptr; m = m->next)
+            if (m->params != nullptr)
+               for (CmmItem * a = m->params->first; a != nullptr; a = a->next)
+               {
+                  cpp_temp_size += cpp_stat_bytes (a);
+                  cpp_flag_size += 8 * cpp_cond_nodes (a, false);
+               }
+      if (ctor_cls != nullptr && ctor_cls->members != nullptr)
+         for (CmmItem * item = ctor_cls->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * field = item->toSimpleDecl ())
+               if (is_field (field))
+               {
+                  if (CmmExpr * fi = simple_init (field))
+                  {
+                     cpp_temp_size += cpp_stat_bytes (fi);
+                     cpp_flag_size += 8 * cpp_cond_nodes (fi, false);
+                  }
+                  for (int i = 0; i < field->construction_list.size (); i++)
+                  {
+                     cpp_temp_size += cpp_stat_bytes (field->construction_list.get (i));
+                     cpp_flag_size += 8 * cpp_cond_nodes (field->construction_list.get (i), false);
+                  }
+                  // a member of a class of the library made by its default constructor: the values of
+                  // its default arguments (ConverterState (ConversionFlags f = DefaultConversion) of
+                  // QTextCodec, three members of QTextStreamPrivate) - 8 bytes for each of them
+                  CmmClass * fc = class_of_type (field->item_type);
+                  if (fc != nullptr && is_cpp_class (fc) && simple_init (field) == nullptr &&
+                      field->construction_list.size () == 0 && ! is_pointer_type (field->item_type))
+                     cpp_temp_size += 32;
+               }
+   }
    min_offset -= cpp_flag_size;
    cpp_flag_base = min_offset;
    cpp_flag_used = 0;
@@ -1059,6 +1370,26 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
 void AsmModule::store_params (Sequence <CmmSimpleDecl *> & params, bool with_this)
 {
    int k = 0;
+   if (va_save_off != 0)
+   {
+      // a function with ... : all the registers of the arguments, for va_arg (the register save
+      // area of the ABI: rdi .. r9 at 0 .. 40, xmm0 .. xmm7 at 48, 64, ... 160)
+      for (int i = 0; i < 6; i ++)
+      {
+         Memory m = mem_reg (rbp);
+         m.offset = va_save_off + 8 * i;
+         m.size = 8;
+         a_store (m, PARAM_REGS [i]);
+      }
+      for (int i = 0; i < 8; i ++)
+      {
+         a_movq_rx (r11, i);
+         Memory m = mem_reg (rbp);
+         m.offset = va_save_off + 48 + 16 * i;
+         m.size = 8;
+         a_store (m, r11);
+      }
+   }
    if (ret_var != nullptr)
    {
       Memory m = var_mem (ret_var);
@@ -1077,6 +1408,7 @@ void AsmModule::store_params (Sequence <CmmSimpleDecl *> & params, bool with_thi
       Memory m = var_mem (var_of (p));
       if (src >= 100)
       {
+         if (c_float_abi () && is_float_type (p->item_type)) a_cvt_x (true, src - 100);   // (the float of the ABI to a double)
          a_movq_rx (rax, src - 100);
          store (m, rax, p->item_type);   // double 8 bajtu, float 4 (cvtsd2ss)
       }
@@ -1163,7 +1495,13 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
    bool unit_init = decl == unit_init_decl;   // --lib-headers: the global objects of a unit without main
 
    func_local = is_static_decl (decl) || is_inline_decl (decl);   // static void usage (), inline - v kazdem souboru zvlast
+   // a source of C: inline uint32_t rgb (...) { ... } in the source itself, declared in its header
+   // without inline (lib/graphics.c of ToaruOS) - the definition of the function for the others
+   if (func_local && ! is_static_decl (decl) && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+       recallFileName (decl->src_file) == cmm_lib_main)
+      func_local = false;
    func_weak = cm_weak_decl (decl);   // instance funkcni sablony (--weak-instances)
+   if (cmm_lib_main != "" && cmm_weak_names.contains (decl->item_name)) func_weak = true;   // __attribute__ ((weak))
    if (cm_local_instance (decl)) func_local = true;   // jinak jen v souboru
    if (unit_init) func_local = true;
    func_prologue (func_label (decl->item_name), decl->item_name);
@@ -1178,10 +1516,29 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
       {
          CmmSimpleDecl * d = global_objects [i];
          ObjLoc loc;
-         loc.mem = var_mem (var_of (d));
+         if (static_object_field.contains (d))
+         {
+            // (QString T::s; - the place of the static member)
+            Memory sm;
+            sm.base = NO_REG;
+            sm.label = static_field_label (static_object_field.get (d));
+            loc.mem = sm;
+         }
+         else loc.mem = var_mem (var_of (d));
          Sequence <CmmExpr *> args;
          for (int k = 0; k < d->construction_list.size (); k++)
             args.add (d->construction_list.get (k));
+         if (cmm_lib_main != "" && dynamic_data.contains (d) && global_dynamic_value (d))
+         {
+            // static int v = f (); - the value of a call (instr-asm-class.cc global_dynamic_value)
+            CmmExpr * ve = simple_init (d);
+            count_expr (ve);
+            if (is_real_type (d->item_type)) fail ("Global variable " + d->item_name + ": a real value of a call is not supported (asm)");
+            gen (ve, rax, ALL_REGS);
+            convert (rax, ve->item_type, d->item_type);
+            store (loc.mem, rax, d->item_type);
+            continue;
+         }
          if (class_of_type (d->item_type) != nullptr && is_cpp_class (class_of_type (d->item_type)))
             cpp_global (d, loc);   // objekt tridy C++ (instr-asm-cpp.inc)
          else

@@ -576,6 +576,11 @@ struct CmmTempInitStat
         assignment_expr,
         comma_expr >
 
+// lambda expression: the node is replaced by the construction of an object of its class
+< execute_on_new
+     on_lambda_value :
+        lambda_value >
+
 < predicate_on_choose
      is_binary_expression :
         // postfix_expr,
@@ -796,10 +801,12 @@ field_scoped_name <choose CmmName>:
       <execute on_base_name>
    )* ;
 
-/* cecko: a.operator== (b), this->operator= (x) - explicitni volani operatoru (Qt 2) */
+/* cecko: a.operator== (b), this->operator= (x) - explicitni volani operatoru (Qt 2);
+   p->~T () - explicit call of a destructor (lower_placement in comp.cc: p->__cm_destroy ()) */
 field_start <select CmmName>: /* auxiliary */
    simple_name |
-   special_function ;
+   special_function |
+   destructor_name ;
 
 /* qualified name */
 
@@ -838,7 +845,7 @@ primary_expr <select CmmExpr>:
    char_value |
    string_value |
    this_expr |
-   lambda_expr |
+   lambda_value |
    subexpr_expr ;
 
 ident_expr <return CmmName>:
@@ -866,8 +873,49 @@ string_item <CmmStringItem, kind=stringItem>:
 this_expr <CmmThisExpr:CmmExpr, kind=thisExpr>:
    "this" ;
 
+/* lambda expression (2026-12-16; before: only [] { } and [&] { }, read and not compiled)
+
+      [ captures ] ( parameters ) mutable -> type { body }
+
+   captures: =  &  this  name  & name, separated by commas; the parameters, mutable and the
+   type of the result may be left out. The parser makes a class of the expression (the
+   captured variables are its members, the body is its operator ()) and the expression
+   becomes the construction of an object of that class: on_lambda_value, cmm-lambda.cc,
+   docs/lambda.md. So no other part of the compiler meets the node CmmLambdaExpr. */
+
+lambda_value <select CmmExpr>:
+   lambda_expr ;
+
 lambda_expr <CmmLambdaExpr:CmmExpr, kind=lambdaExpr>:
-   '[' ( '&' <set by_reference = true> )? ']' body:compound_stat ;
+   '['
+   captures:lambda_capture_list
+   ']'
+   <execute on_open_lambda>
+   (
+      '(' <set has_parameters = true>
+      parameters:parameter_declaration_list
+      ')'
+   )?
+   <execute on_lambda_parameters>
+   ( "mutable" <set a_mutable = true> )?
+   ( "->" result_type:type_id )?
+   body:compound_stat
+   <execute on_close_lambda> ;
+
+lambda_capture_list <CmmLambdaCaptures, kind=lambdaCaptures>:
+   (
+      <add> lambda_capture
+      ( ',' <add> lambda_capture )*
+   )? ;
+
+lambda_capture <CmmLambdaCapture, kind=lambdaCapture>:
+   '=' <set by_copy = true>                               // [=]: the variables the body names, copied
+   |
+   '&' <set by_reference = true> ( name:identifier )?     // [&]: referenced, [&x]: x referenced
+   |
+   "this" <set a_this = true>
+   |
+   name:identifier ;                                      // [x]: x copied
 
 subexpr_expr <CmmSubexprExpr:CmmExpr, kind=subexprExpr>:
    '(' param:expr ptr:ptr_specifier_list ')' ; // cecko: ptr - pretypovani (int *) a, (const void *) p
@@ -1002,22 +1050,20 @@ noexcept_expr <CmmNoexceptExpr:CmmUnaryExpr, kind=noexceptExpr>:
 
 /* new */
 
+/* new T (args), new T [n]; new (p) T (args) - placement: the object is constructed at the
+   address p (the parser hook on_new_expr makes it the call p->__cm_construct (args), see
+   lower_placement in comp.cc); new (T) alone is read as place without a type (not supported) */
 allocation_expr <CmmNewExpr:CmmUnaryExpr, kind=newExpr>:
    "new"
-   // (
-   //    placement:new_placement
-   // )?
    (
-      type1:new_type_id
+      place:subexpr_expr          // (first: the printer of the product tests place first)
+      ( type1:new_type_id )?
    |
-      '(' type2:type_id ')'
+      type1:new_type_id
    )
    (
       '(' init_list:expr_list ')'
    )? ;
-
-// new_placement <CmmNewPlacement>:
-//   '(' list:expr_list ')' ;
 
 new_type_id <CmmNewTypeId, kind=newTypeId>:
    type_spec:type_specifiers
@@ -1176,7 +1222,7 @@ assignment_expr <choose CmmExpr>:
         "&="  <set kind=andAssignExpr> |
         "^="  <set kind=xorAssignExpr> |
         "|="  <set kind=orAssignExpr>  |
-        '?'   <set kind=condExpr> middle:assignment_expr ':' )
+        '?'   <set kind=condExpr> ( middle:assignment_expr )? <execute on_cond_middle> ':' )   // (a ?: b of GNU: comp.cc)
       right:assignment_expr // cecko: a ? b : c ? d : e,  a = b = c (pravostranna asociativita)
    )? ;
 
@@ -1305,7 +1351,9 @@ switch_stat <CmmSwitchStat:CmmStat, kind=switchStat>:
    <execute on_close_switch_statement> ;
 
 case_stat <CmmCaseStat:CmmStat, kind=caseStat>:
-   "case" case_expr:expr ':' ;
+   "case" case_expr:expr
+   ( "..." case_high:expr )?   // case '0' ... '7': of GNU (a source of C)
+   ':' ;
 
 default_stat <CmmDefaultStat:CmmStat, kind=defaultStat>:
    "default" ':' ;
@@ -1425,12 +1473,14 @@ decl_specifier <CmmDeclSpec:CmmExpr, kind=declSpec>:
       )*
    )?
    ( "~" <set a_destructor = true> <execute on_middle_decl_specifier> )?
+   <execute on_decl_class>   // static union { ... } x; - the class is read here (comp.cc, decl_class)
    type_spec:type_specifiers ;
 
 /* const / volatile */
 
 const_specifier <CmmConstSpecifier:CmmExpr, kind=constSpec>:
    "const"
+   <execute on_const_class>   // const union { ... } x;
    type_spec:type_specifiers ;
 
 volatile_specifier <CmmVolatileSpecifier:CmmExpr, kind=volatileSpec>:
@@ -1679,8 +1729,20 @@ initializer <CmmInitializer, kind=initializerKind>:
    ) ;
 
 initializer_item <select CmmInitItem>:
+   designated_initializer |
    simple_initializer |
    initializer_list ;
+
+/* a source of C: .name = value and [index] = value in a list (getToken gives [index] as
+   . __cm_index (index)); on_init_list takes the nodes out of the list again - the values stay,
+   those of an array at their places, those of a structure with their names (cmm_init_field) */
+designated_initializer <CmmInitDesignated:CmmInitItem, kind=initDesignated>:
+   '.'
+   name:identifier
+   ( '(' index:const_expr ')' )?
+   ( '.' sub_name:identifier )?   // .a.b = value (sa_handler of sigaction is ._signal_handlers._handler)
+   '='
+   value:initializer_item ;
 
 simple_initializer <CmmInitSimple:CmmInitItem, kind=initSimple>:
    inner_expr:assignment_expr ;
@@ -1697,6 +1759,7 @@ initializer_list <CmmInitList:CmmInitItem, kind=initList>:
       )*                             // (vypis seznamu: ToCpp::send_initializer_list)
    )?
    <unindent>
+   <execute on_init_list>
    '}' ;
 
 /* ---------------------------------------------------------------------- */
@@ -1913,6 +1976,7 @@ extern_declaration <CmmExtern:CmmDecl, kind=externDecl>:
 
 typedef_declaration <CmmTypedef:CmmDecl, kind=typedefDecl>:
    "typedef"
+   <execute on_open_typedef>
    type_spec:typedef_type
    declarator:simple_declarator
    <execute on_typedef>

@@ -14,6 +14,19 @@ extern Dictionary <CmmSimpleDecl *, int> cmm_lib_special;      // = delete (1), 
 extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_friend;      // friend function declared in a class
 extern Dictionary <string, bool> cmm_lib_star_names;           // struct { ... } * p; - place of p ("file:line:col", comp.cc)
 extern Dictionary <CmmClass *, bool> cmm_lib_alignas;           // class with alignas (...) inside: layout not known (comp.cc)
+// attributes of gcc after } of a class (comp.cc raw_token; a source of C: -imacros with
+// #define __attribute__(x) __cm_attribute__ x): members without padding, alignment of the class
+extern Dictionary <CmmExpr *, bool> cmm_elvis;   // a ?: b of GNU: a ? nullptr : b in the tree, the generator gives a when it is not zero
+extern Dictionary <CmmInitItem *, string> cmm_init_field;   // value of .name = value in a list => the name of the member
+extern Dictionary <CmmClass *, bool> cmm_class_packed;
+// __redirect (symbol, truename) of the headers of ToaruOS (gcc: T symbol __asm__ ("truename")): the
+// function symbol of the source has the name truename for the linker (readdir is readdir64)
+extern Dictionary <string, string> cmm_symbol_redirect;
+string cmm_linker_name (string name);
+extern Dictionary <string, bool> cmm_weak_names;   // functions defined with __attribute__ ((weak)): a weak symbol
+extern Dictionary <string, bool> cmm_ctor_names;   // ... with ((constructor)): called before main (.init_array)
+extern Dictionary <string, long> cmm_var_aligned;   // a global variable with __attribute__ ((aligned (N))): its name => N
+extern Dictionary <CmmClass *, long> cmm_class_aligned;
 /* --lib-headers: functions of the headers that have no symbol in any library (static inline
    functions, function templates) keep their bodies and are compiled where they are used */
 extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_kept;       // header function with its body (comp.cc)
@@ -22,6 +35,7 @@ extern Dictionary <string, CmmClass *> cpp_lib_implicit_ctor;   // symbol of an 
 extern Sequence <CmmSimpleDecl *> cmm_lib_lazy_functions;       // functions of namespaces of headers with bodies read on demand (comp.cc)
 extern Sequence <CmmSimpleDecl *> cmm_lib_wanted;               // functions of headers selected by calls and operators of code (comp.cc)
 extern Dictionary <CmmSimpleDecl *, Sequence <string> *> cmm_lib_tpl_bodies;   // method of a class template => tokens of its body (comp.cc)
+extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_tpl_raw_free;   // function template (not a method) with such a body: its body in the tree is empty
 extern Dictionary <string, CmmClass *> cmm_lib_typeinfo_specs;   // "QString" => template <> class QTypeInfo <QString> (comp.cc)
 extern Dictionary <CmmClass *, string> cmm_lib_typeinfo_arg;     // the specialization => "QString"
 int cpp_lib_typeinfo (CmmExpr * e, long long & value);   // QTypeInfo <T>::name: 0 not such a name, 1 the value, 2 not known (cpp-common.cc)
@@ -30,6 +44,7 @@ CmmSimpleDecl * cpp_lib_key_function (CmmClass * cls);    // first virtual metho
 CmmSimpleDecl * cmm_lib_optional_function (string symbol);   // instance of a function template not compiled yet (comp.cc)
 void cmm_lib_force (CmmSimpleDecl * f);                       // a kept header function is used by code (operators have no name)
 bool cmm_lib_instance (CmmSimpleDecl * f);                    // instance of a function template of a header (made for a call)
+bool cmm_lib_optional (CmmSimpleDecl * f);                    // instance made for a request that need not be used, not asked for by code yet
 bool cmm_lib_needed (CmmSimpleDecl * f);                      // kept and used from the main file (directly or not)
 extern Dictionary <CmmSimpleDecl *, bool> cmm_lib_c_linkage;
 extern string cmm_sys_include;   // directory of the built-in headers (stdio.h, string.h): functions of C   // declared in extern "C" (comp.cc)

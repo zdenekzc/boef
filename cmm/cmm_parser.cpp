@@ -2,77 +2,83 @@
 
 OPEN_NAMESPACE
 
-const unsigned char set_0 [15] = {62, 128, 0, 0, 4, 0, 1, 0, 0, 0, 0, 4, 0, 4, 0};
-// set_0 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ( :: [ operator this
+const unsigned char set_0 [15] = {2, 16, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 4, 0};
+// set_0 :  IDENT & = this
 
-const unsigned char set_1 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 4, 2, 0, 0, 65, 0, 0};
-// set_1 :  const_cast dynamic_cast reinterpret_cast static_cast
+const unsigned char set_1 [15] = {62, 128, 0, 0, 4, 0, 1, 0, 0, 0, 0, 4, 0, 4, 0};
+// set_1 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ( :: [ operator this
 
-const unsigned char set_2 [15] = {0, 0, 0, 0, 0, 0, 0, 136, 0, 65, 48, 0, 12, 0, 82};
-// set_2 :  bool char double float int long short signed unsigned void wchar_t
+const unsigned char set_2 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 4, 2, 0, 0, 65, 0, 0};
+// set_2 :  const_cast dynamic_cast reinterpret_cast static_cast
 
-const unsigned char set_3 [15] = {2, 0, 0, 0, 4, 0, 0, 140, 10, 81, 120, 132, 44, 128, 122};
-// set_3 :  IDENT :: ~ bool char const constexpr double explicit float inline int long mutable operator register short signed static typename unsigned virtual void volatile wchar_t
+const unsigned char set_3 [15] = {0, 0, 0, 0, 0, 0, 0, 136, 0, 65, 48, 0, 12, 0, 82};
+// set_3 :  bool char double float int long short signed unsigned void wchar_t
 
-const unsigned char set_4 [15] = {0, 128, 16, 21, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
-// set_4 :  ( ++ -- -> . [
+const unsigned char set_4 [15] = {2, 0, 0, 0, 4, 0, 0, 140, 10, 81, 120, 132, 44, 128, 122};
+// set_4 :  IDENT :: ~ bool char const constexpr double explicit float inline int long mutable operator register short signed static typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_5 [15] = {62, 145, 154, 1, 4, 0, 33, 188, 255, 251, 255, 135, 255, 255, 255};
-// set_5 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit extern float for friend goto if inline int long mutable namespace new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch template this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
+const unsigned char set_5 [15] = {0, 128, 16, 21, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+// set_5 :  ( ++ -- -> . [
 
-const unsigned char set_6 [15] = {62, 128, 0, 0, 4, 0, 1, 140, 14, 83, 120, 132, 109, 196, 122};
-// set_6 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ( :: [ ~ bool char const const_cast constexpr double dynamic_cast explicit float inline int long mutable operator register reinterpret_cast short signed static static_cast this typeid typename unsigned virtual void volatile wchar_t
+const unsigned char set_6 [15] = {62, 145, 154, 1, 4, 0, 33, 188, 255, 251, 255, 135, 255, 255, 255};
+// set_6 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit extern float for friend goto if inline int long mutable namespace new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch template this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
 
-const unsigned char set_7 [15] = {2, 0, 0, 0, 4, 0, 0, 136, 2, 65, 48, 4, 12, 128, 114};
-// set_7 :  IDENT :: bool char const double float int long operator short signed typename unsigned void volatile wchar_t
+const unsigned char set_7 [15] = {62, 128, 0, 0, 4, 0, 1, 140, 14, 83, 120, 132, 109, 196, 122};
+// set_7 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ( :: [ ~ bool char const const_cast constexpr double dynamic_cast explicit float inline int long mutable operator register reinterpret_cast short signed static static_cast this typeid typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_8 [15] = {62, 145, 154, 1, 4, 0, 1, 140, 78, 83, 120, 135, 125, 204, 122};
-// set_8 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
+const unsigned char set_8 [15] = {2, 0, 0, 0, 4, 0, 0, 136, 2, 65, 48, 4, 12, 128, 114};
+// set_8 :  IDENT :: bool char const double float int long operator short signed typename unsigned void volatile wchar_t
 
-const unsigned char set_9 [15] = {0, 0, 0, 0, 32, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-// set_9 :  < <= > >=
+const unsigned char set_9 [15] = {62, 145, 154, 1, 4, 0, 1, 140, 78, 83, 120, 135, 125, 204, 122};
+// set_9 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_10 [15] = {0, 72, 36, 2, 129, 194, 144, 0, 0, 0, 0, 0, 0, 0, 0};
-// set_10 :  %= &= *= += -= /= <<= = >>= ? ^= |=
+const unsigned char set_10 [15] = {0, 0, 0, 0, 32, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+// set_10 :  < <= > >=
 
-const unsigned char set_11 [15] = {62, 145, 154, 1, 20, 0, 33, 188, 255, 251, 126, 135, 255, 253, 255};
-// set_11 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit extern float for goto if inline int long mutable new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
+const unsigned char set_11 [15] = {0, 72, 36, 2, 129, 194, 144, 0, 0, 0, 0, 0, 0, 0, 0};
+// set_11 :  %= &= *= += -= /= <<= = >>= ? ^= |=
 
-const unsigned char set_12 [15] = {62, 145, 154, 1, 4, 0, 33, 140, 78, 83, 120, 135, 125, 204, 122};
-// set_12 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ { ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
+const unsigned char set_12 [15] = {62, 145, 154, 1, 20, 0, 33, 188, 255, 251, 126, 135, 255, 253, 255};
+// set_12 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool break case char class const const_cast constexpr continue default delete do double dynamic_cast enum explicit extern float for goto if inline int long mutable new noexcept operator register reinterpret_cast return short signed sizeof static static_cast struct switch this throw try typedef typeid typename union unsigned using virtual void volatile wchar_t while
 
-const unsigned char set_13 [15] = {2, 176, 66, 0, 22, 2, 35, 0, 0, 0, 0, 4, 0, 0, 0};
-// set_13 :  IDENT & && ( * , : :: ; = [ [[ { operator
+const unsigned char set_13 [15] = {62, 145, 154, 1, 4, 0, 33, 140, 78, 83, 120, 135, 125, 204, 122};
+// set_13 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: [ { ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_14 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 72, 128, 32, 0, 8};
-// set_14 :  constexpr explicit inline mutable register static virtual
+const unsigned char set_14 [15] = {2, 176, 66, 0, 22, 2, 35, 0, 0, 0, 0, 4, 0, 0, 0};
+// set_14 :  IDENT & && ( * , : :: ; = [ [[ { operator
 
-const unsigned char set_15 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 73, 128, 32, 0, 8};
-// set_15 :  constexpr explicit friend inline mutable register static virtual
+const unsigned char set_15 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 72, 128, 32, 0, 8};
+// set_15 :  constexpr explicit inline mutable register static virtual
 
-const unsigned char set_16 [15] = {0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 48, 0, 4, 0, 0};
-// set_16 :  char int long short
+const unsigned char set_16 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 8, 16, 73, 128, 32, 0, 8};
+// set_16 :  constexpr explicit friend inline mutable register static virtual
 
-const unsigned char set_17 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 48, 0, 8, 0, 2};
-// set_17 :  double int long signed unsigned
+const unsigned char set_17 [15] = {0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 48, 0, 4, 0, 0};
+// set_17 :  char int long short
 
-const unsigned char set_18 [15] = {2, 128, 0, 0, 4, 0, 1, 0, 0, 0, 0, 4, 0, 0, 0};
-// set_18 :  IDENT ( :: [ operator
+const unsigned char set_18 [15] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 48, 0, 8, 0, 2};
+// set_18 :  double int long signed unsigned
 
-const unsigned char set_19 [15] = {62, 145, 154, 65, 4, 0, 1, 140, 78, 83, 120, 135, 125, 204, 122};
-// set_19 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- ... :: [ ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
+const unsigned char set_19 [15] = {2, 128, 0, 0, 4, 0, 1, 0, 0, 0, 0, 4, 0, 0, 0};
+// set_19 :  IDENT ( :: [ operator
 
-const unsigned char set_20 [15] = {2, 176, 2, 0, 4, 2, 3, 0, 0, 0, 0, 4, 0, 0, 0};
-// set_20 :  IDENT & && ( * :: = [ [[ operator
+const unsigned char set_20 [15] = {62, 145, 154, 65, 4, 0, 1, 140, 78, 83, 120, 135, 125, 204, 122};
+// set_20 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- ... :: [ ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_21 [15] = {62, 145, 154, 1, 20, 0, 33, 140, 207, 251, 253, 135, 253, 239, 255};
-// set_21 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool char class const const_cast constexpr delete do double dynamic_cast enum explicit extern float for friend if inline int long mutable namespace new noexcept operator register reinterpret_cast short signed sizeof static static_cast struct switch template this throw typedef typeid typename union unsigned using virtual void volatile wchar_t while
+const unsigned char set_21 [15] = {62, 145, 154, 17, 4, 0, 33, 140, 78, 83, 120, 135, 125, 204, 122};
+// set_21 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- . :: [ { ~ bool char const const_cast constexpr delete double dynamic_cast explicit float inline int long mutable new noexcept operator register reinterpret_cast short signed sizeof static static_cast this throw typeid typename unsigned virtual void volatile wchar_t
 
-const unsigned char set_22 [15] = {62, 145, 154, 1, 20, 0, 33, 140, 79, 219, 125, 247, 253, 238, 255};
-// set_22 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool char class const const_cast constexpr delete double dynamic_cast enum explicit float for friend if inline int long mutable new noexcept operator private protected public register reinterpret_cast short signed sizeof static static_cast struct template this throw typedef typeid typename union unsigned using virtual void volatile wchar_t while
+const unsigned char set_22 [15] = {2, 176, 2, 0, 4, 2, 3, 0, 0, 0, 0, 4, 0, 0, 0};
+// set_22 :  IDENT & && ( * :: = [ [[ operator
 
-const unsigned char set_23 [15] = {2, 0, 0, 0, 4, 0, 0, 136, 3, 65, 48, 4, 12, 130, 114};
-// set_23 :  IDENT :: bool char class const double float int long operator short signed template typename unsigned void volatile wchar_t
+const unsigned char set_23 [15] = {62, 145, 154, 1, 20, 0, 33, 140, 207, 251, 253, 135, 253, 239, 255};
+// set_23 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool char class const const_cast constexpr delete do double dynamic_cast enum explicit extern float for friend if inline int long mutable namespace new noexcept operator register reinterpret_cast short signed sizeof static static_cast struct switch template this throw typedef typeid typename union unsigned using virtual void volatile wchar_t while
+
+const unsigned char set_24 [15] = {62, 145, 154, 1, 20, 0, 33, 140, 79, 219, 125, 247, 253, 238, 255};
+// set_24 :  IDENT NUMBER REAL_NUMBER CHAR_LITERAL STRING_LITERAL ! & ( * + ++ - -- :: ; [ { ~ bool char class const const_cast constexpr delete double dynamic_cast enum explicit float for friend if inline int long mutable new noexcept operator private protected public register reinterpret_cast short signed sizeof static static_cast struct template this throw typedef typeid typename union unsigned using virtual void volatile wchar_t while
+
+const unsigned char set_25 [15] = {2, 0, 0, 0, 4, 0, 0, 136, 3, 65, 48, 4, 12, 130, 114};
+// set_25 :  IDENT :: bool char class const double float int long operator short signed template typename unsigned void volatile wchar_t
 
 
 CmmSimpleName * CmmParser::parse_simple_name ()
@@ -253,6 +259,10 @@ CmmName * CmmParser::parse_field_start ()
       {
          result = parse_special_function ();
       }
+      else if (isSymbol (BIT_NOT))
+      {
+         result = parse_destructor_name ();
+      }
       else {
          stop ("Unexpected token");
       }
@@ -313,7 +323,7 @@ CmmExpr * CmmParser::parse_primary_expr ()
       }
       else if (isSymbol (LBRACKET))
       {
-         result = parse_lambda_expr ();
+         result = parse_lambda_value ();
       }
       else if (isSymbol (LPAREN))
       {
@@ -422,6 +432,15 @@ CmmThisExpr * CmmParser::parse_this_expr ()
       return result;
 }
 
+CmmExpr * CmmParser::parse_lambda_value ()
+{
+
+      CmmExpr * result = NULL;
+      result = parse_lambda_expr ();
+      on_lambda_value (result);
+      return result;
+}
+
 CmmLambdaExpr * CmmParser::parse_lambda_expr ()
 {
 
@@ -430,14 +449,90 @@ CmmLambdaExpr * CmmParser::parse_lambda_expr ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (LBRACKET);
-      if (isSymbol (BIT_AND))
+      result->captures = parse_lambda_capture_list ();
+      stack_pop ();
+      checkSymbol (RBRACKET);
+      on_open_lambda (result);
+      if (isSymbol (LPAREN))
+      {
+         checkSymbol (LPAREN);
+         result->has_parameters = true;
+         result->parameters = parse_parameter_declaration_list ();
+         stack_pop ();
+         checkSymbol (RPAREN);
+      }
+      on_lambda_parameters (result);
+      if (isSymbol (KEYWORD_mutable))
+      {
+         checkSymbol (KEYWORD_mutable);
+         result->a_mutable = true;
+      }
+      if (isSymbol (ARROW))
+      {
+         checkSymbol (ARROW);
+         result->result_type = parse_type_id ();
+         stack_pop ();
+      }
+      result->body = parse_compound_stat ();
+      stack_pop ();
+      on_close_lambda (result);
+      return result;
+}
+
+CmmLambdaCaptures * CmmParser::parse_lambda_capture_list ()
+{
+
+      CmmLambdaCaptures * result = new CmmLambdaCaptures;
+      result->kind = lambdaCaptures;
+      storeLocation (result);
+      stack_push (result);
+      if (testSymbols (set_0))
+      {
+         result->add (parse_lambda_capture ());
+         stack_pop ();
+         while (isSymbol (COMMA))
+         {
+            checkSymbol (COMMA);
+            result->add (parse_lambda_capture ());
+            stack_pop ();
+         }
+      }
+      return result;
+}
+
+CmmLambdaCapture * CmmParser::parse_lambda_capture ()
+{
+
+      CmmLambdaCapture * result = new CmmLambdaCapture;
+      result->kind = lambdaCapture;
+      storeLocation (result);
+      stack_push (result);
+      if (isSymbol (ASSIGN))
+      {
+         checkSymbol (ASSIGN);
+         result->by_copy = true;
+      }
+      else if (isSymbol (BIT_AND))
       {
          checkSymbol (BIT_AND);
          result->by_reference = true;
+         if (isSymbol (IDENT))
+         {
+            result->name = readIdent ();
+         }
       }
-      checkSymbol (RBRACKET);
-      result->body = parse_compound_stat ();
-      stack_pop ();
+      else if (isSymbol (KEYWORD_this))
+      {
+         checkSymbol (KEYWORD_this);
+         result->a_this = true;
+      }
+      else if (isSymbol (IDENT))
+      {
+         result->name = readIdent ();
+      }
+      else {
+         stop ("Unexpected token");
+      }
       return result;
 }
 
@@ -462,11 +557,11 @@ CmmExpr * CmmParser::parse_postfix_start ()
 {
 
       CmmExpr * result = NULL;
-      if (testSymbols (set_0))
+      if (testSymbols (set_1))
       {
          result = parse_primary_expr ();
       }
-      else if (testSymbols (set_1))
+      else if (testSymbols (set_2))
       {
          result = parse_modern_cast_expr ();
       }
@@ -478,7 +573,7 @@ CmmExpr * CmmParser::parse_postfix_start ()
       {
          result = parse_type_name ();
       }
-      else if (testSymbols (set_2))
+      else if (testSymbols (set_3))
       {
          result = parse_simple_type ();
       }
@@ -490,7 +585,7 @@ CmmExpr * CmmParser::parse_postfix_start ()
       {
          result = parse_volatile_specifier ();
       }
-      else if (testSymbols (set_3))
+      else if (testSymbols (set_4))
       {
          result = parse_decl_specifier ();
       }
@@ -722,7 +817,7 @@ CmmItemSect * CmmParser::parse_expr_list ()
       result->kind = itemSect;
       storeLocation (result);
       stack_push (result);
-      if (testSymbols (set_5))
+      if (testSymbols (set_6))
       {
          result->add (parse_versatile_expr ());
          stack_pop ();
@@ -805,7 +900,7 @@ CmmExpr * CmmParser::parse_unary_expr ()
          result = parse_throw_expr ();
          on_new_expr (result);
       }
-      else if (testSymbols (set_6))
+      else if (testSymbols (set_7))
       {
          result = parse_postfix_expr ();
       }
@@ -970,17 +1065,20 @@ CmmNewExpr * CmmParser::parse_allocation_expr ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_new);
-      if (testSymbols (set_7))
+      if (isSymbol (LPAREN))
+      {
+         result->place = parse_subexpr_expr ();
+         stack_pop ();
+         if (testSymbols (set_8))
+         {
+            result->type1 = parse_new_type_id ();
+            stack_pop ();
+         }
+      }
+      else if (testSymbols (set_8))
       {
          result->type1 = parse_new_type_id ();
          stack_pop ();
-      }
-      else if (isSymbol (LPAREN))
-      {
-         checkSymbol (LPAREN);
-         result->type2 = parse_type_id ();
-         stack_pop ();
-         checkSymbol (RPAREN);
       }
       else {
          stop ("Unexpected token");
@@ -1056,7 +1154,7 @@ CmmExpr * CmmParser::parse_cast_expr ()
       result = parse_unary_expr ();
       if (is_cast_expression (result))
       {
-         if (testSymbols (set_8))
+         if (testSymbols (set_9))
          {
             CmmExpr * store = result;
             CmmCastExpr * result0 = new CmmCastExpr;
@@ -1544,8 +1642,12 @@ CmmExpr * CmmParser::parse_assignment_expr ()
             {
                checkSymbol (QUESTION);
                result0->kind = condExpr;
-               result0->middle = parse_assignment_expr ();
-               stack_pop ();
+               if (testSymbols (set_9))
+               {
+                  result0->middle = parse_assignment_expr ();
+                  stack_pop ();
+               }
+               on_cond_middle (result0);
                checkSymbol (COLON);
             }
             else {
@@ -1611,7 +1713,7 @@ CmmItem * CmmParser::parse_stat ()
 {
 
       CmmItem * result = NULL;
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result = parse_flexible_stat ();
       }
@@ -1747,7 +1849,7 @@ CmmItemSect * CmmParser::parse_statement_list ()
       result->kind = itemSect;
       storeLocation (result);
       stack_push (result);
-      while (testSymbols (set_11))
+      while (testSymbols (set_12))
       {
          on_declaration (result);
          result->add (parse_stat ());
@@ -1829,7 +1931,7 @@ CmmForStat * CmmParser::parse_for_stat ()
       stack_push (result);
       checkSymbol (KEYWORD_for);
       checkSymbol (LPAREN);
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result->from_expr = parse_condition ();
          stack_pop ();
@@ -1843,13 +1945,13 @@ CmmForStat * CmmParser::parse_for_stat ()
       else if (isSymbol (SEMICOLON))
       {
          checkSymbol (SEMICOLON);
-         if (testSymbols (set_8))
+         if (testSymbols (set_9))
          {
             result->cond_expr = parse_expr ();
             stack_pop ();
          }
          checkSymbol (SEMICOLON);
-         if (testSymbols (set_8))
+         if (testSymbols (set_9))
          {
             result->step_expr = parse_expr ();
             stack_pop ();
@@ -1895,6 +1997,12 @@ CmmCaseStat * CmmParser::parse_case_stat ()
       checkSymbol (KEYWORD_case);
       result->case_expr = parse_expr ();
       stack_pop ();
+      if (isSymbol (DOTS))
+      {
+         checkSymbol (DOTS);
+         result->case_high = parse_expr ();
+         stack_pop ();
+      }
       checkSymbol (COLON);
       return result;
 }
@@ -1943,9 +2051,9 @@ CmmReturnStat * CmmParser::parse_return_stat ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_return);
-      if (testSymbols (set_8) || isSymbol (LBRACE))
+      if (testSymbols (set_9) || isSymbol (LBRACE))
       {
-         if (testSymbols (set_8))
+         if (testSymbols (set_9))
          {
             result->return_expr = parse_expr ();
             stack_pop ();
@@ -2053,7 +2161,7 @@ CmmItem * CmmParser::parse_versatile_expr ()
 {
 
       CmmItem * result = NULL;
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result = parse_assignment_expr ();
       }
@@ -2154,7 +2262,7 @@ CmmDeclSpec * CmmParser::parse_decl_specifier ()
       result->kind = declSpec;
       storeLocation (result);
       stack_push (result);
-      if (testSymbols (set_14))
+      if (testSymbols (set_15))
       {
          if (isSymbol (KEYWORD_inline))
          {
@@ -2247,6 +2355,7 @@ CmmDeclSpec * CmmParser::parse_decl_specifier ()
          result->a_destructor = true;
          on_middle_decl_specifier (result);
       }
+      on_decl_class (result);
       result->type_spec = parse_type_specifiers ();
       stack_pop ();
       on_decl_specifier (result);
@@ -2261,6 +2370,7 @@ CmmConstSpecifier * CmmParser::parse_const_specifier ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_const);
+      on_const_class (result);
       result->type_spec = parse_type_specifiers ();
       stack_pop ();
       on_const_specifier (result);
@@ -2539,7 +2649,7 @@ CmmType * CmmParser::parse_type_specifiers ()
 {
 
       CmmType * result = NULL;
-      if (testSymbols (set_2))
+      if (testSymbols (set_3))
       {
          result = parse_simple_type ();
       }
@@ -2698,7 +2808,7 @@ CmmArrayDeclarator * CmmParser::parse_array_declarator (CmmDeclarator * store)
       stack_pop ();
       stack_push (result);
       checkSymbol (LBRACKET);
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result->lim = parse_expr ();
          stack_pop ();
@@ -2952,7 +3062,7 @@ CmmItemSect * CmmParser::parse_parameter_declaration_list ()
       result->kind = itemSect;
       storeLocation (result);
       stack_push (result);
-      if (testSymbols (set_19))
+      if (testSymbols (set_20))
       {
          result->add (parse_parameter_declaration ());
          stack_pop ();
@@ -2970,7 +3080,7 @@ CmmItem * CmmParser::parse_parameter_declaration ()
 {
 
       CmmItem * result = NULL;
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result = parse_plain_parameter ();
       }
@@ -3054,7 +3164,7 @@ CmmInitializer * CmmParser::parse_initializer ()
          checkSymbol (KEYWORD_delete);
          result->a_delete = true;
       }
-      else if (testSymbols (set_12))
+      else if (testSymbols (set_21))
       {
          result->value = parse_initializer_item ();
          stack_pop ();
@@ -3069,7 +3179,11 @@ CmmInitItem * CmmParser::parse_initializer_item ()
 {
 
       CmmInitItem * result = NULL;
-      if (testSymbols (set_8))
+      if (isSymbol (DOT))
+      {
+         result = parse_designated_initializer ();
+      }
+      else if (testSymbols (set_9))
       {
          result = parse_simple_initializer ();
       }
@@ -3080,6 +3194,33 @@ CmmInitItem * CmmParser::parse_initializer_item ()
       else {
          stop ("Unexpected token");
       }
+      return result;
+}
+
+CmmInitDesignated * CmmParser::parse_designated_initializer ()
+{
+
+      CmmInitDesignated * result = new CmmInitDesignated;
+      result->kind = initDesignated;
+      storeLocation (result);
+      stack_push (result);
+      checkSymbol (DOT);
+      result->name = readIdent ();
+      if (isSymbol (LPAREN))
+      {
+         checkSymbol (LPAREN);
+         result->index = parse_const_expr ();
+         stack_pop ();
+         checkSymbol (RPAREN);
+      }
+      if (isSymbol (DOT))
+      {
+         checkSymbol (DOT);
+         result->sub_name = readIdent ();
+      }
+      checkSymbol (ASSIGN);
+      result->value = parse_initializer_item ();
+      stack_pop ();
       return result;
 }
 
@@ -3103,20 +3244,21 @@ CmmInitList * CmmParser::parse_initializer_list ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (LBRACE);
-      if (testSymbols (set_12))
+      if (testSymbols (set_21))
       {
          result->add (parse_initializer_item ());
          stack_pop ();
          while (isSymbol (COMMA))
          {
             checkSymbol (COMMA);
-            if (testSymbols (set_12))
+            if (testSymbols (set_21))
             {
                result->add (parse_initializer_item ());
                stack_pop ();
             }
          }
       }
+      on_init_list (result);
       checkSymbol (RBRACE);
       return result;
 }
@@ -3212,14 +3354,14 @@ CmmSimpleDecl * CmmParser::parse_simple_declaration (CmmExpr * store)
       else
       {
          on_open_function (result);
-         if (isSymbol (LBRACE))
+         if (is_deferred_body (result))
+         {
+            result->a_deferred = true;
+         }
+         else if (isSymbol (LBRACE))
          {
             result->body = parse_compound_stat ();
             stack_pop ();
-         }
-         else if (is_deferred_body (result))
-         {
-            result->a_deferred = true;
          }
          on_close_function (result);
       }
@@ -3322,7 +3464,11 @@ CmmConstructorDecl * CmmParser::parse_constructor_declaration (CmmExpr * store)
       else
       {
          on_open_function (result);
-         if (isSymbol (COLON) || isSymbol (LBRACE))
+         if (is_deferred_body (result))
+         {
+            result->a_deferred = true;
+         }
+         else if (isSymbol (COLON) || isSymbol (LBRACE))
          {
             if (isSymbol (COLON))
             {
@@ -3332,10 +3478,6 @@ CmmConstructorDecl * CmmParser::parse_constructor_declaration (CmmExpr * store)
             }
             result->body = parse_compound_stat ();
             stack_pop ();
-         }
-         else if (is_deferred_body (result))
-         {
-            result->a_deferred = true;
          }
          on_close_function (result);
       }
@@ -3401,7 +3543,7 @@ CmmItemSect * CmmParser::parse_declaration_list ()
       storeLocation (result);
       stack_push (result);
       on_declaration_list (result);
-      while (testSymbols (set_21))
+      while (testSymbols (set_23))
       {
          on_declaration (result);
          result->add (parse_declaration ());
@@ -3415,7 +3557,7 @@ CmmItem * CmmParser::parse_declaration ()
 {
 
       CmmItem * result = NULL;
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result = parse_flexible_stat ();
       }
@@ -3565,7 +3707,7 @@ CmmExtern * CmmParser::parse_extern_declaration ()
          stack_pop ();
          checkSymbol (RBRACE);
       }
-      else if (testSymbols (set_21))
+      else if (testSymbols (set_23))
       {
          result->inner_declaration = parse_declaration ();
          stack_pop ();
@@ -3585,6 +3727,7 @@ CmmTypedef * CmmParser::parse_typedef_declaration ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_typedef);
+      on_open_typedef (result);
       result->type_spec = parse_typedef_type ();
       stack_pop ();
       result->declarator = parse_simple_declarator ();
@@ -3598,7 +3741,7 @@ CmmType * CmmParser::parse_typedef_type ()
 {
 
       CmmType * result = NULL;
-      if (testSymbols (set_7))
+      if (testSymbols (set_8))
       {
          result = parse_type_specifiers ();
       }
@@ -3839,7 +3982,7 @@ CmmItem * CmmParser::parse_member_item ()
       {
          result = parse_member_visibility ();
       }
-      else if (testSymbols (set_8))
+      else if (testSymbols (set_9))
       {
          result = parse_flexible_stat ();
       }
@@ -3900,7 +4043,7 @@ CmmItemSect * CmmParser::parse_member_list ()
       result->kind = itemSect;
       storeLocation (result);
       stack_push (result);
-      while (testSymbols (set_22))
+      while (testSymbols (set_24))
       {
          on_declaration (result);
          on_start_member_item (result);
@@ -4042,7 +4185,7 @@ CmmSpecialFuction * CmmParser::parse_special_function ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_operator);
-      if (testSymbols (set_7))
+      if (testSymbols (set_8))
       {
          result->conv = parse_conversion_specifiers ();
          stack_pop ();
@@ -4298,7 +4441,7 @@ CmmTemplateParamSect * CmmParser::parse_template_param_list ()
       result->kind = templateParamSect;
       storeLocation (result);
       stack_push (result);
-      if (testSymbols (set_23))
+      if (testSymbols (set_25))
       {
          result->add (parse_template_param ());
          stack_pop ();
@@ -4320,7 +4463,7 @@ CmmTemplateParam * CmmParser::parse_template_param ()
       {
          result = parse_template_type_param ();
       }
-      else if (testSymbols (set_7))
+      else if (testSymbols (set_8))
       {
          result = parse_template_normal_param ();
       }
@@ -4411,7 +4554,7 @@ CmmTemplateArgSect * CmmParser::parse_template_arg_list ()
       stack_push (result);
       checkSymbol (LESS);
       on_open_template_args (result);
-      if (testSymbols (set_19))
+      if (testSymbols (set_20))
       {
          result->add (parse_template_arg ());
          stack_pop ();
@@ -4439,7 +4582,7 @@ CmmTemplateArg * CmmParser::parse_template_arg ()
          result->const_value = parse_int_value ();
          stack_pop ();
       }
-      else if (testSymbols (set_19))
+      else if (testSymbols (set_20))
       {
          result->value = parse_parameter_declaration ();
          stack_pop ();
@@ -4491,7 +4634,7 @@ CmmHandlerItem * CmmParser::parse_handler ()
       stack_push (result);
       checkSymbol (KEYWORD_catch);
       checkSymbol (LPAREN);
-      if (testSymbols (set_7))
+      if (testSymbols (set_8))
       {
          result->type_spec = parse_type_specifiers ();
          stack_pop ();
@@ -4520,7 +4663,7 @@ CmmThrowExpr * CmmParser::parse_throw_expr ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_throw);
-      if (testSymbols (set_8))
+      if (testSymbols (set_9))
       {
          result->inner_expr = parse_assignment_expr ();
          stack_pop ();
@@ -4538,7 +4681,7 @@ CmmExceptionSect * CmmParser::parse_exception_specification ()
       stack_push (result);
       checkSymbol (KEYWORD_throw);
       checkSymbol (LPAREN);
-      if (testSymbols (set_7))
+      if (testSymbols (set_8))
       {
          result->add (parse_exception_specification_item ());
          stack_pop ();
@@ -4592,6 +4735,10 @@ void CmmParser::on_binary_expr (CmmExpr * item)
 }
 
 void CmmParser::on_new_expr (CmmExpr * & item)
+{
+}
+
+void CmmParser::on_lambda_value (CmmExpr * & item)
 {
 }
 
@@ -4775,7 +4922,23 @@ bool CmmParser::is_template_name (CmmName * item)
       return false;
 }
 
+void CmmParser::on_open_lambda (CmmLambdaExpr * item)
+{
+}
+
+void CmmParser::on_lambda_parameters (CmmLambdaExpr * item)
+{
+}
+
+void CmmParser::on_close_lambda (CmmLambdaExpr * item)
+{
+}
+
 void CmmParser::on_middle_bit_not_expr (CmmBitNotExpr * item)
+{
+}
+
+void CmmParser::on_cond_middle (CmmAssignmentExpr * item)
 {
 }
 
@@ -4867,6 +5030,14 @@ void CmmParser::on_middle_decl_specifier (CmmDeclSpec * item)
 {
 }
 
+void CmmParser::on_decl_class (CmmDeclSpec * item)
+{
+}
+
+void CmmParser::on_const_class (CmmConstSpecifier * item)
+{
+}
+
 void CmmParser::on_open_function_params (CmmFunctionDeclarator * item)
 {
 }
@@ -4892,6 +5063,10 @@ void CmmParser::on_initializer (CmmSimpleDecl * item)
 }
 
 void CmmParser::on_parameter_item (CmmSimpleDecl * item)
+{
+}
+
+void CmmParser::on_init_list (CmmInitList * item)
 {
 }
 
@@ -4971,6 +5146,10 @@ void CmmParser::on_using (CmmUsing * item)
 }
 
 void CmmParser::on_open_extern (CmmExtern * item)
+{
+}
+
+void CmmParser::on_open_typedef (CmmTypedef * item)
 {
 }
 

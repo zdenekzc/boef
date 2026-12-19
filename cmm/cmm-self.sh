@@ -31,8 +31,8 @@ CFLAGS="-std=gnu11 -g -w -I $TOP/cminirt -I $TOP/asm"
 # the source list must match boef-makefiles.py (cmm_OBJECTS without cminirt-host.cc,
 # which is compiled by gcc)
 SRC="../utils/conv.cc ../utils/str.cc ../utils/inf.cc ../utils/textio.cc ../utils/envio.cc
- cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc lower-lifetime.cc cmm-passes.cc sem-types.cc c2cpp.cc c2py.cc
- cpp-common.cc cpp-lib.cc instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc basic.cc basic-expr.cc basic-ffi.cc dump.cc cmm-front.cc cmm_main.cc"
+ cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc lower-lifetime.cc cmm-passes.cc sem-types.cc type-rules.cc c2cpp.cc c2py.cc
+ cpp-common.cc cpp-lib.cc instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc basic.cc basic-expr.cc basic-ffi.cc dump.cc cmm-front.cc cmm-app.cc cmm_main.cc"
 PASM_SRC="../asm/pasmlib.c ../asm/code.c ../asm/def.c ../asm/expr.c ../asm/inst.c ../asm/key.c
  ../asm/oth.c ../asm/asmlist.c"
 

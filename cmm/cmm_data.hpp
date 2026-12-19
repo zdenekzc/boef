@@ -55,6 +55,8 @@ class CmmStringCont;
 class CmmStringItem;
 class CmmThisExpr;
 class CmmLambdaExpr;
+class CmmLambdaCaptures;
+class CmmLambdaCapture;
 class CmmSubexprExpr;
 class CmmModernCastExpr;
 class CmmTypeidExpr;
@@ -112,6 +114,7 @@ class CmmDotsParam;
 class CmmTypeid;
 class CmmInitializer;
 class CmmInitItem;
+class CmmInitDesignated;
 class CmmInitSimple;
 class CmmInitList;
 class CmmAttr;
@@ -299,6 +302,8 @@ enum CmmBasic_kind
    templateNormalParam,
    stringCont,
    stringItem,
+   lambdaCaptures,
+   lambdaCapture,
    newTypeId,
    newArrayLimit,
    cvSpecifier,
@@ -307,6 +312,7 @@ enum CmmBasic_kind
    typeid_Kind,
    initializerKind,
    initItem_Kind,
+   initDesignated,
    initSimple,
    initList,
    attrKind,
@@ -506,6 +512,10 @@ public:
    virtual CmmThisExpr * toThisExpr ();
    virtual CmmLambdaExpr * conv_CmmLambdaExpr ();
    virtual CmmLambdaExpr * toLambdaExpr ();
+   virtual CmmLambdaCaptures * conv_CmmLambdaCaptures ();
+   virtual CmmLambdaCaptures * toLambdaCaptures ();
+   virtual CmmLambdaCapture * conv_CmmLambdaCapture ();
+   virtual CmmLambdaCapture * toLambdaCapture ();
    virtual CmmSubexprExpr * conv_CmmSubexprExpr ();
    virtual CmmSubexprExpr * toSubexprExpr ();
    virtual CmmModernCastExpr * conv_CmmModernCastExpr ();
@@ -620,6 +630,8 @@ public:
    virtual CmmInitializer * toInitializer ();
    virtual CmmInitItem * conv_CmmInitItem ();
    virtual CmmInitItem * toInitItem ();
+   virtual CmmInitDesignated * conv_CmmInitDesignated ();
+   virtual CmmInitDesignated * toInitDesignated ();
    virtual CmmInitSimple * conv_CmmInitSimple ();
    virtual CmmInitSimple * toInitSimple ();
    virtual CmmInitList * conv_CmmInitList ();
@@ -1517,7 +1529,11 @@ public:
 class CmmLambdaExpr : public CmmExpr
 {
 public:
-   bool by_reference;
+   CmmLambdaCaptures * captures;
+   bool has_parameters;
+   CmmItemSect * parameters;
+   bool a_mutable;
+   CmmTypeid * result_type;
    CmmCompoundStat * body;
 
       virtual void properties (PropertyIfc * prop);
@@ -1527,6 +1543,53 @@ public:
    CmmLambdaExpr ();
    virtual CmmLambdaExpr * conv_CmmLambdaExpr ();
    virtual CmmLambdaExpr * toLambdaExpr ();
+};
+
+class CmmLambdaCaptures : public CmmBasic
+{
+public:
+   Sequence < CmmLambdaCapture * > items;
+
+      CmmLambdaCapture * first = nullptr;
+      CmmLambdaCapture * last = nullptr;
+      void syncItems ();
+      void link_item (CmmLambdaCapture * item, CmmLambdaCapture * bef, CmmLambdaCapture * aft);
+      void insertFirst (CmmLambdaCapture * item);
+      void add (CmmLambdaCapture * item);
+      void removeItem (CmmLambdaCapture * item);
+      void removeAll ();
+
+      virtual void properties (PropertyIfc * prop);
+      virtual void subitems (TreeIfc * tree);
+      virtual string type_name ();
+
+   CmmLambdaCaptures ();
+   virtual CmmLambdaCaptures * conv_CmmLambdaCaptures ();
+   virtual CmmLambdaCaptures * toLambdaCaptures ();
+};
+
+class CmmLambdaCapture : public CmmBasic
+{
+public:
+   bool by_copy;
+   bool by_reference;
+   string name;
+   bool a_this;
+
+      CmmLambdaCaptures * up = nullptr;
+      CmmLambdaCapture * prev = nullptr;
+      CmmLambdaCapture * next = nullptr;
+      void insertBefore (CmmLambdaCapture * item);
+      void insertAfter (CmmLambdaCapture * item);
+      void remove ();
+
+      virtual void properties (PropertyIfc * prop);
+      virtual void subitems (TreeIfc * tree);
+      virtual string type_name ();
+
+   CmmLambdaCapture ();
+   virtual CmmLambdaCapture * conv_CmmLambdaCapture ();
+   virtual CmmLambdaCapture * toLambdaCapture ();
 };
 
 class CmmSubexprExpr : public CmmExpr
@@ -1789,8 +1852,8 @@ public:
 class CmmNewExpr : public CmmUnaryExpr
 {
 public:
+   CmmSubexprExpr * place;
    CmmNewTypeId * type1;
-   CmmTypeid * type2;
    CmmItemSect * init_list;
 
       virtual void properties (PropertyIfc * prop);
@@ -1972,6 +2035,7 @@ class CmmCaseStat : public CmmStat
 {
 public:
    CmmExpr * case_expr;
+   CmmExpr * case_high;
 
       virtual void properties (PropertyIfc * prop);
       virtual void subitems (TreeIfc * tree);
@@ -2398,6 +2462,23 @@ public:
    CmmInitItem ();
    virtual CmmInitItem * conv_CmmInitItem ();
    virtual CmmInitItem * toInitItem ();
+};
+
+class CmmInitDesignated : public CmmInitItem
+{
+public:
+   string name;
+   CmmExpr * index;
+   string sub_name;
+   CmmInitItem * value;
+
+      virtual void properties (PropertyIfc * prop);
+      virtual void subitems (TreeIfc * tree);
+      virtual string type_name ();
+
+   CmmInitDesignated ();
+   virtual CmmInitDesignated * conv_CmmInitDesignated ();
+   virtual CmmInitDesignated * toInitDesignated ();
 };
 
 class CmmInitSimple : public CmmInitItem

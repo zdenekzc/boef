@@ -55,11 +55,13 @@ cmm_OBJECTS = \
    $(BUILD)/cmm/lower-lifetime.o \
    $(BUILD)/cmm/cmm-passes.o \
    $(BUILD)/cmm/sem-types.o \
+   $(BUILD)/cmm/type-rules.o \
    $(BUILD)/cmm/c2cpp.o \
    $(BUILD)/cmm/c2py.o \
    $(BUILD)/cmm/cpp-common.o \
    $(BUILD)/cmm/cpp-lib.o \
    $(BUILD)/cmm/cmm-front.o \
+   $(BUILD)/cmm/cmm-app.o \
    $(BUILD)/cmm/cmm_main.o \
    $(BUILD)/cmm/instr-asm.o \
    $(BUILD)/cmm/instr-asm-data.o \
@@ -136,6 +138,10 @@ $(BUILD)/cmm/sem-types.o: sem-types.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/type-rules.o: type-rules.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/c2cpp.o: c2cpp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
@@ -153,6 +159,10 @@ $(BUILD)/cmm/cpp-lib.o: cpp-lib.cc
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cmm/cmm-front.o: cmm-front.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-app.o: cmm-app.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -258,6 +268,12 @@ test-libstdcxx: cmm.bin
 test-qt-headers: cmm.bin
 	sh test-qt-headers.sh
 
+test-lib-source: cmm.bin
+	sh test-lib-source.sh
+
+test-qt4-lib: cmm.bin
+	sh test-qt4-lib.sh
+
 quick: test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers
 
 # CLEAN
@@ -277,4 +293,4 @@ clean:
 	- rm -rf $(BUILD)
 	test -z "$(CLEAN_FILES)" || rm -f $(CLEAN_FILES)
 
-.PHONY: all clean FORCE parser test-self test-pasm test-basic test-basic-qt test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-qt-headers quick
+.PHONY: all clean FORCE parser test-self test-pasm test-basic test-basic-qt test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-qt-headers test-lib-source test-qt4-lib quick

@@ -83,6 +83,26 @@ CmmExpr * AsmModule::copy_init_field (CmmSimpleDecl * field, CmmCtorInitializer 
 void AsmModule::copy_value (int dst, int src, CmmType * type, int tmp)
 {
    CmmClass * dcls = class_of_type (type);
+   // --lib-headers: an object of a class of C++ whose copy is not a copy of its bytes (def (d)
+   // with a QFontDef - two QStrings, no declared copy constructor - in the constructor of a
+   // class of the source): its copy constructor, the declared or the implicit one
+   if (cmm_lib_main != "" && dcls != nullptr && is_cpp_class (complete_class (dcls)) && cpp_nontrivial (complete_class (dcls)))
+   {
+      string csym = cpp_copy_symbol (complete_class (dcls), false);
+      if (csym != "")
+      {
+         a_push (dst); depth ++;   // (kept for the caller)
+         { int r = rax; a_mov_rr (r, dst); } rt_arg ();
+         { int r = rax; a_mov_rr (r, src); } rt_arg ();
+         for (int i = 2; i > 0; i --) { a_pop (PARAM_REGS [i - 1]); depth --; }
+         bool pad = (depth % 2) != 0;
+         if (pad) { a_op_ri (OP_SUB, rsp, 8); depth ++; }
+         cpp_call_symbol (csym);
+         if (pad) { a_op_ri (OP_ADD, rsp, 8); depth --; }
+         a_pop (dst); depth --;
+         return;
+      }
+   }
    // --lib-headers: a class of the source with members of classes of C++ (struct QShortcutEntry
    // { QKeySequence keyseq; ... }; QShortcutEntry entry = list.at (i);) - its copy constructor
    // of C++ (declared, or the implicit one that g++ makes in the object of the same source; the
@@ -104,6 +124,16 @@ void AsmModule::copy_value (int dst, int src, CmmType * type, int tmp)
          // (the real libstdc++: no object of g++ of the same source - the implicit constructor is
          // made by this unit, code_src_copies)
          int cl = cmm_imacros != "" ? src_copy_label (complete_class (dcls), csym) : 0;
+         // (its own copy constructor - Key (const Key & o) : style (o.style), ... of QtFontStyle
+         // of qfontdatabase.cpp, a parameter by value: the constructor of the class, code_class)
+         if (cl == 0)
+            if (CmmSimpleDecl * uc = user_copy_ctor (complete_class (dcls)))
+            {
+               Sequence <CmmSimpleDecl *> ctors;
+               constructors (complete_class (dcls), ctors);
+               for (int i = 0; i < ctors.size () && cl == 0; i ++)
+                  if (ctors.get (i) == uc) cl = ctor_label (complete_class (dcls), i);
+            }
          if (cl != 0)
          {
             for (int i = 2; i > 0; i --) { a_pop (PARAM_REGS [i - 1]); depth --; }
@@ -540,6 +570,21 @@ int AsmModule::static_field_label (CmmSimpleDecl * field)
          if (sym != "") name = sym;
       }
       static_field_labels [field] = named_label (name, false);
+      // the definition with a value is in a header (const int QXmlStreamReader_Table::lhs [] =
+      // { ... }; of qxmlstream_p.h, included only by qxmlstream.cpp): the data are made here, as
+      // g++ makes them in every unit that includes the definition (collect sees the main file only)
+      if (cls != nullptr && cmm_lib_main != "" && ! static_field_defined.contains (field))
+         for (int k = 0; k < cls->implementation_list.size (); k ++)
+         {
+            CmmSimpleDecl * d = cls->implementation_list.get (k);
+            if (d == nullptr || d->item_name != field->item_name || d->is_function || is_func_decl (d)) continue;
+            if (d->init == nullptr || d->init->value == nullptr || ! cmm_lib_file (d->src_file)) continue;
+            static_field_defined.store (field, true);
+            static_field_defns.store (field, d);
+            if (simple_init (d) != nullptr) static_field_inits [field] = simple_init (d);
+            if (d->init->value->toInitList () != nullptr) static_field_lists [field] = d->init->value;
+            break;
+         }
    }
    return static_field_labels [field];
 }
@@ -595,9 +640,10 @@ void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr 
    {
       // member array of objects of a class of C++ (QBrush br [3] [20]): the default constructor
       // of every element
-      if (! loc.in_this && cmm_lib_main != "" && args.size () == 0 && ! cpp_nontrivial (complete_class (ac)) && acount <= 256)
+      if (! loc.in_this && cmm_lib_main != "" && args.size () == 0 && acount <= 256)
       {
-         // a local array of objects of a class of C++ without a destructor (QPointF pts [4];):
+         // a local array of objects of a class of C++ (QPointF pts [4]; QString ampm [2]; - the
+         // destructors are called by destruct_object at the end of the variable):
          // the default constructor of every element
          Sequence <CmmExpr *> no_args;
          CppNode * plan = cpp_plan_ctor (complete_class (ac), no_args);
@@ -607,7 +653,7 @@ void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr 
          for (long long k = 0; k < acount; k ++)
          {
             Memory em = loc.mem;
-            em.offset += k * cpp_class_bytes (complete_class (ac));
+            em.offset += k * cpp_class_exact (complete_class (ac));   // (the size of an element, not rounded to 8 bytes)
             a_lea (rdi, em);
             a_op_ri (OP_SUB, rsp, 8);   // (five registers are saved: the stack is aligned for the call)
             cpp_call_symbol (plan->symbol);
@@ -883,8 +929,55 @@ void AsmModule::gen_modern_cast (CmmModernCastExpr * m, int t, int avail, bool w
       if (t != rax) a_mov_rr (t, rax);
       return;
    }
-   if (ref || want_addr) { gen_addr (param, t, avail); return; }
+   // static_cast <const QWidget *> (pd) with a QPaintDevice * (qt_x11Info of qpaintdevice_x11.cpp):
+   // a pointer (or a reference) to a base that is not the first one becomes a pointer to the
+   // derived object - the offset of the base is taken off (null stays null); to a base: added
+   long shift = 0;
+   // (the class of const QWidget *: the type without const)
+   CmmClass * to_cls = cls;
+   if (to_cls == nullptr && cmm_lib_main != "" && m->type->type_spec != nullptr)
+   {
+      CmmItem * ts = m->type->type_spec;
+      for (int guard = 0; ts != nullptr && guard < 10; guard ++)
+      {
+         if (CmmConstSpecifier * cs = ts->toConstSpecifier ()) ts = cs->type_spec;
+         else if (CmmDeclSpec * ds = ts->toDeclSpec ()) ts = ds->type_spec;
+         else break;
+      }
+      if (CmmExpr * te = ts != nullptr ? ts->toExpr () : nullptr) to_cls = class_of_type (spec_type (te));
+   }
+   if (cmm_lib_main != "" && m->cast_kind == staticCast && to_cls != nullptr && param != nullptr && param->item_type != nullptr)
+   {
+      CmmClass * to = complete_class (to_cls);
+      bool pointer = m->type->declarator != nullptr && m->type->declarator->toPointerDeclarator () != nullptr;
+      CmmType * pt = param->item_type;
+      if (CmmReferenceDeclarator * rd = pt->toReferenceDeclarator ()) pt = rd->type_from;
+      CmmClass * from = nullptr;
+      if (pointer && pt != nullptr && is_pointer_type (pt)) from = complete_class (class_of_ptr (pt));
+      else if (ref && pt != nullptr && ! is_pointer_type (pt)) from = complete_class (class_of_type (pt));
+      if (from != nullptr && to != nullptr && from != to && is_cpp_class (from) && is_cpp_class (to))
+      {
+         long down = cpp_base_offset (to, from);   // from is a base of to
+         long up = cpp_base_offset (from, to);     // to is a base of from
+         if (down > 0) shift = - down;
+         else if (up > 0) shift = up;
+      }
+   }
+   if (ref || want_addr)
+   {
+      gen_addr (param, t, avail);
+      if (shift != 0) a_op_ri (OP_ADD, t, shift);
+      return;
+   }
    gen (param, t, avail);
+   if (shift != 0)
+   {
+      int skip = new_label ();
+      a_test_rr (t, t);
+      a_jcc (C_E, skip);
+      a_op_ri (OP_ADD, t, shift);
+      a_bind (skip);
+   }
    if (m->type->declarator == nullptr || m->type->declarator->kind == emptyDeclarator)
       convert (t, param->item_type, target);   // static_cast <double> (i) - deklarator je prazdny
 }
@@ -912,7 +1005,8 @@ void AsmModule::gen_new (CmmNewExpr * n, int t, int avail)
 
    if (ti->first != nullptr)
    {
-      // new T [n]: vynulovana pamet
+      // new T [n]: vynulovana pamet (a class with a constructor or a destructor: the parser
+      // made it the call of cm_new_objects <T>, lib/cmm-containers.h - lower_new_array in comp.cc)
       if (cls != nullptr && needs_ctor (cls)) fail ("new T [n] with constructor is not supported (asm)");
       gen (ti->first->value, rdi, avail | CALLER);
       a_mov_ri (rsi, size);
@@ -924,7 +1018,12 @@ void AsmModule::gen_new (CmmNewExpr * n, int t, int avail)
    a_mov_ri (rdi, 1);
    a_mov_ri (rsi, size);
    call_aligned (calloc_fn);
-   if ((cls != nullptr && needs_ctor (cls)) || (cls == nullptr && args.size () == 1))
+   // new T (other) of a class with constructors, none of them the copy constructor
+   // (d_ptr = new QPrinterInfoPrivate (* src.d_ptr)): a copy of the object, as T c (other)
+   bool new_copy = cls != nullptr && args.size () == 1 && cmm_lib_main != "" && needs_ctor (cls) &&
+                   copy_init (cls, n->init_list) != nullptr && args.get (0)->item_type != nullptr &&
+                   ! is_pointer_type (args.get (0)->item_type);
+   if (! new_copy && ((cls != nullptr && needs_ctor (cls)) || (cls == nullptr && args.size () == 1)))
    {
       // ukazatel musi prezit volani konstruktoru (vypocet argumentu): callee-saved registr
       int r = pick (avail & CALLEE, (bit (t) & CALLEE) ? t : -1);
@@ -950,7 +1049,8 @@ void AsmModule::gen_new (CmmNewExpr * n, int t, int avail)
    // new T (other) of a class of the source without a constructor (new UsageInfo (* src) of
    // QList <UsageInfo>::node_copy, compiled by cmm): a copy of the object
    if (cls != nullptr && args.size () == 1 && cmm_lib_main != "" && args.get (0)->item_type != nullptr &&
-       ! is_pointer_type (args.get (0)->item_type) && complete_class (class_of_type (args.get (0)->item_type)) == complete_class (cls))
+       ! is_pointer_type (args.get (0)->item_type) &&
+       (new_copy || complete_class (class_of_type (args.get (0)->item_type)) == complete_class (cls)))
    {
       int r = pick (avail & CALLEE, (bit (t) & CALLEE) ? t : -1);
       int rs = pick (avail & CALLEE & ~ bit (r), -1);
@@ -978,6 +1078,7 @@ void AsmModule::gen_delete (CmmDeleteExpr * d, int t, int avail)
    CmmClass * cls = class_of_ptr (p->item_type);
    SelfArg none;
    Sequence <CmmExpr *> no_args;
+   // (delete [] p of objects with a destructor: cm_delete_objects <T>, lower_new_array in comp.cc)
    if (cls != nullptr && ! d->a_array && (virtual_dtor_index (cls) >= 0 || needs_dtor (cls)))
    {
       int skip = new_label ();
@@ -1018,7 +1119,7 @@ void AsmModule::code_method (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl
    Sequence <CmmSimpleDecl *> params;
    cpp_current_class = cls;   // implicitni this ve tride odvozene od tridy C++
    cpp_current_const = cpp_const_method (defn);
-   cpp_abi_params = cmm_lib_main != "" && is_cpp_class (cls);
+   cpp_abi_params = cmm_lib_main != "" && (is_cpp_class (cls) || src_abi_method (cls, decl));
    frame_size = frame_of (defn, defn->body, ! st, params);
    cur_result = result_type (decl);
    cur_ref = returns_ref (decl);
@@ -1306,6 +1407,21 @@ void AsmModule::code_unit_init ()
    a_init_array (func_label (decl->item_name));
 }
 
+/* __attribute__ ((aligned (N))) of a global variable or of the class of its type (the page
+   tables and the GDT of the kernel of ToaruOS): the alignment of its data, 8 otherwise */
+long AsmModule::global_align (CmmSimpleDecl * decl)
+{
+   long a = 8;
+   if (decl == nullptr || cmm_lib_main == "") return a;
+   if (cmm_var_aligned.contains (decl->item_name) && cmm_var_aligned.get (decl->item_name) > a) a = cmm_var_aligned.get (decl->item_name);
+   CmmType * t = decl->item_type;
+   while (t != nullptr && t->toArrayDeclarator () != nullptr) t = t->toArrayDeclarator ()->type_from;
+   if (t != nullptr && t->toPointerDeclarator () == nullptr)
+      if (CmmClass * cls = complete_class (class_of_type (t)))
+         if (cmm_class_aligned.contains (cls) && cmm_class_aligned.get (cls) > a) a = cmm_class_aligned.get (cls);
+   return a;
+}
+
 void AsmModule::global_variable (CmmSimpleDecl * decl, bool local_static)
 {
    AsmVar * v = new AsmVar;
@@ -1318,12 +1434,87 @@ void AsmModule::global_variable (CmmSimpleDecl * decl, bool local_static)
    if (! local_static && cmm_lib_main != "" && cmm_imacros != "" && cpp_lib_var_symbol (decl) != "") vsym = cpp_lib_var_symbol (decl);
    a_symbol (v->label, local_static ? "S_" + decl->item_name + "_" + IntToStr (v->label) : vsym, false);
    decl->addr = v;
+   // --pic: a global variable with a symbol is used as an extern one - its address from the
+   // global offset table (is_extern_var); the variable itself is kept for its data
+   if (cmm_pic && cmm_lib_main != "" && ! local_static && ! is_static_decl (decl) &&
+       ! (decl->type_spec != nullptr && is_const_spec (decl->type_spec)))
+   {
+      pic_vars.store (decl, v);
+      extern_vars.store (decl, true);
+      decl->addr = nullptr;
+   }
    data_vars.add (decl);
    data_static.add (local_static);
 }
 
+/* a global variable of a simple type (a number, a pointer) with a value that is a call of a
+   function: the value is computed when the program starts (--lib-headers) */
+bool AsmModule::global_dynamic_value (CmmSimpleDecl * d)
+{
+   if (d == nullptr || d->item_type == nullptr || is_ref_decl (d) || is_array_type (d->item_type)) return false;
+   if (is_object_type (d->item_type) || is_value_type (d->item_type)) return false;
+   CmmExpr * e = simple_init (d);
+   while (e != nullptr && e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr) e = e->toSubexprExpr ()->param;
+   if (e == nullptr || e->kind != callExpr) return false;
+   CmmCallExpr * call = e->toCallExpr ();
+   if (call->left == nullptr || convClass (call->left->item_decl) != nullptr) return false;   // T (x)
+   long long v;
+   double dv;
+   if (const_value (e, v) || const_double (e, dv)) return false;
+   return true;
+}
+
 void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
 {
+   // (x), static_cast <T> (x) with a constant inside
+   if (cmm_lib_main != "" && e != nullptr)
+   {
+      if (e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr && e->toSubexprExpr ()->param->kind == stringValue)
+      { global_init (e->toSubexprExpr ()->param, size, type); return; }
+      if (e->kind == modernCastExpr && ! is_real_type (type))
+         if (CmmModernCastExpr * mc = e->toModernCastExpr ())
+         {
+            long long cv;
+            if (mc->param != nullptr && const_value (mc->param, cv)) { global_init (mc->param, size, type); return; }
+            // reinterpret_cast <QMetaType::Constructor> (qConstructQFont) of qguivariant.cpp: a
+            // pointer to a function converted to another type of a pointer - the same address
+            if (mc->param != nullptr && size == 8 && ! is_real_type (mc->param->item_type))
+            {
+               CmmExpr * inner = mc->param;
+               while (inner->kind == subexprExpr && inner->toSubexprExpr ()->param != nullptr) inner = inner->toSubexprExpr ()->param;
+               if (inner->kind == simpleName || inner->kind == templateName || inner->kind == addrExpr)
+               { global_init (inner, size, type); return; }
+            }
+         }
+      // (QT_FT_Raster_Render_Func) qt_ft_black_render of qblackraster.c, (void *) & x: a cast of
+      // C of an address (a function, a global variable) - the same address
+      if (e->kind == castExpr && size == 8 && ! is_real_type (type))
+         if (CmmCastExpr * ce = e->toCastExpr ())
+            if (ce->right != nullptr && ! is_real_type (ce->right->item_type))
+            {
+               CmmExpr * inner = ce->right;
+               while (inner->kind == subexprExpr && inner->toSubexprExpr ()->param != nullptr) inner = inner->toSubexprExpr ()->param;
+               long long cv;
+               if (! const_value (e, cv) &&
+                   (inner->kind == simpleName || inner->kind == templateName || inner->kind == addrExpr ||
+                    inner->kind == stringValue || inner->kind == castExpr))
+               { global_init (inner, size, type); return; }
+            }
+      // static const QConstructQFont qConstructQFont = qMetaTypeConstructHelper <QFont>; used in
+      // the initializer of another global: the value of that constant (a function)
+      if (e->kind == simpleName)
+         if (CmmSimpleDecl * cd = convSimpleDecl (e->item_decl))
+            if (! cd->is_function && ! is_func_decl (cd) && member_class (cd) == nullptr && cd->item_type != nullptr &&
+                is_const_spec (cd->type_spec))
+               if (CmmExpr * ci = simple_init (cd))
+               {
+                  CmmExpr * inner = ci;
+                  while (inner->kind == subexprExpr && inner->toSubexprExpr ()->param != nullptr) inner = inner->toSubexprExpr ()->param;
+                  if (inner->kind == templateName || (inner->kind == simpleName && inner->item_decl != nullptr &&
+                      convSimpleDecl (inner->item_decl) != nullptr && convSimpleDecl (inner->item_decl)->is_function))
+                  { global_init (inner, size, type); return; }
+               }
+   }
    if (is_real_type (type))
    {
       // double, float: 64bitovy obraz (float zaokrouhleny)
@@ -1364,6 +1555,17 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
             a_data_q_label (var->label);
             return;
          }
+   // & x, x an extern variable of another unit (extern char end []; static uintptr_t top =
+   // (uintptr_t) & end; - a symbol of the link script of the kernel of ToaruOS): its address
+   if (e->kind == addrExpr && cmm_lib_main != "" && size == 8)
+   {
+      CmmExpr * xp = e->toAddrExpr ()->param;
+      if (xp != nullptr && xp->kind == simpleName && is_extern_var (xp->item_decl))
+      {
+         a_data_q_extern (extern_var_name (xp));
+         return;
+      }
+   }
    // & T::staticMember (the code of moc: & QWidget::staticMetaObject)
    if (e->kind == addrExpr && cmm_lib_main != "")
    {
@@ -1372,6 +1574,12 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
       if (ad == nullptr)
          if (CmmCompoundName * cn = ap->toCompoundName ())
             if (cn->right != nullptr) ad = cn->right->item_decl;
+      // & staticMember in the definition of another static member of the same class (the code
+      // of the moc of Qt 4: & staticMetaObjectExtraData in staticMetaObject) - the name is not
+      // bound, the class that is initialized is known
+      if ((ad == nullptr || ! is_static_field (ad)) && ap->kind == simpleName && global_init_class != nullptr)
+         if (CmmSimpleDecl * own = member_decl (global_init_class, get_simple_name (ap)))
+            ad = own;
       if (ad != nullptr && is_static_field (ad))
       {
          a_data_q_label (static_field_label (convSimpleDecl (ad)));
@@ -1446,12 +1654,42 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
          }
       }
    }
+   // array + n: the address of an element of a global array
+   // (static const RangeIter g_base_end = g_base_begin + sizeof (g_base_begin) / sizeof (QXmlCharRange);)
+   if (e->kind == addExpr && cmm_lib_main != "")
+      if (CmmBinaryExpr * b = e->toBinaryExpr ())
+         if (b->left != nullptr && b->left->kind == simpleName)
+            if (AsmVar * var = var_of (b->left->item_decl))
+            {
+               long long n;
+               CmmType * at = strip_type (b->left->item_type);
+               if (var->global && var->is_array && at != nullptr && at->toArrayDeclarator () != nullptr && const_value (b->right, n))
+               {
+                  a_data_q_label_off (var->label, n * type_size (at->toArrayDeclarator ()->type_from));
+                  return;
+               }
+            }
+   // f <T> as a value, bound to its instance (tpl_value): the name of the instance
+   // (static const DestFetchProc destFetchProc [] = { destFetch <qrgb555>, ... } of qdrawhelper.cpp)
+   if (e->kind == templateName && e->toTemplateName ()->left != nullptr && e->item_decl != nullptr &&
+       e->item_decl->template_decl == nullptr && e->toTemplateName ()->left->item_decl == e->item_decl &&
+       e->item_decl->toSimpleDecl () != nullptr)
+      e = e->toTemplateName ()->left;
    if (e->kind == simpleName)
    {
       string name = get_simple_name (e);
+      if (CmmSimpleDecl * fd = convSimpleDecl (e->item_decl))   // (renamed instance, gen)
+         if (fd->is_function && ! is_defined_function (name) && is_defined_function (fd->item_name)) name = fd->item_name;
       if (is_defined_function (name)) { a_data_q_label (func_label (name)); return; }
       if (CmmSimpleDecl * f = convSimpleDecl (e->item_decl))
          if (f->is_function) { a_data_q_extern (name); return; }   // funkce z knihovny (puts)
+      // (an array of a header whose data this unit makes when it is used - const char * frame0 []
+      //  = { ... }; of apps/nyancat/animation.h, named in the value of frames []: made now)
+      if (cmm_lib_main != "" && e->item_decl != nullptr && var_of (e->item_decl) == nullptr)
+         if (CmmSimpleDecl * hd = convSimpleDecl (e->item_decl))
+            if (! hd->is_function && ! is_func_decl (hd) && member_class (hd) == nullptr && is_array_type (hd->item_type) &&
+                ! extern_vars.contains (hd) && lib_data_here (hd))
+               global_variable (hd, true);
       if (AsmVar * var = var_of (e->item_decl))
          if (var->global && var->is_array) { a_data_q_label (var->label); return; }
       // in the definition of a static member of a class: a static method of that class
@@ -1464,8 +1702,92 @@ void AsmModule::global_init (CmmExpr * e, long size, CmmType * type)
                   a_data_q_label (method_label (global_init_class, m));
                   return;
                }
+      // a global variable that is not an array (static HB_AttributeFunction thai_attributes = 0;
+      // in a table of harfbuzz-shaper.cpp): in C++ a dynamic initialization that reads it before
+      // anything changes it - the value of its own constant initializer (none: 0)
+      if (cmm_lib_main != "")
+         if (CmmSimpleDecl * vd = convSimpleDecl (e->item_decl))
+            if (AsmVar * var = var_of (vd))
+               if (var->global && ! var->is_array && ! vd->is_function && ! is_func_decl (vd) && size <= 8)
+               {
+                  CmmExpr * vi = simple_init (vd);
+                  long long cv;
+                  if (vi == nullptr) { for (long i = 0; i < size; i++) a_data_b (0); return; }
+                  if (vi != e && (const_value (vi, cv) || vi->kind == simpleName || vi->kind == addrExpr || vi->kind == stringValue))
+                  { global_init (vi, size, type); return; }
+               }
    }
    fail ("Global initializer must be constant: " + kind_to_str (e->kind) + ", line " + IntToStr (e->src_line));
+}
+
+/* { .b = 2, .a = 1 } of C99 for an object of the class cls: the values of the list (with the
+   names of their members in cmm_init_field, comp.cc on_init_list) are put in the order of the
+   members, empty lists (zeros) at the places of the members without a value. A value without
+   a name belongs to the member after the one before it. */
+void AsmModule::order_fields (CmmClass * cls, CmmInitList * list)
+{
+   anon_items.clear ();
+   anon_fields.clear ();
+   bool named = false;
+   Sequence <CmmInitItem *> items;
+   for (CmmInitItem * it = list->first; it != nullptr; it = it->next)
+   {
+      items.add (it);
+      if (cmm_init_field.contains (it) && cmm_init_field.get (it) != "") named = true;
+   }
+   if (! named) return;
+   Sequence <string> fields;
+   if (cls->members != nullptr)
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * f = item->toSimpleDecl ())
+            if (is_field (f)) fields.add (f->item_name);
+   Sequence <CmmInitItem *> slots;
+   int cur = 0;
+   for (int k = 0; k < items.size (); k ++)
+   {
+      CmmInitItem * it = items.get (k);
+      it->remove ();
+      if (cmm_init_field.contains (it) && cmm_init_field.get (it) != "")
+      {
+         string name = cmm_init_field.get (it);
+         int found = -1;
+         for (int q = 0; q < fields.size (); q ++) if (fields.get (q) == name) found = q;
+         cmm_init_field.store (it, "");   // (in its place now)
+         if (found < 0)
+         {
+            // a member of a union or struct without a name inside the class (struct MatchQualifier
+            // { ...; union { char matchChar; ... }; } of apps/grep.c): its value is stored at
+            // its place after the others (init_local)
+            CmmSimpleDecl * af = nullptr;
+            if (cls->members != nullptr)
+               for (CmmItem * item = cls->members->first; item != nullptr && af == nullptr; item = item->next)
+                  if (CmmClass * inner = item->toClass ())
+                     if (inner->item_name == "" && inner->members != nullptr)
+                        for (CmmItem * im = inner->members->first; im != nullptr; im = im->next)
+                           if (CmmSimpleDecl * f = im->toSimpleDecl ())
+                              if (is_field (f) && f->item_name == name) { af = f; break; }
+            if (af == nullptr) fail ("Initializer: the class " + cls->item_name + " has no member " + name);
+            anon_items.add (it);
+            anon_fields.add (af);
+            continue;
+         }
+         cur = found;
+      }
+      while (slots.size () <= cur) slots.add (nullptr);
+      slots.change (cur, it);
+      cur ++;
+   }
+   for (int k = 0; k < slots.size (); k ++)
+   {
+      CmmInitItem * value = slots.get (k);
+      if (value == nullptr)
+      {
+         CmmInitList * zero = new CmmInitList;
+         zero->kind = initList;
+         value = zero;
+      }
+      list->add (value);
+   }
 }
 
 /* data globalni promenne podle typu a inicializace (i vnorene - pole struktur
@@ -1513,6 +1835,8 @@ long AsmModule::global_data (CmmType * type, CmmInitItem * init, long size)
       else if (CmmClass * cls = class_of_type (type))
       {
          // polozky v poradi deklarace na svych posunech (jako init_local)
+         order_fields (cls, list);
+         if (anon_items.size () > 0) fail ("Global initializer: a value of a member of a union without a name is not supported");
          CmmInitItem * it = list->first;
          // bit fields of a class of a library header (uint alloc : 31; uint capacityReserved : 1;
          // of QArrayData - the static data of moc): gathered into their unit, written with the
@@ -1618,6 +1942,32 @@ static CmmSimpleDecl * member_decl (CmmClass * cls, string name)
    return nullptr;
 }
 
+/* functions defined in the statements of the body of a function (collect) */
+void AsmModule::collect_nested (CmmItem * stat, Sequence <CmmSimpleDecl *> & funcs)
+{
+   if (stat == nullptr) return;
+   if (CmmCompoundStat * s = stat->toCompoundStat ())
+   {
+      if (s->body != nullptr)
+         for (CmmItem * item = s->body->first; item != nullptr; item = item->next)
+            collect_nested (item, funcs);
+   }
+   else if (CmmSimpleDecl * d = stat->toSimpleDecl ())
+   {
+      if ((d->is_function || is_func_decl (d)) && d->body != nullptr)
+      {
+         nested_funcs.store (d, true);
+         funcs.add (d);
+         collect_nested (d->body, funcs);
+      }
+   }
+   else if (CmmIfStat * s = stat->toIfStat ()) { collect_nested (s->then_stat, funcs); collect_nested (s->else_stat, funcs); }
+   else if (CmmWhileStat * s = stat->toWhileStat ()) collect_nested (s->body, funcs);
+   else if (CmmDoStat * s = stat->toDoStat ()) collect_nested (s->body, funcs);
+   else if (CmmForStat * s = stat->toForStat ()) collect_nested (s->body, funcs);
+   else if (CmmSwitchStat * s = stat->toSwitchStat ()) collect_nested (s->body, funcs);
+}
+
 void AsmModule::collect (CmmItemSect * list, Sequence <CmmSimpleDecl *> & funcs, Sequence <CmmSimpleDecl *> & vars)
 {
    for (CmmItem * item = list->first; item != nullptr; item = item->next)
@@ -1657,18 +2007,35 @@ void AsmModule::collect (CmmItemSect * list, Sequence <CmmSimpleDecl *> & funcs,
             if (d->method_implementation || member_class (d) != nullptr || is_ctor_decl (d) || is_dtor_decl (d))
                continue;
             if (d->body != nullptr) funcs.add (d);
+            // a source of C: a function defined in the body of a function (GNU: int comparator
+            // (...) { ... } given to qsort, apps/file-browser.c) - a function of the unit, when it
+            // uses nothing of the function around it
+            if (d->body != nullptr && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+               collect_nested (d->body, funcs);
          }
          else if (d->method_implementation || member_class (d) != nullptr)
          {
             // int T::count = 0;
             CmmSimpleDecl * m = member_decl (member_class (d), d->item_name);
             if (m != nullptr) static_field_defined.store (m, true);
+            if (m != nullptr) static_field_defns.store (m, d);
             if (m != nullptr && simple_init (d) != nullptr) static_field_inits [m] = simple_init (d);
             if (m != nullptr && d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr)
                static_field_lists [m] = d->init->value;
             // Definitions must reach the object file even when this unit does not
             // reference the field (QListData::shared_null is used by other units).
             if (m != nullptr) static_field_label (m);
+            // --lib-headers: QString QApplicationPrivate::styleSheet; - a static member that is an
+            // object of a class with a constructor or a destructor: constructed with the global
+            // objects of the unit (it was never constructed)
+            bool list_init = d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr;
+            if (m != nullptr && cmm_lib_main != "" && ! is_ref_decl (d) && ! list_init && d->item_type != nullptr &&
+                ! is_pointer_type (d->item_type) && ! is_array_type (d->item_type) && class_of_type (d->item_type) != nullptr &&
+                (object_needs (d->item_type, true) || object_needs (d->item_type, false)) && ! static_object_field.contains (d))
+            {
+               static_object_field.store (d, m);
+               global_objects.add (d);
+            }
          }
          else if (d->kind != constructorDecl)
          {
@@ -1690,6 +2057,18 @@ void AsmModule::collect (CmmItemSect * list, Sequence <CmmSimpleDecl *> & funcs,
          if (cls->template_decl == nullptr && cls->members != nullptr)
             all_classes.add (cls);
       }
+      else if (CmmTypedef * td = item->toTypedef ())
+      {
+         // typedef struct _POINTBLOCK { QPoint pts [200]; ... } POINTBLOCK; of qregion.cpp: the
+         // class defined in the typedef (its constructor, destructor, methods)
+         CmmClass * cls = td->type_spec != nullptr ? td->type_spec->toClass () : nullptr;
+         if (cls != nullptr && cls->template_decl == nullptr && cls->members != nullptr && ! from_system (cls))
+         {
+            bool known = false;
+            for (size_t i = 0; i < all_classes.size () && ! known; i++) known = all_classes [i] == cls;
+            if (! known) all_classes.add (cls);
+         }
+      }
    }
 }
 
@@ -1709,7 +2088,35 @@ bool AsmModule::src_copy_parts (CmmClass * cls, Sequence <long> & offsets, Seque
 {
    cls = complete_class (cls);
    if (cls == nullptr || cls->members == nullptr || depth > 20 || user_copy_ctor (cls) != nullptr) return false;
-   if (cls->base_list != nullptr && cls->base_list->first != nullptr) return false;
+   // one base that is not virtual, at the offset 0, in a class without virtual methods
+   // (struct QStyleSheetBackgroundData : public QSharedData): the copy constructor of the base first
+   if (cls->base_list != nullptr && cls->base_list->first != nullptr)
+   {
+      CmmBaseItem * bi = cls->base_list->first;
+      if (bi->next != nullptr || bi->a_virtual || has_vptr (cls)) return false;
+      CmmClass * bc = base_class (cls);
+      if (bc == nullptr || has_vptr (bc)) return false;
+      string sym = "";
+      if (is_cpp_class (bc))
+      {
+         if (cpp_nontrivial (bc)) sym = cpp_copy_symbol (bc, false);
+         else bc = nullptr;
+      }
+      else if (desc_class (bc) != 0)
+      {
+         Sequence <long> o2;
+         Sequence <string> s2;
+         if (! src_copy_parts (bc, o2, s2, depth + 1)) return false;
+         sym = src_copy_symbol (bc);
+      }
+      else bc = nullptr;
+      if (bc != nullptr)
+      {
+         if (sym == "") return false;
+         offsets.add (0);
+         symbols.add (sym);
+      }
+   }
    for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
       if (CmmSimpleDecl * field = item->toSimpleDecl ())
          if (is_field (field))
@@ -1718,7 +2125,17 @@ bool AsmModule::src_copy_parts (CmmClass * cls, Sequence <long> & offsets, Seque
             long long acount = 0;
             if (CmmClass * ac = cpp_array_class (field->item_type, acount))
             {
-               if (cpp_nontrivial (ac)) return false;
+               // an array of objects with copy constructors (QBrush colors [4] of
+               // QStyleSheetBorderData): each element
+               if (! cpp_nontrivial (ac)) continue;
+               LibLayout * al = cpp_lib_layout (complete_class (ac));
+               string asym = cpp_copy_symbol (ac, false);
+               if (asym == "" || al == nullptr || al->state != LL_OK || acount <= 0) return false;
+               for (long long e = 0; e < acount; e ++)
+               {
+                  offsets.add (field_offset (field) + e * al->size);
+                  symbols.add (asym);
+               }
                continue;
             }
             if (is_array_type (field->item_type) && class_of_type (field->item_type) != nullptr) return false;
@@ -1805,7 +2222,11 @@ void AsmModule::code_src_copies ()
          a_lea (rsi, ms);
          a_op_ri (OP_SUB, rsp, 8);   // (five registers are saved: the stack is aligned for the call)
          int ml = 0;
+         // (the base of a class of the source, src_copy_parts: its constructor is made here too)
+         CmmClass * bc = offsets.get (k) == 0 ? base_class (cls) : nullptr;
+         if (bc != nullptr && (is_cpp_class (bc) || src_copy_symbol (bc) != symbols.get (k))) bc = nullptr;
          if (src_copy_labels.contains (symbols.get (k))) ml = src_copy_labels.get (symbols.get (k));
+         else if (bc != nullptr) ml = src_copy_label (bc, symbols.get (k));
          else
          {
             // (a member of a class of the source: its constructor is made here too)
@@ -1825,13 +2246,160 @@ void AsmModule::code_src_copies ()
    }
 }
 
+/* a = b with objects of a class of the source that has members of classes of C++ with their
+   own operators = (struct Entry { QString name; QBrush colors [4]; int n; }): the operator of
+   every such member (also in a base, in a member of a class of the source and in the elements
+   of an array of any dimensions), the bytes between them. The parts: offset in the object, size
+   and symbol of the operator. false = not made here. (The copy of the bytes alone left the
+   counts of uses of the shared data as they were: a use after free.) */
+bool AsmModule::src_assign_parts (CmmClass * cls, long base, Sequence <long> & offsets, Sequence <long> & sizes, Sequence <string> & symbols, int depth)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr || cls->members == nullptr || depth > 20 || is_cpp_class (cls)) return false;
+   if (cls->base_list != nullptr && cls->base_list->first != nullptr)
+   {
+      CmmBaseItem * bi = cls->base_list->first;
+      if (bi->next != nullptr || bi->a_virtual || has_vptr (cls)) return false;
+      CmmClass * bc = complete_class (base_class (cls));
+      if (bc == nullptr || has_vptr (bc)) return false;
+      if (is_cpp_class (bc))
+      {
+         if (cpp_nontrivial (bc) && ! cpp_trivial_assign (bc, 0))
+         {
+            string sym = cpp_copy_symbol (bc, true);
+            if (sym == "") return false;
+            offsets.add (base);
+            sizes.add (cpp_class_exact (bc));
+            symbols.add (sym);
+         }
+      }
+      else if (! src_assign_parts (bc, base, offsets, sizes, symbols, depth + 1)) return false;
+   }
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * field = item->toSimpleDecl ())
+         if (is_field (field))
+         {
+            if (is_ref_decl (field)) continue;
+            long long acount = 0;
+            if (CmmClass * ac = cpp_array_class (field->item_type, acount))
+            {
+               if (! cpp_nontrivial (ac) || cpp_trivial_assign (ac, 0)) continue;
+               LibLayout * al = cpp_lib_layout (complete_class (ac));
+               string asym = cpp_copy_symbol (ac, true);
+               if (asym == "" || al == nullptr || al->state != LL_OK || acount <= 0) return false;
+               for (long long e = 0; e < acount; e ++)
+               {
+                  offsets.add (base + field_offset (field) + e * al->size);
+                  sizes.add (cpp_class_exact (ac));
+                  symbols.add (asym);
+               }
+               continue;
+            }
+            if (is_array_type (field->item_type) && class_of_type (field->item_type) != nullptr) return false;
+            if (is_pointer_type (field->item_type)) continue;
+            CmmClass * fc = complete_class (class_of_type (field->item_type));
+            if (fc == nullptr) continue;
+            if (is_cpp_class (fc))
+            {
+               if (! cpp_nontrivial (fc) || cpp_trivial_assign (fc, 0)) continue;
+               string sym = cpp_copy_symbol (fc, true);
+               if (sym == "") return false;
+               offsets.add (base + field_offset (field));
+               sizes.add (cpp_class_exact (fc));
+               symbols.add (sym);
+            }
+            else if (! src_assign_parts (fc, base + field_offset (field), offsets, sizes, symbols, depth + 1)) return false;
+         }
+   return true;
+}
+
+/* the label of the function that assigns an object of the class, 0 = the bytes are copied */
+int AsmModule::src_assign_label (CmmClass * cls)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr) return 0;
+   if (src_assign_labels.contains (cls)) return src_assign_labels.get (cls);
+   Sequence <long> offsets, sizes;
+   Sequence <string> symbols;
+   int label = 0;
+   string csym = src_copy_symbol (cls);
+   if (csym != "" && src_assign_parts (cls, 0, offsets, sizes, symbols, 0) && offsets.size () > 0)
+   {
+      label = named_label ("cm_assign_" + csym, true);
+      src_assign_pending.add (cls);
+   }
+   src_assign_labels.store (cls, label);
+   return label;
+}
+
+void AsmModule::code_src_assigns ()
+{
+   while (src_assign_done < src_assign_pending.size ())
+   {
+      CmmClass * cls = complete_class (src_assign_pending.get (src_assign_done ++));
+      Sequence <long> offsets, sizes;
+      Sequence <string> symbols;
+      if (! src_assign_parts (cls, 0, offsets, sizes, symbols, 0)) fail ("Assignment of " + cls->item_name + " cannot be made (asm)");
+      for (int i = 1; i < offsets.size (); i ++)
+         for (int k = i; k > 0 && offsets.get (k - 1) > offsets.get (k); k --)
+         {
+            long o = offsets.get (k); offsets [k] = offsets.get (k - 1); offsets [k - 1] = o;
+            long z = sizes.get (k); sizes [k] = sizes.get (k - 1); sizes [k - 1] = z;
+            string y = symbols.get (k); symbols [k] = symbols.get (k - 1); symbols [k - 1] = y;
+         }
+      cpp_current_class = nullptr;
+      cpp_abi_params = false;
+      cur_result = nullptr;
+      cur_ref = false;
+      flags_result = false;
+      func_local = false;
+      func_weak = true;
+      frame_size = 16;
+      int l1 = src_assign_labels.get (cls);
+      func_prologue (l1, label_text [l1]);
+      a_mov_rr (r13, rdi);
+      a_mov_rr (r14, rsi);
+      long pos = 0;
+      long total = class_size (cls);
+      for (int k = 0; k <= offsets.size (); k ++)
+      {
+         long stop = k < offsets.size () ? offsets.get (k) : total;
+         while (pos < stop)   // the bytes before the part
+         {
+            long room = stop - pos;
+            int n = room >= 8 ? 8 : room >= 4 ? 4 : room >= 2 ? 2 : 1;
+            Memory ms = mem_reg (r14); ms.offset = pos; ms.size = n;
+            Memory md = mem_reg (r13); md.offset = pos; md.size = n;
+            a_load (r11, ms);
+            a_store (md, r11);
+            pos += n;
+         }
+         if (k == offsets.size ()) break;
+         Memory md = mem_reg (r13); md.offset = offsets.get (k);
+         Memory ms = mem_reg (r14); ms.offset = offsets.get (k);
+         a_lea (rdi, md);
+         a_lea (rsi, ms);
+         a_op_ri (OP_SUB, rsp, 8);   // (five registers are saved: the stack is aligned for the call)
+         cpp_call_symbol (symbols.get (k));
+         a_op_ri (OP_ADD, rsp, 8);
+         if (offsets.get (k) + sizes.get (k) > pos) pos = offsets.get (k) + sizes.get (k);
+      }
+      a_mov_rr (rax, r13);
+      func_epilogue ();
+      func_weak = false;
+   }
+}
+
 /* parts of an object of a library class that need their copy constructors (bases and members
    of classes that are not trivial); false = the implicit copy constructor cannot be made here */
 bool AsmModule::implicit_copy_parts (CmmClass * cls, Sequence <long> & offsets, Sequence <string> & symbols)
 {
    cls = complete_class (cls);
    LibLayout * l = cls != nullptr ? cpp_lib_layout (cls) : nullptr;
-   if (l == nullptr || l->state != LL_OK || l->polymorphic || cls->members == nullptr) return false;
+   if (l == nullptr || l->state != LL_OK || cls->members == nullptr) return false;
+   // a polymorphic class (QBitmap: a QPixmap): its own pointers to the virtual tables are stored
+   // after the bases (code_implicit_copies) - the source may be an object of a derived class
+   if (l->polymorphic && (l->vbases.size () > 0 || cpp_lib_vtable_symbol (cls) == "" || cpp_lib_vtable_bytes (cls) < 0)) return false;
    for (int i = 0; i < l->bases.size (); i ++)
    {
       CmmClass * base = complete_class (l->bases.get (i));
@@ -1850,7 +2418,16 @@ bool AsmModule::implicit_copy_parts (CmmClass * cls, Sequence <long> & offsets, 
             long long acount = 0;
             if (CmmClass * ac = cpp_array_class (field->item_type, acount))
             {
-               if (cpp_nontrivial (ac)) return false;   // array of objects with constructors
+               // an array of objects with copy constructors (QDockAreaLayoutInfo docks [4]): each element
+               if (! cpp_nontrivial (ac)) continue;
+               LibLayout * al = cpp_lib_layout (complete_class (ac));
+               string asym = cpp_copy_symbol (ac, false);
+               if (asym == "" || al == nullptr || al->state != LL_OK || acount <= 0) return false;
+               for (long long e = 0; e < acount; e ++)
+               {
+                  offsets.add (field_offset (field) + e * al->size);
+                  symbols.add (asym);
+               }
                continue;
             }
             if (is_pointer_type (field->item_type)) continue;
@@ -1904,6 +2481,7 @@ void AsmModule::code_implicit_copies ()
          cpp_call_symbol (symbols.get (k));
          a_op_ri (OP_ADD, rsp, 8);
       }
+      lib_store_vptrs_at (cls, r13);   // (nothing for a class that is not polymorphic)
       func_epilogue ();
       func_weak = false;
    }
@@ -1916,7 +2494,10 @@ bool AsmModule::implicit_assign_parts (CmmClass * cls, Sequence <long> & offsets
 {
    cls = complete_class (cls);
    LibLayout * l = cls != nullptr ? cpp_lib_layout (cls) : nullptr;
-   if (l == nullptr || l->state != LL_OK || l->polymorphic || l->is_union || cls->members == nullptr) return false;
+   if (l == nullptr || l->state != LL_OK || l->is_union || cls->members == nullptr) return false;
+   // a polymorphic class (QMouseEvent: a QEvent): the pointers to the virtual tables of the target
+   // stay (code_implicit_assigns leaves out their bytes); not with virtual bases
+   if (l->polymorphic && (l->vbases.size () > 0 || cpp_lib_vtable_size (cls) < 0)) return false;
    for (int i = 0; i < l->bases.size (); i ++)
    {
       CmmClass * base = complete_class (l->bases.get (i));
@@ -1938,7 +2519,18 @@ bool AsmModule::implicit_assign_parts (CmmClass * cls, Sequence <long> & offsets
             long long acount = 0;
             if (CmmClass * ac = cpp_array_class (field->item_type, acount))
             {
-               if (cpp_nontrivial (ac) && ! cpp_trivial_assign (ac, 0)) return false;   // array of objects with operators
+               // an array of objects with operators = (QToolBarAreaLayoutInfo docks [4]): each element
+               if (! cpp_nontrivial (ac) || cpp_trivial_assign (ac, 0)) continue;
+               LibLayout * al = cpp_lib_layout (complete_class (ac));
+               string asym = cpp_copy_symbol (ac, true);
+               long aoff = field_offset (field);
+               if (asym == "" || aoff < 0 || al == nullptr || al->state != LL_OK || acount <= 0) return false;
+               for (long long e = 0; e < acount; e ++)
+               {
+                  offsets.add (aoff + e * al->size);
+                  sizes.add (cpp_class_exact (ac));
+                  symbols.add (asym);
+               }
                continue;
             }
             if (is_pointer_type (field->item_type)) continue;
@@ -1989,12 +2581,31 @@ void AsmModule::code_implicit_assigns ()
       a_mov_rr (r14, rsi);
       long pos = 0;
       long total = cpp_class_exact (cls);
+      // (the places of the pointers to the virtual tables: the target keeps its own ones)
+      Sequence <long> vptrs;
+      if (cpp_lib_layout (cls)->polymorphic)
+      {
+         vptrs.add (0);
+         Sequence <CmmClass *> sc;
+         Sequence <int> so, sp;
+         cpp_lib_secondary_vptrs (cls, sc, so, sp);
+         for (int q = 0; q < so.size (); q ++) vptrs.add (so [q]);
+      }
       for (int k = 0; k <= offsets.size (); k ++)
       {
          long stop = k < offsets.size () ? offsets.get (k) : total;
          while (pos < stop)   // the bytes before the part
          {
-            int n = stop - pos >= 8 ? 8 : stop - pos >= 4 ? 4 : stop - pos >= 2 ? 2 : 1;
+            bool vptr = false;
+            long next_vptr = stop;
+            for (int q = 0; q < vptrs.size (); q ++)
+            {
+               if (vptrs.get (q) == pos) vptr = true;
+               else if (vptrs.get (q) > pos && vptrs.get (q) < next_vptr) next_vptr = vptrs.get (q);
+            }
+            if (vptr) { pos += 8; continue; }
+            long room = next_vptr - pos;
+            int n = room >= 8 ? 8 : room >= 4 ? 4 : room >= 2 ? 2 : 1;
             Memory ms = mem_reg (r14); ms.offset = pos; ms.size = n;
             Memory md = mem_reg (r13); md.offset = pos; md.size = n;
             a_load (r11, ms);
@@ -2027,6 +2638,7 @@ void AsmModule::late_labels ()
       if (late_own.contains (f)) continue;   // an instance called by its own name (emit_call)
       string sym = cpp_lib_symbol (f);
       if (sym == "") fail ("No symbol for a function of a header defined in a class");
+      if (! cm_source_names.contains (f)) cm_source_names.store (f, f->item_name);   // (the name as written, for calls resolved later)
       f->item_name = sym;
       if (func_labels.contains (sym)) continue;   // compiled with the functions of the program
       label_names [sym] = 1;
@@ -2035,6 +2647,23 @@ void AsmModule::late_labels ()
       a_symbol (l, sym, true);
       late_own.store (f, true);
    }
+}
+
+/* a function that is not compiled without an error (a function of a header left to the library,
+   a method of a library class defined in the source without its symbol): the link may miss it */
+void AsmModule::not_compiled (string what)
+{
+   lib_not_compiled.add (what);
+   if (getenv ("CMM_LIB_VERBOSE") != nullptr) info ("not compiled: " + what);
+}
+
+/* one line at the end of the unit (CMM_LIB_VERBOSE=1: each function at once) */
+void AsmModule::report_not_compiled ()
+{
+   int n = lib_not_compiled.size ();
+   if (n == 0 || getenv ("CMM_LIB_VERBOSE") != nullptr) return;
+   err_putln ("not compiled: " + IntToStr (n) + " functions (left to the library; CMM_LIB_VERBOSE=1: each), first: " +
+              lib_not_compiled.get (0));
 }
 
 void AsmModule::code_late_functions ()
@@ -2048,7 +2677,48 @@ void AsmModule::code_late_functions ()
       late_coded ++;
       late_coded_now.add (f);
       late_current = f;
-      if (late_own.contains (f) && ! lib_failed_symbols.contains (f->item_name)) code_function (f);
+      if (late_own.contains (f) && ! lib_failed_symbols.contains (f->item_name))
+      {
+         // a function of a header asked for by a function whose code was taken back (code_lib_lazy:
+         // the friend operator != of an iterator of std::map, asked for by QMap (const std::map &)
+         // of Qt 4) is made here, outside of that attempt: when its code cannot be made, it is a
+         // call of the library as well - not an error of the program
+         if (cmm_lib_main != "" && ! lib_lazy_coding && cmm_lib_file (f->src_file))
+         {
+            void * mark = a_code_mark ();
+            jmp_buf s_jump;
+            memcpy (s_jump, error_jump, sizeof (jmp_buf));
+            bool s_ready = error_jump_ready;
+            disable_error_messages ();
+            error_jump_ready = true;
+            lib_lazy_coding = true;
+            bool ok = false;
+            if (setjmp (error_jump) == 0)
+            {
+               code_function (f);
+               ok = true;
+            }
+            memcpy (error_jump, s_jump, sizeof (jmp_buf));
+            error_jump_ready = s_ready;
+            enable_error_messages ();
+            func_weak = false;
+            lib_lazy_coding = false;
+            if (! ok)
+            {
+               Sequence <int> labels;
+               lib_failed_symbols.store (f->item_name, true);
+               if (func_labels.contains (f->item_name)) labels.add (func_labels.get (f->item_name));
+               if (! a_code_rollback (mark, labels)) fail ("Function of a header cannot be compiled: " + last_error_msg);
+               inplace_params.clear ();
+               this_var = nullptr;
+               ret_var = nullptr;
+               depth = 0;
+               lib_lazy_failed ++;
+               not_compiled ("function of a header " + f->item_name + " (a call of the library): " + last_error_msg);
+            }
+         }
+         else code_function (f);
+      }
       late_current = nullptr;
    }
 }
@@ -2057,19 +2727,28 @@ void AsmModule::cpp_call_symbol (string symbol)
 {
    late_labels ();
    // an implicit copy constructor: its label, the code is made at the end (code_implicit_copies)
-   if (cmm_lib_main != "" && ! lib_symbol_labels.contains (symbol) && cpp_lib_implicit_copy.contains (symbol))
+   // (the variant C2 of a base, Shape::Shape (const Shape &) called by the copy constructor of
+   // Circle: the class is known by the symbol C1)
+   string copy1 = symbol;
+   if (cmm_lib_main != "" && ! cpp_lib_implicit_copy.contains (copy1))
    {
-      CmmClass * cls = cpp_lib_implicit_copy.get (symbol);
-      string sym2 = lib_special_variant (symbol, "C1", "C2");
+      string c1 = lib_special_variant (symbol, "C2", "C1");
+      if (c1 != "" && cpp_lib_implicit_copy.contains (c1)) copy1 = c1;
+   }
+   if (cmm_lib_main != "" && ! lib_symbol_labels.contains (symbol) && cpp_lib_implicit_copy.contains (copy1))
+   {
+      CmmClass * cls = cpp_lib_implicit_copy.get (copy1);
+      string sym2 = lib_special_variant (copy1, "C1", "C2");
       Sequence <long> offsets;
       Sequence <string> symbols;
-      if (sym2 != "" && ! implicit_copy_refused.contains (symbol) && implicit_copy_parts (cls, offsets, symbols))
+      if (sym2 != "" && ! lib_symbol_labels.contains (copy1) && ! implicit_copy_refused.contains (copy1) &&
+          implicit_copy_parts (cls, offsets, symbols))
       {
-         lib_symbol_labels.store (symbol, named_label (symbol, true));
+         lib_symbol_labels.store (copy1, named_label (copy1, true));
          lib_symbol_labels.store (sym2, named_label (sym2, true));
          implicit_copy_pending.add (cls);
       }
-      else implicit_copy_refused.store (symbol, true);
+      else implicit_copy_refused.store (copy1, true);
    }
    // an implicit copy assignment operator: the same (code_implicit_assigns)
    if (cmm_lib_main != "" && ! lib_symbol_labels.contains (symbol) && cpp_lib_implicit_assign.contains (symbol) &&
@@ -2119,6 +2798,20 @@ void AsmModule::cpp_call_symbol (string symbol)
    // object (QList <UsageInfo>): no other object can have the method, when cmm does not make it
    if (lib_lazy_coding && ! lib_symbol_labels.contains (symbol) && ! func_labels.contains (symbol) && lib_local_class_symbol (symbol))
       fail ("Call of a method of a template instance with a class of the source in a function of a header: " + symbol);
+   // a constructor or the destructor of the class of a lambda expression, called by its symbol
+   // (the object given by value to an instance of a template of a header, QMenu::addAction
+   // (text, functor)): the label of this source
+   if (! lib_symbol_labels.contains (symbol) && ! func_labels.contains (symbol))
+      for (int k = 0; k < cmm_lambda_classes.size (); k ++)
+      {
+         CmmClass * lc = cmm_lambda_classes.get (k);
+         if (symbol.find (lc->item_name) == string::npos) continue;
+         Sequence <CmmSimpleDecl *> ctors;
+         constructors (lc, ctors);
+         for (int i = 0; i < ctors.size (); i ++)
+            if (cm_ctor_symbol (lc, i, "") == symbol) { a_call_label (ctor_label (lc, i)); return; }
+         if (cm_dtor_symbol (lc) == symbol) { a_call_label (dtor_label (lc)); return; }
+      }
    if (lib_symbol_labels.contains (symbol)) a_call_label (lib_symbol_labels.get (symbol));
    else if (cmm_lib_dirs.size () > 0 && func_labels.contains (symbol)) a_call_label (func_labels.get (symbol));
    else a_call_extern (symbol);
@@ -2191,6 +2884,7 @@ void AsmModule::code_lib_methods (bool labels_only)
          CmmSimpleDecl * f = cmm_lib_lazy_functions.get (i);
          string sym = f->body != nullptr ? cpp_lib_symbol (f) : string ("");
          if (sym == "" || lib_symbol_labels.contains (sym) || func_labels.contains (sym)) continue;
+         if (! cm_source_names.contains (f)) cm_source_names.store (f, f->item_name);   // (the name as written, for calls resolved later)
          f->item_name = sym;
          label_names [sym] = 1;
          int l = new_label ();
@@ -2266,8 +2960,7 @@ void AsmModule::code_lib_methods (bool labels_only)
             LibLayout * cl = cpp_lib_layout (cls);
             if (csym == "" || cl == nullptr || cl->state != LL_OK)
             {
-               if (labels_only && getenv ("CMM_LIB_VERBOSE") != nullptr)
-                  info ("constructor / destructor of " + cls->item_name + " not compiled: no symbol or layout");
+               if (labels_only) not_compiled ("constructor / destructor of " + cls->item_name + ": no symbol or layout");
                continue;
             }
             if (labels_only) continue;
@@ -2284,12 +2977,83 @@ void AsmModule::code_lib_methods (bool labels_only)
                      decl = d;
          if (decl == nullptr)
          {
-            if (labels_only && getenv ("CMM_LIB_VERBOSE") != nullptr)
-               info ("method " + cls->item_name + "::" + defn->item_name + " not compiled: no declaration with the symbol " + sym);
+            if (labels_only) not_compiled ("method " + cls->item_name + "::" + defn->item_name + ": no declaration with the symbol " + sym);
             continue;
          }
          if (labels_only) lib_symbol_labels.store (sym, method_label (cls, decl));
          else code_method (cls, decl, defn);
+      }
+   }
+}
+
+/* local classes with methods in the bodies of the functions (struct RowAdHocData { ... inline void
+   init (int row) { ... } }; in QGridLayoutEngine::ensureColumnAndRowData of qgridlayoutengine.cpp):
+   their methods are made with the classes of the unit (code_class) */
+class LocalClassItems : public TreeIfc
+{
+public:
+   Sequence <CmmBasic *> nodes;
+   void add (string name, CmmBasic * value) override
+   {
+      if (value != nullptr) nodes.add (value);
+   }
+};
+
+static bool local_class_has_methods (CmmClass * cls)
+{
+   if (cls == nullptr || cls->members == nullptr || cls->template_decl != nullptr) return false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * d = item->toSimpleDecl ())
+         if (d->body != nullptr) return true;
+   return false;
+}
+
+void AsmModule::collect_local_classes (CmmBasic * b, int depth, bool statement)
+{
+   if (b == nullptr || depth > 200) return;
+   CmmClass * lc = b->toClass ();
+   if (lc == nullptr)
+      if (CmmSimpleDecl * d = b->toSimpleDecl ())
+         if (d->type_spec != nullptr && d->type_spec->toClass () != nullptr) lc = d->type_spec->toClass ();
+   if (lc != nullptr)
+   {
+      if (! statement) return;   // (a class named by another node: not a declaration in the body)
+      // (only a class defined in the source of the unit: a node can name a class of a header)
+      if (! cmm_lib_file (lc->src_file) && local_class_has_methods (lc))
+      {
+         bool known = false;
+         for (size_t i = 0; i < all_classes.size () && ! known; i ++)
+            if (all_classes [i] == lc) known = true;
+         if (! known) all_classes.add (lc);
+      }
+      return;   // (its methods are not searched: a class in a method of a local class is rare)
+   }
+   LocalClassItems sub;
+   b->subitems (& sub);
+   for (int i = 0; i < sub.nodes.size (); i ++)
+      if (CmmItemSect * sect = sub.nodes [i]->toItemSect ())
+      {
+         for (CmmItem * s = sect->first; s != nullptr; s = s->next) collect_local_classes (s, depth + 1, true);
+      }
+      else collect_local_classes (sub.nodes [i], depth + 1, false);
+}
+
+/* the bodies of the functions and methods of the unit (also defined in a class) */
+void AsmModule::collect_body_classes (CmmItemSect * list)
+{
+   if (list == nullptr) return;
+   for (CmmItem * item = list->first; item != nullptr; item = item->next)
+   {
+      if (from_system (item)) continue;
+      if (CmmNamespace * ns = item->toNamespace ()) collect_body_classes (ns->members);
+      else if (CmmExtern * ext = item->toExtern ()) collect_body_classes (ext->members);
+      else if (CmmSimpleDecl * d = item->toSimpleDecl ())
+      {
+         if (d->body != nullptr) collect_local_classes (d->body, 0, false);
+      }
+      else if (CmmClass * cls = item->toClass ())
+      {
+         if (cls->template_decl == nullptr) collect_body_classes (cls->members);
       }
    }
 }
@@ -2300,6 +3064,7 @@ void AsmModule::code_program (CmmItemSect * decl_list)
    Sequence <CmmSimpleDecl *> funcs;
    Sequence <CmmSimpleDecl *> vars;
    collect (decl_list, funcs, vars);
+   if (cmm_lib_main != "") collect_body_classes (decl_list);   // local classes with methods
 
    for (int i = 0; i < funcs.size (); i++)
    {
@@ -2308,6 +3073,7 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       if (cmm_lib_dirs.size () > 0 && cmm_lib_file (funcs.get (i)->src_file))
       {
          string sym = cpp_lib_symbol (funcs.get (i));
+         if (sym != "" && ! cm_source_names.contains (funcs.get (i))) cm_source_names.store (funcs.get (i), funcs.get (i)->item_name);
          if (sym != "") funcs.get (i)->item_name = sym;
       }
       string name = funcs.get (i)->item_name;
@@ -2344,6 +3110,13 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       if (! is_ref_decl (d) && ! aggregate_init &&
           (object_needs (d->item_type, true) || object_needs (d->item_type, false)))
          global_objects.add (d);
+      // --lib-headers: static int v = f (); - a value that is a call: made when the program starts,
+      // with the global objects (static int qt_forced_resource_init = qt_force_resource_init ();)
+      else if (cmm_lib_main != "" && global_dynamic_value (d))
+      {
+         global_objects.add (d);
+         dynamic_data.store (d, true);
+      }
       // --lib-headers: const QColor table [n] = { f (...), ... }; - an array of objects of a C++
       // class with a list of values: the values are made when the program starts
       else if (cmm_lib_main != "" && aggregate_init && ! is_ref_decl (d))
@@ -2380,7 +3153,15 @@ void AsmModule::code_program (CmmItemSect * decl_list)
    if (cmm_lib_dirs.size () > 0) code_lib_methods (false);
 
    for (int i = 0; i < funcs.size (); i++)
+   {
+      // (a static function with a body in a header of a source of C - spin_lock of
+      // toaru/spinlock.h - is in this list and, when called, among the late functions too: once)
+      late_coded_set.store (funcs.get (i), true);
       code_function (funcs.get (i));
+      // __attribute__ ((constructor)): the address of the function in .init_array
+      if (cmm_lib_main != "" && cmm_ctor_names.contains (funcs.get (i)->item_name))
+         a_init_array (func_label (funcs.get (i)->item_name));
+   }
    // header functions found needed while the code was generated (the list can grow)
    code_late_functions ();
    // --lib-headers, no main in the unit (a source of a library): its global objects are
@@ -2421,7 +3202,8 @@ void AsmModule::code_program (CmmItemSect * decl_list)
          code_implicit_assigns ();
          code_implicit_copies ();
          code_src_copies ();
-         more = src_copy_done < src_copy_pending.size () || implicit_assign_done < implicit_assign_pending.size () || lib_atomic_done < lib_atomic_pending.size () || lib_lazy_done < lib_lazy_pending.size () || late_coded < cpp_late_functions.size () ||
+         code_src_assigns ();
+         more = src_copy_done < src_copy_pending.size () || src_assign_done < src_assign_pending.size () || implicit_assign_done < implicit_assign_pending.size () || lib_atomic_done < lib_atomic_pending.size () || lib_lazy_done < lib_lazy_pending.size () || late_coded < cpp_late_functions.size () ||
                 implicit_ctor_done < implicit_ctor_pending.size () || lib_tables_done < lib_tables_pending.size () ||
                 implicit_dtor_done < implicit_dtor_pending.size () || implicit_copy_done < implicit_copy_pending.size ();
       }
@@ -2483,16 +3265,35 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       a_ret ();
    }
 
+   // --pic: the code is made - the variables have their places again (a value of a global
+   // variable can be the address of another one: int * p = & table [2];)
+   for (int i = 0; i < data_vars.size (); i++)
+      if (pic_vars.contains (data_vars.get (i))) data_vars.get (i)->addr = pic_vars.get (data_vars.get (i));
    /* data globalnich promennych (po kodu - staticke lokalni promenne) */
    for (int i = 0; i < data_vars.size (); i++)
    {
       CmmSimpleDecl * decl = data_vars.get (i);
       AsmVar * v = var_of (decl);
+      if (v == nullptr && pic_vars.contains (decl)) v = pic_vars.get (decl);   // --pic
       long size = decl_size (decl);
       // static a const (C++: vnitrni vazba - const string x = ... v hlavicce) - jen v souboru;
       // const s predchozi deklaraci extern (asm/reg.h: extern const char RegTable [] ...) - vnejsi vazba
       CmmSimpleDecl * dv = data_vars.get (i);
       bool internal = is_static_decl (dv) || (dv->type_spec != nullptr && is_const_spec (dv->type_spec));
+      // const T * p = 0; (Q_CORE_EXPORT const QMetaTypeGuiHelper * qMetaTypeGuiHelper = 0; of
+      // qmetatype.cpp, used by qguivariant.cpp): the target is const, the pointer is a variable
+      // with external linkage - only T * const p is a constant
+      if (internal && ! is_static_decl (dv) && cmm_lib_main != "")
+      {
+         CmmPointerDeclarator * last = nullptr;   // the pointer next to the name
+         for (CmmDeclarator * dc = dv->declarator; dc != nullptr; dc = dc->inner_declarator)
+            if (CmmPointerDeclarator * pd = dc->toPointerDeclarator ()) last = pd;
+         if (last != nullptr && ! (last->cv_spec != nullptr && last->cv_spec->cv_const)) internal = false;
+      }
+      // a source of C: const has no meaning for the linkage - const int png_pass_start [] = { ... };
+      // of png.c, the tables _dist_code and _length_code of zlib are used by the other sources
+      if (internal && ! is_static_decl (dv) && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+         internal = false;
       if (internal && ! is_static_decl (dv))
          for (int k = 0; k < extern_decls.size (); k++)
             if (extern_decls.get (k)->item_name == dv->item_name) internal = false;
@@ -2505,7 +3306,9 @@ void AsmModule::code_program (CmmItemSect * decl_list)
             if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
                if (o != dv && o->item_name == dv->item_name && ! o->is_function && cmm_lib_file (o->src_file)) internal = false;
       }
+      data_align = global_align (data_vars.get (i));
       a_data_begin (v->label, ! data_static.get (i) && ! internal);
+      data_align = 8;
       CmmInitItem * init = decl->init != nullptr ? decl->init->value : nullptr;
       if (data_static.get (i) && lazy_static (decl)) init = nullptr;   // hodnota az pri prvnim pruchodu
       if (dynamic_data.contains (dv)) init = nullptr;                  // values made at the start (init_global_arrays)
@@ -2556,19 +3359,21 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       CmmExpr * in_class = simple_init (field);
       bool defined = static_field_defined.contains (field);
       if (! defined && in_class == nullptr) continue;   // definice v jinem souboru
-      long size = (decl_size (field) + 7) / 8 * 8;
+      // (the type of the definition: int T::t [] = { 5, 6, 7 }; has the size, the member t [] has not)
+      CmmSimpleDecl * defn = static_field_defns.contains (field) ? static_field_defns.get (field) : field;
+      long size = (decl_size (defn) + 7) / 8 * 8;
       a_data_begin (static_field_labels [field], defined);
       CmmExpr * init = static_field_inits.contains (field) ? static_field_inits [field] : in_class;
-      if (init != nullptr && ! is_aggregate (field->item_type))
+      if (init != nullptr && ! is_aggregate (defn->item_type))
       {
-         global_init (init, 8, field->item_type);
+         global_init (init, 8, defn->item_type);
          size -= 8;
       }
       else if (static_field_lists.contains (field))
       {
          // an object with a list of values (the code of moc: staticMetaObject)
          global_init_class = member_class (field);
-         long used = global_data (field->item_type, static_field_lists [field], size);
+         long used = global_data (defn->item_type, static_field_lists [field], size);
          global_init_class = nullptr;
          size -= used;
       }
@@ -2588,6 +3393,7 @@ void AsmModule::code_program (CmmItemSect * decl_list)
       a_data_begin (fini_tab, false);
       a_data_zero (8 * (fini_sites > 0 ? fini_sites : 1));
    }
+   report_not_compiled ();
 }
 
 /* ---------------------------------------------------------------------- */

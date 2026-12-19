@@ -562,6 +562,13 @@ void CondSymbols::defineSymbolWithParams (string name, string params, string val
 {
    CondSymbol * item = defineNewSymbol (name, value);
 
+   // "()": a macro with brackets and no parameters (#define f() value)
+   if (params == "()")
+   {
+      item->with_params = true;
+      return;
+   }
+
    if (params != "")
    {
       item->with_params = true; // important
@@ -1746,6 +1753,16 @@ void EnvInput::expandParameters (StrSubInput * macro_input, CondSymbol * symbol)
       CondSymbol * sym = macro_input->local_symbols.defineNewSymbol (param->name, expanded_value);
       sym->local_param = true;
       sym->orig_value = orig_value;
+      if (param->multi)
+      {
+         // , ## __VA_ARGS__ of the definition (defineDirective)
+         bool some = false;
+         for (int k = 0; k < (int) orig_value.length (); k++)
+            if (orig_value [k] != ' ') some = true;
+         CondSymbol * cs = macro_input->local_symbols.defineNewSymbol ("__CM_VA_COMMA__", some ? "," + expanded_value : string (""));
+         cs->local_param = true;
+         cs->orig_value = some ? "," + orig_value : string ("");
+      }
 
       if (opt.showExpansionDetails)
          explain ("macro_param", "parameter", symbol->name + "." + param->name + " = " + expanded_value);
@@ -1760,6 +1777,8 @@ void EnvInput::expandParameters (StrSubInput * macro_input, CondSymbol * symbol)
             // special case multi parameter, but without value
             CondSymbol * sym = macro_input->local_symbols.defineNewSymbol (param->name, "");
             sym->local_param = true;
+            CondSymbol * cs = macro_input->local_symbols.defineNewSymbol ("__CM_VA_COMMA__", "");
+            cs->local_param = true;
             finish = true;  // end of loop
          }
 
@@ -2067,6 +2086,19 @@ void EnvInput::resolveSymbol () // @@
             symbol = localSearchSymbol (symbol_name);
       }
 
+      // #define WSTOPSIG WEXITSTATUS (sys/wait.h of ToaruOS): a name for a macro with
+      // parameters - WSTOPSIG (x) is WEXITSTATUS (x) (the parameters follow the name in the
+      // source, not in the text of the macro)
+      if (symbol != NULL && ! symbol->with_params && ! symbol->local_param && inpCh == '(' && isValidIdent (symbol->value))
+      {
+         CondSymbol * target = localSearchSymbol (symbol->value);
+         if (target != NULL && target->with_params)
+         {
+            symbol = target;
+            symbol_name = target->name;
+         }
+      }
+
       // check recursion
       if (symbol != NULL)
       {
@@ -2306,6 +2338,65 @@ void EnvInput::defineDirective ()
       getSimpleToken ();
    }
 
+   // GNU: , ## __VA_ARGS__ (also , ## args of #define f(fmt, args...)) - the comma is left out
+   // when the variable arguments are empty (debug_print of ToaruOS, qDebug-like macros). The
+   // comma and the arguments become one local symbol, defined by expandParameters.
+   if (symbol->with_params && symbol->last_param != NULL && symbol->last_param->multi)
+   {
+      string pat = "##" + symbol->last_param->name;
+      int from = 0;
+      while (true)
+      {
+         int at = (int) value.find (pat, from);
+         if (at < 0) break;
+         int stop = at + (int) pat.length ();
+         int k = at - 1;
+         while (k >= 0 && value [k] == ' ') k --;
+         bool whole = stop >= (int) value.length () || ! (isalnum ((unsigned char) value [stop]) || value [stop] == '_');
+         if (k >= 0 && value [k] == ',' && whole)
+         {
+            value = value.substr (0, k) + " __CM_VA_COMMA__ " + value.substr (stop);
+            from = k;
+         }
+         else
+            from = stop;
+      }
+   }
+
+   // C23 / GNU: __VA_OPT__ (,) __VA_ARGS__ - the comma only when there are variable arguments
+   // (debug_print of modules/ext2.c of ToaruOS): the same local symbol
+   if (symbol->with_params && symbol->last_param != NULL && symbol->last_param->multi)
+   {
+      string opt = "__VA_OPT__";
+      int from = 0;
+      while (true)
+      {
+         int at = (int) value.find (opt, from);
+         if (at < 0) break;
+         int k = at + (int) opt.length ();
+         int len = (int) value.length ();
+         while (k < len && value [k] == ' ') k ++;
+         bool form = k < len && value [k] == '(';
+         if (form) { k ++; while (k < len && value [k] == ' ') k ++; form = k < len && value [k] == ','; }
+         if (form) { k ++; while (k < len && value [k] == ' ') k ++; form = k < len && value [k] == ')'; }
+         if (form)
+         {
+            k ++;
+            while (k < len && value [k] == ' ') k ++;
+            string name = symbol->last_param->name;
+            form = value.substr (k, name.length ()) == name;
+            if (form) k = k + (int) name.length ();
+         }
+         if (form)
+         {
+            value = value.substr (0, at) + " __CM_VA_COMMA__ " + value.substr (k);
+            from = at;
+         }
+         else
+            from = at + (int) opt.length ();
+      }
+   }
+
    symbol->value = value;
 
    if (condValue) // is it valid source section
@@ -2405,7 +2496,7 @@ bool EnvInput::condSymbolDefined ()
    return result;
 }
 
-int EnvInput::condIdent (bool cont)
+long EnvInput::condIdent (bool cont)
 {
    if (tokenKind != nameToken || tokenTxt == "defined")
       error ("Identifier of conditional symbol expected");
@@ -2417,7 +2508,7 @@ int EnvInput::condIdent (bool cont)
    if (symbol != NULL && isValidIdent (symbol->value))
       symbol = localSearchSymbol (symbol->value);
 
-   int result = 0;
+   long result = 0;
 
    if (symbol == NULL)
    {
@@ -2428,7 +2519,9 @@ int EnvInput::condIdent (bool cont)
    else
    {
       bool ok;
-      StrToInt (symbol->value, result, ok);
+      int small = 0;
+      StrToInt (symbol->value, small, ok);
+      result = small;
       if (! ok && opt.requireSymbolDefinition && cont)
          error ("Numeric conditional symbol expected: " + tokenTxt + " (" + symbol->value + ")");
    }
@@ -2525,9 +2618,9 @@ int EnvInput::condHasInclude ()
 
 /* ---------------------------------------------------------------------- */
 
-int EnvInput::condSimpleExpr (bool cont)
+long EnvInput::condSimpleExpr (bool cont)
 {
-   int result = 0;
+   long result = 0;
 
    if (tokenKind == numberToken)
    {
@@ -2547,7 +2640,10 @@ int EnvInput::condSimpleExpr (bool cont)
       if (inx < len)
          txt = Head (txt, inx);
 
-      bool ok = StrToIntOk (txt, result);
+      // (the values are 64 bits wide: #if __LONG_MAX__ > 0x7fffffff of stdint.h of ToaruOS)
+      int small = 0;
+      bool ok = StrToIntOk (txt, small);
+      if (ok) result = small;
       if (! ok)
       {
          unsigned long temp;
@@ -2669,16 +2765,16 @@ int EnvInput::condSimpleExpr (bool cont)
    return result;
 }
 
-int EnvInput::condFactor (bool cont)
+long EnvInput::condFactor (bool cont)
 {
-   int result = condSimpleExpr (cont);
+   long result = condSimpleExpr (cont);
 
    while (isSeparator ('*') || isSeparator ('/') || isSeparator ('%'))
    {
       char mark = tokenSym;
       getExprToken ();
 
-      int temp = condSimpleExpr (cont);
+      long temp = condSimpleExpr (cont);
 
       // !?
       if (mark == '*')
@@ -2703,16 +2799,16 @@ int EnvInput::condFactor (bool cont)
    return result;
 }
 
-int EnvInput::condTerm (bool cont)
+long EnvInput::condTerm (bool cont)
 {
-   int result = condFactor (cont);
+   long result = condFactor (cont);
 
    while (isSeparator ('+') || isSeparator ('-'))
    {
       char mark = tokenSym;
       getExprToken ();
 
-      int temp = condFactor (cont);
+      long temp = condFactor (cont);
 
       if (mark == '+')
          result = result + temp;
@@ -2723,16 +2819,16 @@ int EnvInput::condTerm (bool cont)
    return result;
 }
 
-int EnvInput::condShift (bool cont)
+long EnvInput::condShift (bool cont)
 {
-   int result = condTerm (cont);
+   long result = condTerm (cont);
 
    while (twoSeparators ('<', '<') || twoSeparators ('>', '>'))
    {
       char left = twoSeparators ('<', '<');
       skipTwoSeparators ();
 
-      int temp = condTerm (cont);
+      long temp = condTerm (cont);
 
       if (left)
          result = result << temp;
@@ -2743,9 +2839,9 @@ int EnvInput::condShift (bool cont)
    return result;
 }
 
-int EnvInput::condRel (bool cont)
+long EnvInput::condRel (bool cont)
 {
-   int result = condShift (cont);
+   long result = condShift (cont);
 
    while (isSeparator ('<') || isSeparator ('>'))
    {
@@ -2759,7 +2855,7 @@ int EnvInput::condRel (bool cont)
          getExprToken (); // skip second
       }
 
-      int temp = condShift (cont);
+      long temp = condShift (cont);
 
       if (mark == '<')
       {
@@ -2780,16 +2876,16 @@ int EnvInput::condRel (bool cont)
    return result;
 }
 
-int EnvInput::condEq (bool cont)
+long EnvInput::condEq (bool cont)
 {
-   int result = condRel (cont);
+   long result = condRel (cont);
 
    while (twoSeparators ('=', '=') || twoSeparators ('!', '=') )
    {
       bool eq = twoSeparators ('=', '=');
       skipTwoSeparators ();
 
-      int temp = condRel (cont);
+      long temp = condRel (cont);
 
       if (eq)
          result = (result == temp);
@@ -2800,84 +2896,84 @@ int EnvInput::condEq (bool cont)
    return result;
 }
 
-int EnvInput::condAnd (bool cont)
+long EnvInput::condAnd (bool cont)
 {
-   int result = condEq (cont);
+   long result = condEq (cont);
 
    while (isSeparator ('&') && ! twoSeparators ('&', '&'))
    {
       getExprToken (); // skip &
 
-      int temp = condEq (cont);
+      long temp = condEq (cont);
       result = result & temp;
    }
 
    return result;
 }
 
-int EnvInput::condXor (bool cont)
+long EnvInput::condXor (bool cont)
 {
-   int result = condAnd (cont);
+   long result = condAnd (cont);
 
    while (isSeparator ('^'))
    {
       getExprToken (); // skip ^
 
-      int temp = condAnd (cont);
+      long temp = condAnd (cont);
       result = result ^ temp;
    }
 
    return result;
 }
 
-int EnvInput::condOr (bool cont)
+long EnvInput::condOr (bool cont)
 {
-   int result = condXor (cont);
+   long result = condXor (cont);
 
    while (isSeparator ('|') && ! twoSeparators ('|', '|'))
    {
       getExprToken (); // skip |
 
-      int temp = condXor (cont);
+      long temp = condXor (cont);
       result = result | temp;
    }
 
    return result;
 }
 
-int EnvInput::condLogAnd (bool cont)
+long EnvInput::condLogAnd (bool cont)
 {
-   int result = condOr (cont);
+   long result = condOr (cont);
 
    while (twoSeparators ('&', '&'))
    {
       skipTwoSeparators ();
 
-      int temp = condOr (cont && result);
+      long temp = condOr (cont && result);
       result = result && temp;
    }
 
    return result;
 }
 
-int EnvInput::condLogOr (bool cont)
+long EnvInput::condLogOr (bool cont)
 {
-   int result = condLogAnd (cont);
+   long result = condLogAnd (cont);
 
    while (twoSeparators ('|', '|'))
    {
       skipTwoSeparators ();
 
-      int temp = condLogAnd (cont && ! result);
+      long temp = condLogAnd (cont && ! result);
       result = result || temp;
    }
 
    return result;
 }
 
-int EnvInput::condExpression (bool cont)
+long EnvInput::condExpression (bool cont)
 {
-   int result = condLogOr (cont);
+   long result = condLogOr (cont);
 
    if (isSeparator ('?'))
    {
@@ -2885,7 +2981,7 @@ int EnvInput::condExpression (bool cont)
       getExprToken (); // skip
 
       // getSimpleToken();
-      int branch1 = condLogOr (cont && result);
+      long branch1 = condLogOr (cont && result);
 
       // DO NOT USE checkSeparator (which uses getToken)
       if (! isSeparator (':'))
@@ -2894,7 +2990,7 @@ int EnvInput::condExpression (bool cont)
       // debug ("COLON");
       getExprToken (); // skip
 
-      int branch2 = condLogOr (cont && ! result);
+      long branch2 = condLogOr (cont && ! result);
 
       result = result ? branch1 : branch2;
    }
@@ -2981,7 +3077,13 @@ void EnvInput::elifDirective ()
    if (condTable.current_level->value)
       condTable.current_level->done = true;
 
-   if (condTable.current_level->done)
+   // (an enclosing section that is skipped: nothing of this one is read - #ifndef GUARD ...
+   //  #if A ... #elif B of the second inclusion of stdint.h of ToaruOS)
+   bool outer = true;
+   for (CondLevel * lev = condTable.first_level; lev != NULL && lev != condTable.current_level; lev = lev->next)
+      if (! lev->value) outer = false;
+
+   if (condTable.current_level->done || ! outer)
    {
       // only read condition and skip following conditional section
       // debug ("Before reading expression");
@@ -3193,6 +3295,8 @@ void EnvInput::includeDirective (bool include_next) // @@
       else
       {
          name = queryInclude (name); // optional file name transformation
+         for (int k = 0; k < once_files.size (); k++)
+            if (once_files [k] == name) name = ""; // #pragma once
 
          // empty name => skip include file
          // ( used for already processed files )
@@ -3244,6 +3348,8 @@ void EnvInput::lineDirective ()
    }
 }
 
+Sequence <string> once_files;   // files with #pragma once that were opened
+
 void EnvInput::pragmaDirective ()
 {
    // string name1 = tokenTxt;
@@ -3252,6 +3358,17 @@ void EnvInput::pragmaDirective ()
 
    string name2 = tokenTxt;
    // no GetInnerToken (); // skip name
+
+   // #pragma once: the file is not opened again (the headers of ToaruOS include each other:
+   // kernel/spinlock.h and kernel/process.h)
+   if (name2 == "once" && condValue && real_input != NULL)
+   {
+      string once_name = real_input->getFileName ();
+      bool known = false;
+      for (int k = 0; k < once_files.size (); k++)
+         if (once_files [k] == once_name) known = true;
+      if (! known) once_files.add (once_name);
+   }
 
    if (! customPragma (name2))
    {
@@ -3306,6 +3423,10 @@ void EnvInput::errorDirective ()
    while (tokenKind != eolToken && tokenKind != stopToken && tokenKind != eofToken)
    {
       txt = txt + tokenTxt;
+      // (the text is not a sequence of tokens: #error alloca requested but this isn't gcc - an
+      // apostrophe or a quote is not the start of a constant)
+      if (inpCh == '\'' || inpCh == '"')
+         while (! inpEof && inpCh != cr && inpCh != lf) { txt = txt + inpCh; nextCh (); }
       getSimpleToken ();
    }
 

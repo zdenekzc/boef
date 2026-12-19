@@ -3,6 +3,7 @@
 
 #include "cpp-common.h"
 #include "cpp-lib.h"   // classes of library headers: symbol, layout
+#include "type-rules.h"   // int_literal_type
 #include "str.h"
 #include "conv.h"
 #include "inf.h"
@@ -393,6 +394,18 @@ void cpp_base_type (CmmItem * spec, CppType & t)
                return;
             }
             static int depth = 0;
+            // a typedef of a pointer to a function (typedef QObject * (* QtPluginInstanceFunction) ();
+            // of qplugin.h): not a pointer to the class of its result
+            bool td_func = false;
+            if (cmm_lib_main != "")
+               for (CmmDeclarator * fdc = td->declarator; fdc != nullptr && ! td_func; fdc = fdc->inner_declarator)
+                  if (fdc->toFunctionDeclarator () != nullptr) td_func = true;
+            if (td_func)
+            {
+               t.kind = T_OTHER;
+               t.base = td->item_name;
+               return;
+            }
             if (td->template_decl == nullptr && td->type_spec != nullptr && depth < 20)
             {
                depth ++;
@@ -575,11 +588,44 @@ void cpp_params (CmmSimpleDecl * f, Sequence <CmmSimpleDecl *> & result)
 
 
 
+/* --lib-headers: (const T &) x, (T &) x with an object x of the class T of a library - the
+   object itself (c ? (const QString &) QString::fromLatin1 ("") : text of qtextlayout.cpp);
+   nullptr = another expression */
+static CmmExpr * cpp_ref_cast_object (CmmExpr * e)
+{
+   if (e == nullptr || e->kind != castExpr || cmm_lib_main == "") return nullptr;
+   CmmCastExpr * c = e->toCastExpr ();
+   if (c == nullptr || c->left == nullptr || c->right == nullptr) return nullptr;
+   CmmSubexprExpr * t = c->left->toSubexprExpr ();
+   if (t == nullptr || t->param == nullptr || t->ptr == nullptr || t->ptr->first == nullptr) return nullptr;
+   if (! t->ptr->first->ref_sprc || t->ptr->first->next != nullptr) return nullptr;
+   // (the name of the type, also with const: spec_type as for the type of the cast)
+   CmmClass * tc = class_of_type (spec_type (t->param));
+   if (tc == nullptr && e->item_type != nullptr) tc = class_of_type (e->item_type);   // (const T &)
+   if (tc == nullptr && e->item_type != nullptr)
+   {
+      CppType ct;
+      cpp_from_type (e->item_type, ct);
+      if (ct.kind == T_CLASS && ct.ptr == 0) tc = ct.cls;
+   }
+   tc = complete_class (tc);
+   if (tc == nullptr || ! is_cpp_class (tc)) return nullptr;
+   CmmType * vt = c->right->item_type;
+   if (vt == nullptr || is_pointer_type (vt) || is_array_type (vt)) return nullptr;
+   if (complete_class (class_of_type (vt)) != tc) return nullptr;
+   return c->right;
+}
+
 CmmExpr * strip_parens (CmmExpr * e)
 {
-   while (e != nullptr && e->toSubexprExpr () != nullptr && e->toSubexprExpr ()->param != nullptr &&
+   while (e != nullptr)
+   {
+      if (e->toSubexprExpr () != nullptr && e->toSubexprExpr ()->param != nullptr &&
           (e->toSubexprExpr ()->ptr == nullptr || e->toSubexprExpr ()->ptr->first == nullptr))
-      e = e->toSubexprExpr ()->param;
+         e = e->toSubexprExpr ()->param;
+      else if (CmmExpr * inner = cpp_ref_cast_object (e)) e = inner;
+      else break;
+   }
    return e;
 }
 
@@ -683,6 +729,20 @@ string cpp_special_op (CmmSpecialFuction * sf)
    return "";
 }
 
+/* class named by new T: the class, or the class of a typedef (typedef QList <Fn> FnList;
+   new FnList - with --lib-headers the instance of a template of a library header) */
+CmmClass * cpp_new_class (CmmName * name)
+{
+   if (name == nullptr) return nullptr;
+   CmmClass * cls = complete_class (convClass (name->item_decl));
+   if (cls == nullptr && cmm_lib_main != "" && name->item_decl != nullptr && name->item_decl->toTypedef () != nullptr)
+   {
+      CmmType * t = spec_type (name);
+      if (t != nullptr && ! is_pointer_type (t) && ! is_array_type (t)) cls = complete_class (class_of_type (t));
+   }
+   return cls;
+}
+
 /* operator binarniho vyrazu (a + b => "+") */
 string cpp_kind_op (CmmKind k)
 {
@@ -729,6 +789,24 @@ CppArg cpp_arg_compute (CmmExpr * e);
 static int cpp_arg_depth = 0;
 static Sequence <CmmExpr *> cpp_arg_keys;
 static Sequence <CppArg *> cpp_arg_values;
+
+/* QFlags <E> (x): the expression x (nullptr = another expression) */
+static CmmExpr * cpp_flags_ctor_value (CmmExpr * x)
+{
+   x = strip_parens (x);
+   if (x == nullptr || x->kind != callExpr) return nullptr;
+   CmmCallExpr * call = x->toCallExpr ();
+   if (call->left == nullptr) return nullptr;
+   bool flags = false;
+   if (CmmTemplateName * tn = call->left->toTemplateName ())
+      flags = tn->left != nullptr && get_simple_name (tn->left) == "QFlags";
+   if (! flags)
+      if (CmmClass * lc = convClass (call->left->item_decl))
+         flags = lc->item_name.substr (0, 6) == "QFlags";
+   if (! flags) return nullptr;
+   if (call->param_list == nullptr || call->param_list->first == nullptr || call->param_list->first->next != nullptr) return nullptr;
+   return call->param_list->first->toExpr ();
+}
 
 /* argument podle typu (vysledek volani: vybrana funkce) */
 CppArg cpp_arg (CmmExpr * e)
@@ -828,7 +906,7 @@ CppArg cpp_arg_compute (CmmExpr * e)
    {
       if (n->type1 != nullptr && n->type1->type_spec != nullptr)
          if (CmmName * nm = n->type1->type_spec->toName ())
-            if (CmmClass * cls = complete_class (convClass (nm->item_decl)))
+            if (CmmClass * cls = cpp_new_class (nm))
             { t.kind = T_CLASS; t.cls = cls; t.ptr = 1; known = true; }
    }
    // c ? "text" : "other" - a text (explain (name, inv ? "ifndef" : "ifdef") with std::string)
@@ -836,9 +914,40 @@ CppArg cpp_arg_compute (CmmExpr * e)
       if (CmmAssignmentExpr * ce = e->toAssignmentExpr ())
          if (ce->middle != nullptr && ce->right != nullptr)
          {
+            // c ? QFlags <E> (E::a) : QFlags <E> (0) - flags are whole numbers here: the values
+            // inside (recalcAdvances (n, glyphs, flags & x ? QFlags <...> (...) : QFlags <...> (0)))
+            {
+               CmmExpr * fm = cpp_flags_ctor_value (ce->middle);
+               CmmExpr * fr = cpp_flags_ctor_value (ce->right);
+               if (fm != nullptr && fr != nullptr)
+               {
+                  ce->middle = fm;
+                  ce->right = fr;
+                  e->item_type = fm->kind != intValue && fm->item_type != nullptr ? fm->item_type : fr->item_type;
+               }
+            }
             CppArg m = cpp_arg (ce->middle);
             CppArg r = cpp_arg (ce->right);
             if (m.kind == A_STR && r.kind == A_STR) { a.kind = A_STR; return a; }
+            // c ? 0 : p, c ? p : 0 - the pointer (realloc (size == N ? 0 : b, n), select (n, r, w, 0,
+            // timeout < 0 ? 0 : & tv) in the sources of Qt 4)
+            bool mz = ce->middle->kind == intValue && ce->middle->toIntValue () != nullptr && ce->middle->toIntValue ()->value == "0";
+            bool rz = ce->right->kind == intValue && ce->right->toIntValue () != nullptr && ce->right->toIntValue ()->value == "0";
+            if (mz && (r.kind == A_PTR || r.kind == A_STR)) { r.lvalue = false; return r; }
+            if (rz && (m.kind == A_PTR || m.kind == A_STR)) { m.lvalue = false; return m; }
+            // whole numbers in both branches (c ? QFlags <E> (a) : QFlags <E> (0) - flags are
+            // numbers here; the type of the expression itself was the class QFlags <E>)
+            if (m.kind == A_INT && r.kind == A_INT)
+            {
+               if (m.is_enum && ! r.is_enum) { r.lvalue = false; r.zero = false; return r; }
+               m.lvalue = false;
+               m.zero = false;
+               return m;
+            }
+            // an object of one class in both branches (c ? QFlags <E> (a) : QFlags <E> (0))
+            if (m.kind == A_OBJ && r.kind == A_OBJ && m.cls != nullptr && r.cls != nullptr &&
+                complete_class (m.cls) == complete_class (r.cls))
+            { m.lvalue = false; return m; }
             // c ? string ("unsigned") : string ("int"), c ? "" : "_" + IntToStr (i) with the
             // real std::string - an object of the class in both branches; a text in one branch is
             // the object made from it (the branch becomes T ("text"))
@@ -856,12 +965,43 @@ CppArg cpp_arg_compute (CmmExpr * e)
                return a;
             }
          }
+   // T (args) with a class of the source (pixmaps += QPixmapIconEngineEntry (pixmap, mode, state);
+   // the call of the constructor has no type yet): an object of that class - it was a value of
+   // an unknown kind, and operator+= (const QVector <T> &) was taken instead of (const T &)
+   if (! known && e->item_type == nullptr && cmm_lib_main != "")
+      if (CmmCallExpr * tc = e->toCallExpr ())
+         if (tc->left != nullptr && (tc->left->kind == simpleName || tc->left->kind == compoundName))
+         {
+            CmmDecl * td = tc->left->item_decl;
+            if (td == nullptr && tc->left->toCompoundName () != nullptr && tc->left->toCompoundName ()->right != nullptr)
+               td = tc->left->toCompoundName ()->right->item_decl;
+            CmmClass * tcls = td != nullptr ? td->toClass () : nullptr;
+            if (tcls != nullptr && ! is_cpp_class (complete_class (tcls)))
+            {
+               a.kind = A_OBJ;
+               a.cls = complete_class (tcls);
+               return a;
+            }
+         }
    if (! known)
    {
       cpp_from_type (e->item_type, t);
       a.lvalue = e->kind == simpleName || e->kind == derefExpr || e->toAccessExpr () != nullptr ||
                  e->kind == indexExpr;
    }
+   // reinterpret_cast <qint8 &> (i), static_cast <T &> (x): a place (* this >> reinterpret_cast
+   // <qint8 &> (i) of QDataStream::operator>> (quint8 &))
+   // (the type of the expression can be without the reference: the declarator of the cast)
+   if (! known && e->kind == modernCastExpr && cmm_lib_main != "" && ! t.is_const)
+      if (CmmModernCastExpr * mc = e->toModernCastExpr ())
+      {
+         bool ref = t.ref;
+         if (mc->type != nullptr)
+            for (CmmDeclarator * d = mc->type->declarator; d != nullptr; d = d->inner_declarator)
+               if (d->kind == referenceDeclarator) ref = true;
+         bool cst = mc->type != nullptr && mc->type->type_spec != nullptr && mc->type->type_spec->toConstSpecifier () != nullptr;
+         if (ref && ! cst) a.lvalue = true;
+      }
    // the result of a function or an operator that is a reference (*it of QList <int>::iterator,
    // list [i]): a place - an argument for a parameter int &
    if (known && t.ref && ! t.is_const) a.lvalue = true;
@@ -949,6 +1089,9 @@ int cpp_score (CppType & p, CppArg & a, bool convert)
    if (convert && a.kind == A_OBJ && a.cls != nullptr && cmm_lib_main != "" && ! (p.kind == T_CLASS && p.ptr == 0))
    {
       if (cpp_conv_operator (a.cls, p) != nullptr) return 3;
+      // QFlags <E> (x) for a parameter of flags (flags are whole numbers here; the instance of
+      // QFlags need not be complete)
+      if (p.kind == T_INT && p.ptr == 0 && p.is_flags && a.cls->item_name.substr (0, 6) == "QFlags") return 8;
       // an object for a bool (QBool of QStringList::contains: operator const void * ()): its truth
       if (p.kind == T_BOOL && p.ptr == 0 && ! p.ref && cpp_truth_operator (a.cls) != nullptr) return 2;
       return 0;
@@ -980,6 +1123,9 @@ int cpp_score (CppType & p, CppArg & a, bool convert)
          // const double & takes a whole number: a temporary (QGradientStop (0, Qt::black) -
          // QPair (const T1 &, const T2 &) with T1 = qreal)
          if (p.kind == T_REAL && p.is_const && a.kind == A_INT && ! a.is_enum && cmm_lib_main != "") return 5;
+         // const Fn & with a typedef of a pointer to a function (node_construct (n, t) of
+         // QList <QtPluginInstanceFunction>): a pointer
+         if (p.kind == T_OTHER && cmm_lib_main != "" && (a.kind == A_PTR || (p.is_const && a.kind == A_NULL))) return 4;
          return a.kind == A_OTHER ? 1 : 0;
       }
       if (p.kind == T_CLASS && p.ptr == 1)
@@ -1395,6 +1541,27 @@ CmmClass * cpp_called_object (CmmCallExpr * call)
    return complete_class (la.cls);
 }
 
+/* o is a function of the name: an inline function of a header that is compiled has its symbol
+   for its name (inline uint qHash (quint64 key) { } is _Z5qHashy) - a call resolved after that
+   (qHash (reinterpret_cast <quintptr> (key)) in an instance of qHash <T> (const T *), made when
+   the code is generated) found only the functions without a body */
+static bool cpp_same_function_name (CmmSimpleDecl * o, string name)
+{
+   if (o->item_name == name) return true;
+   if (cmm_lib_main == "" || name == "") return false;
+   if (cm_source_name (o) == name) return true;
+   string prefix = "_Z" + IntToStr ((int) name.length ()) + name;
+   return o->item_name.length () > prefix.length () && o->item_name.substr (0, prefix.length ()) == prefix;
+}
+
+/* the name of a declaration as it is written (the called name can be bound to a renamed inline
+   function: qHash (akey) to _Z5qHashRK11QModelIndex of qabstractitemmodel.h) */
+static string cpp_plain_decl_name (CmmDecl * d)
+{
+   CmmSimpleDecl * sd = convSimpleDecl (d);
+   return sd != nullptr ? cm_source_name (sd) : d->item_name;
+}
+
 /* friend functions declared in the class of d with the name of d, when d is one of them
    (before the symbol of d is asked for: a friend is a function of the enclosing namespace) */
 static Dictionary <CmmDecl *, bool> cpp_friend_checked;
@@ -1469,12 +1636,85 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
          fname = get_simple_name (qn->right);
       }
       if (! is_cpp_class (cls)) return nullptr;
-      cpp_candidates (cls, fname, false, cands);
+      // p->operator== (x) - const_cast <const QFileInfo *> (this)->operator== (fileinfo) of the
+      // operator that is not const: the operators of the class (the const one for a const object)
+      // (the name is operator_eq already: OperatorLower::explicit_call of comp-lower.cc)
+      string aop = access->field_name->kind == specialName ? cpp_special_op (access->field_name->toSpecialFuction ()) : string ("");
+      if (aop == "" && fname.substr (0, 9) == "operator_")
+      {
+         static const char * names [] = { "eq", "==", "ne", "!=", "lt", "<", "gt", ">", "le", "<=", "ge", ">=", "assign", "=",
+                                          "add", "+", "sub", "-", "mul", "*", "div", "/", "mod", "%", "add_assign", "+=",
+                                          "sub_assign", "-=", "mul_assign", "*=", "div_assign", "/=", "mod_assign", "%=",
+                                          "and_assign", "&=", "or_assign", "|=", "xor_assign", "^=", "shl_assign", "<<=",
+                                          "shr_assign", ">>=", "and", "&", "or", "|", "xor", "^", "shl", "<<", "shr", ">>",
+                                          "index", "[]", nullptr };
+         string suffix = fname.substr (9);
+         for (int k = 0; names [k] != nullptr && aop == ""; k += 2)
+            if (suffix == names [k]) aop = names [k + 1];
+      }
+      // x.operator const QModelIndex & () - a conversion operator called by its name ((* it).first.
+      // operator const QModelIndex & () of QAbstractItemViewPrivate::indexForIterator): the
+      // conversion operators of the class and of its bases, the one of that type
+      if (access->field_name->kind == specialName)
+         if (CmmSpecialFuction * sf = access->field_name->toSpecialFuction ())
+            if (sf->conv != nullptr && sf->conv->type_spec != nullptr)
+            {
+               CmmItem * ts = sf->conv->type_spec;
+               for (int guard = 0; ts != nullptr && guard < 10; guard ++)
+               {
+                  if (CmmConstSpecifier * cs = ts->toConstSpecifier ()) ts = cs->type_spec;
+                  else if (CmmDeclSpec * ds = ts->toDeclSpec ()) ts = ds->type_spec;
+                  else break;
+               }
+               CmmExpr * te = ts != nullptr ? ts->toExpr () : nullptr;
+               CmmClass * target = te != nullptr ? complete_class (convClass (te->item_decl)) : nullptr;
+               Sequence <CmmSimpleDecl *> convs;
+               Sequence <CmmClass *> todo;
+               todo.add (complete_class (cls));
+               for (int k = 0; k < todo.size () && k < 50; k ++)
+               {
+                  CmmClass * c = todo.get (k);
+                  if (c == nullptr || c->members == nullptr) continue;
+                  for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+                     if (CmmSimpleDecl * m = item->toSimpleDecl ())
+                        if (m->is_function && m->item_name.substr (0, 14) == "operator_conv_" && cpp_symbol (m) != "") convs.add (m);
+                  if (c->base_list != nullptr)
+                     for (CmmBaseItem * bi = c->base_list->first; bi != nullptr; bi = bi->next)
+                        if (bi->from_cls != nullptr) todo.add (complete_class (convClass (bi->from_cls->item_decl)));
+               }
+               for (int k = 0; k < convs.size (); k ++)
+               {
+                  CmmType * rt = decl_result_type (convs.get (k));
+                  CmmClass * rc = rt != nullptr && ! is_pointer_type (rt) ? complete_class (class_of_type (strip_ref (rt))) : nullptr;
+                  if (convs.size () == 1 || (target != nullptr && rc == target)) cands.add (convs.get (k));
+               }
+               aop = "";
+            }
+      if (cands.size () == 0 && aop != "")
+      {
+         Sequence <CmmSimpleDecl *> ops;
+         cpp_op_candidates (complete_class (cls), aop, ops);
+         for (int k = 0; k < ops.size (); k ++)
+            if (member_class (ops.get (k)) != nullptr && ! cmm_lib_friend.contains (ops.get (k))) cands.add (ops.get (k));   // (the methods)
+      }
+      if (cands.size () == 0) cpp_candidates (cls, fname, false, cands);
    }
    else if (CmmCompoundName * cn = left->toCompoundName ())
    {
       CmmClass * cls = complete_class (convClass (cn->left->item_decl));
-      if (is_cpp_class (cls))
+      // Base::operator= (value) - (void) QBasicAtomicInt::operator= (value); of QAtomicInt::operator=
+      // (int): the operators = of the class (all its operators have one name: operator== (int)
+      // was called, the value was not stored - the count of the uses of the shared empty QBrush)
+      string qop = cn->right != nullptr && cn->right->kind == specialName ? cpp_special_op (cn->right->toSpecialFuction ()) : string ("");
+      if (is_cpp_class (cls) && qop != "")
+      {
+         Sequence <CmmSimpleDecl *> ops;
+         cpp_op_candidates (cls, qop, ops);
+         for (int k = 0; k < ops.size (); k ++)
+            if (member_class (ops.get (k)) != nullptr && ! cmm_lib_friend.contains (ops.get (k))) cands.add (ops.get (k));
+      }
+      if (cands.size () > 0) { }
+      else if (is_cpp_class (cls))
          cpp_candidates (cls, get_simple_name (cn->right), false, cands);
       else if (cpp_symbol (cn->right->item_decl) != "" || cpp_symbol (cn->item_decl) != "")
       {
@@ -1511,7 +1751,31 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
    {
       CmmClass * mcls = member_class (left->item_decl);
       if (friends.size () > 0)
-         for (int k = 0; k < friends.size (); k ++) cands.add (friends.get (k));
+      {
+         // (the functions of that name declared in the scope around the class too: qHash (key)
+         // with the name bound to friend uint qHash (const QString &) of a class - the overloads
+         // for the numbers are functions of qhash.h; a friend declared there again is taken once)
+         CmmScope * fsc = mcls != nullptr ? mcls->item_context : nullptr;
+         for (int guard = 0; fsc != nullptr && fsc->toClass () != nullptr && guard < 20; guard ++) fsc = fsc->item_context;
+         Dictionary <string, bool> fseen;
+         if (fsc != nullptr)
+            for (int k = 0; k < fsc->item_list.size (); k ++)
+               if (CmmSimpleDecl * o = convSimpleDecl (fsc->item_list.get (k)))
+                  if (cpp_same_function_name (o, cpp_plain_decl_name (left->item_decl)) && o->is_function && o->template_decl == nullptr &&
+                      member_class (o) == nullptr)
+                  {
+                     string osym = cpp_symbol (o);
+                     if (osym != "" && fseen.contains (osym)) continue;
+                     if (osym != "") fseen.store (osym, true);
+                     cands.add (o);
+                  }
+         for (int k = 0; k < friends.size (); k ++)
+         {
+            string fsym = cpp_symbol (friends.get (k));
+            if (fsym != "" && fseen.contains (fsym)) continue;
+            cands.add (friends.get (k));
+         }
+      }
       else
       if (mcls != nullptr && cpp_current_class != nullptr && cpp_root_class_common (cpp_current_class) != nullptr)
          cpp_candidates (cpp_root_class_common (cpp_current_class), get_simple_name (left), false, cands);   // f () v metode tridy odvozene od C++: vsechna pretizeni
@@ -1524,7 +1788,7 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
          CmmScope * sc = left->item_decl->item_context;
          for (int k = 0; k < sc->item_list.size (); k ++)
             if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
-               if (o->item_name == left->item_decl->item_name && o->is_function && o->template_decl == nullptr)
+               if (cpp_same_function_name (o, cpp_plain_decl_name (left->item_decl)) && o->is_function && o->template_decl == nullptr)
                   cands.add (o);
          if (cands.size () == 0) return nullptr;   // only templates: instances are made by the parser
       }
@@ -1558,6 +1822,12 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
        args.get (0)->item_type != nullptr && args.get (1)->item_type != nullptr &&
        class_of_type (strip_ref (args.get (0)->item_type)) == nullptr && class_of_type (strip_ref (args.get (1)->item_type)) == nullptr)
       return nullptr;
+   // a source of C: a function has one declaration and C converts more than C++ does (void * to
+   // any pointer: read_fs (file, 0, n, (void *) p) for a uint8_t * of ToaruOS) - that function
+   // (more declarations of one function - strlen of two headers: the first one)
+   if (selected == nullptr && cands.size () >= 1 && cands.get (0) != nullptr && cmm_lib_main.length () > 2 &&
+       cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+      selected = cands.get (0);
    if (selected == nullptr && cands.size () > 0 && cmm_lib_main != "" && cands.get (0) != nullptr)
       error ("No overload of " + cpp_decl_name (cands.get (0)) + " for these arguments (" + IntToStr (cands.size ()) + " candidates)",
              recallFileName (call->src_file), call->src_line, call->src_col);
@@ -1579,6 +1849,14 @@ CmmSimpleDecl * cpp_lib_key_function (CmmClass * cls)
          if (is_static_decl (f) || is_pure (f) || f->body != nullptr || cmm_lib_inline.contains (f)) continue;
          if (cpp_lib_special (f) != 0) continue;   // = 0, = default, = delete
          if (cpp_vindex (f) < 0) continue;
+         // defined inline after the class, in the header (inline void QDashStroker::begin (void *)
+         // of qstroker_p.h: the key function is processCurrentSubpath of qstroker.cpp)
+         bool inline_later = false;
+         string fsym = cpp_lib_symbol (f);
+         for (int k = 0; k < cls->implementation_list.size () && ! inline_later; k ++)
+            if (CmmSimpleDecl * d = convSimpleDecl (cls->implementation_list.get (k)))
+               if (d != f && cmm_lib_inline.contains (d) && fsym != "" && cpp_lib_symbol (d) == fsym) inline_later = true;
+         if (inline_later) continue;
          return f;
       }
    return nullptr;
@@ -1615,6 +1893,23 @@ static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member)
    CppArg ra = cpp_arg (b->right);
    bool lobj = la.kind == A_OBJ && is_cpp_class (la.cls);
    bool robj = ra.kind == A_OBJ && is_cpp_class (ra.cls);
+   // --lib-headers: an object of a class of the source with a base class of the library on the
+   // left (* this << QLatin1String ("ac") in class QIdnWhitelist : public QStringList): the
+   // member operators of the base - the object of the base is at the start of the object
+   if (! lobj && cmm_lib_main != "" && b->left != nullptr && b->left->item_type != nullptr &&
+       ! is_pointer_type (b->left->item_type) && ! is_array_type (b->left->item_type))
+      if (CmmClass * sc = class_of_type (b->left->item_type))
+         if (! is_cpp_class (sc))
+            if (CmmClass * root = cpp_root_class_common (sc))
+            {
+               Sequence <CmmSimpleDecl *> own;
+               cpp_op_candidates (root, op, own);
+               Sequence <CmmExpr *> oargs;
+               oargs.add (b->right);
+               int os = -1;
+               CmmSimpleDecl * of = own.size () > 0 ? cpp_select_score (own, oargs, os) : nullptr;
+               if (of != nullptr) { member = true; return of; }
+            }
    if (! lobj && ! robj) return nullptr;
 
    CmmSimpleDecl * fm = nullptr;
@@ -1660,7 +1955,9 @@ static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member)
    // a friend operator defined in its class (friend inline bool operator!= (const QString &,
    // const QString &) { ... } of Qt 5) has no symbol: compiled in this unit, after the functions
    // of the program (the generator: cpp_late_functions)
-   if (fg != nullptr && cmm_lib_kept.contains (fg) && fg->body != nullptr && ! cmm_lib_instance (fg))
+   // (not an instance of an operator template made for a body that need not be used: the
+   // generator asks for it when it finds a call of its symbol)
+   if (fg != nullptr && cmm_lib_kept.contains (fg) && fg->body != nullptr && ! cmm_lib_instance (fg) && ! cmm_lib_optional (fg))
    {
       cmm_lib_force (fg);
       cpp_late_functions.add (fg);
@@ -1742,6 +2039,24 @@ static CmmSimpleDecl * cpp_member_op (CmmExpr * obj, string op, int nparams)
       if (found == nullptr || (is_const == 0 && ! cm)) found = cands.get (i);   // a variable: the non-const one
    }
    return found;
+}
+
+/* obj->member with an object that has an operator -> (QPointer <T>): the member is chosen later */
+bool cpp_has_arrow_op (CmmExpr * obj)
+{
+   if (obj == nullptr || obj->item_type == nullptr || is_pointer_type (obj->item_type)) return false;
+   if (cpp_member_op (obj, "->", 0) != nullptr) return true;
+   // (an instance of a class template made by the parser, QPointer <QObject>: its members)
+   CmmClass * cls = complete_class (class_of_type (obj->item_type));
+   for (int guard = 0; cls != nullptr && guard < 20; guard ++)
+   {
+      if (cls->members != nullptr)
+         for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+            if (CmmSimpleDecl * d = item->toSimpleDecl ())
+               if ((d->is_function || is_func_decl (d)) && cpp_decl_op (d) == "->") return true;
+      cls = complete_class (base_class (cls));
+   }
+   return false;
 }
 
 static Dictionary <CmmExpr *, CmmExpr *> cpp_unary_calls;
@@ -2204,6 +2519,13 @@ void cpp_collect_lib_item (CmmItem * item)
       return;
    }
    if (CmmEnum * en = item->toEnum ()) { cpp_enums.store (en, true); return; }
+   // typedef struct { int quot; int rem; } div_t; (headers of C): the class of the typedef
+   // (it was not among the classes: return of a div_t by value had no place for the result)
+   if (CmmTypedef * td = item->toTypedef ())
+   {
+      if (td->type_spec != nullptr && td->type_spec->toClass () != nullptr) cpp_collect_lib_item (td->type_spec->toClass ());
+      return;
+   }
    if (CmmSimpleDecl * f = item->toSimpleDecl ())
       if (f->is_function && f->template_decl == nullptr && cpp_decl_op (f) != "" && cpp_symbol (f) != "")
          cpp_operators.add (f);
@@ -2306,10 +2628,22 @@ static void cpp_set_result (CppNode * n, CmmSimpleDecl * f)
    // this unit (Sequence <PasmCfiGroup>::last ()): the function is code of cmm - a hidden pointer
    // for a result of any size (AsmModule::returns_object)
    else if (cmm_lib_main != "" && rt.kind == T_CLASS && rt.ptr == 0 && rt.cls != nullptr && ! is_cpp_class (rt.cls) &&
-            ! cmm_lib_file (rt.cls->src_file) && ! needs_dtor (rt.cls))
+            ! cmm_lib_file (rt.cls->src_file))
+   // (also a class with a destructor - QRenderRule of QStyleSheetStyle::renderRule: the place of
+   // the result was not passed and the arguments were one register too early)
    { n->res = CR_SRET; n->cls = complete_class (rt.cls); }
    else if (rt.kind == T_REAL && rt.ptr == 0) n->res = CR_REAL;
    else n->res = CR_INT;
+}
+
+/* the result of f goes to a place whose address is the first, hidden argument (this is the
+   second one, in rsi): an object returned in memory, QFlags <E> of Qt 4 here */
+bool cpp_result_hidden (CmmSimpleDecl * f)
+{
+   if (f == nullptr) return false;
+   CppNode n;
+   cpp_set_result (& n, f);
+   return n.res == CR_SRET || n.res == CR_FLAGS;
 }
 
 /* argumenty volani funkce f (vychozi hodnoty, ... za pevnymi parametry) */
@@ -2341,9 +2675,25 @@ static void cpp_plan_args (CmmSimpleDecl * f, Sequence <CmmExpr *> & args, CppNo
          if (CmmCallExpr * dc = simple->inner_expr->toCallExpr ())
             if (dc->left != nullptr && dc->left->type_flag && (dc->param_list == nullptr || dc->param_list->first == nullptr))
                simple = nullptr;
+      // (a class that is copied as bytes but has constructors: const QRect & rect = QRect () of
+      // QImage::copy - QRect () is 0, 0, -1, -1, not memory filled with zeros)
+      bool has_ctor = false;
+      if (simple == nullptr && cpp_is_object (p) && ! cpp_nontrivial (p.cls) && cmm_lib_main != "")
+      {
+         Sequence <CmmSimpleDecl *> cl;
+         constructors (complete_class (p.cls), cl);
+         for (int k = 0; k < cl.size (); k ++)
+         {
+            Sequence <CmmSimpleDecl *> cp;
+            cpp_params (cl [k], cp);
+            bool all_default = true;
+            for (int q = 0; q < cp.size (); q ++) if (cp [q]->init == nullptr) all_default = false;
+            if (all_default) has_ctor = true;   // a constructor that takes no argument
+         }
+      }
       if (simple != nullptr)
          n->args.add (cpp_plan_arg (p, simple->inner_expr));
-      else if (cpp_is_object (p) && cpp_nontrivial (p.cls))
+      else if (cpp_is_object (p) && (cpp_nontrivial (p.cls) || has_ctor))
       {
          Sequence <CmmExpr *> none;
          n->args.add (cpp_plan_ctor (complete_class (p.cls), none));   // T () - vychozi konstruktor
@@ -2447,11 +2797,34 @@ CppNode * cpp_plan_ctor (CmmClass * cls, Sequence <CmmExpr *> & args)
    return n;
 }
 
+/* T (x), T v = x; with an object x of another class that has operator T () (QPointF (path.elementAt (0)),
+   QPointF cp = path->elementAt (i); with QPainterPath::Element of qtransform.cpp and
+   qpainterpath.cpp): the call of the conversion operator of x, nullptr = another value */
+CppNode * cpp_plan_conv_object (CmmClass * tcls, CmmExpr * value)
+{
+   tcls = complete_class (tcls);
+   if (cmm_lib_main == "" || tcls == nullptr || value == nullptr || ! is_cpp_class (tcls)) return nullptr;
+   CppArg a = cpp_arg (value);
+   if (a.kind != A_OBJ || a.cls == nullptr || complete_class (a.cls) == tcls || cpp_base_offset (a.cls, tcls) >= 0)
+      return nullptr;
+   CppType p;
+   p.kind = T_CLASS; p.cls = tcls;
+   CmmSimpleDecl * cop = cpp_conv_operator (a.cls, p);
+   if (cop == nullptr) return nullptr;
+   CppType rt = cpp_result_type (cop);
+   if (rt.kind != T_CLASS || rt.ptr != 0 || rt.ref || complete_class (rt.cls) != tcls) return nullptr;
+   Sequence <CmmExpr *> none;
+   return cpp_plan_emit (cop, value, false, none, false);
+}
+
 CppNode * cpp_plan_call (CmmCallExpr * call, bool addr)
 {
    Sequence <CmmExpr *> args;
    cpp_args (call->param_list, args);
    CmmClass * tcls = cpp_ctor_class (call->left);
+   if (tcls != nullptr && args.size () == 1)
+      if (CppNode * cv = cpp_plan_conv_object (tcls, args.get (0)))
+         return cv;
    if (tcls != nullptr)
       return cpp_plan_ctor (tcls, args);   // T (...) - docasny objekt
    CmmSimpleDecl * f = cpp_resolve_common (call);
@@ -2642,6 +3015,15 @@ CppNode * cpp_plan_arg (CppType & p, CmmExpr * e)
    }
    if (p.ref && cmm_lib_main != "")
    {
+      // an object of a class of the source for a reference (other.insert (i.key (), ...) with the
+      // key QSettingsKey of qsettings.cpp, the result const Key & of a call): its address - the
+      // result was stored into a temporary as a number and the address of that one was given
+      if (p.ptr == 0 && e != nullptr && e->item_type != nullptr)
+      {
+         CmmType * et = strip_ref (e->item_type);
+         CmmClass * sc = et != nullptr && ! is_pointer_type (et) && ! is_array_type (et) ? complete_class (class_of_type (et)) : nullptr;
+         if (sc != nullptr && ! is_cpp_class (sc)) return cpp_node_addr (e, 0);
+      }
       // reference to a number or to a pointer (const int &, T * const &): the address of the
       // variable, or of a temporary with the value (3, a + b, a pointer to a derived class)
       bool same = a.lvalue;
@@ -2653,6 +3035,17 @@ CppNode * cpp_plan_arg (CppType & p, CmmExpr * e)
       {
          if ((p.kind == T_REAL) != (a.kind == A_REAL)) same = false;
          else if (a.base != "" && p.base != "" && a.base != p.base) same = false;
+      }
+      // the name of a function for a reference to a pointer to a function (list.append (func)
+      // with const T &): a temporary with its address
+      if (same && p.kind == T_OTHER)
+      {
+         CmmExpr * fe = strip_parens (e);
+         CmmDecl * fd = fe != nullptr ? fe->item_decl : nullptr;
+         if (fd == nullptr && fe != nullptr && fe->toCompoundName () != nullptr && fe->toCompoundName ()->right != nullptr)
+            fd = fe->toCompoundName ()->right->item_decl;
+         if (CmmSimpleDecl * fs = fd != nullptr ? fd->toSimpleDecl () : nullptr)
+            if (fs->is_function || is_func_decl (fs)) same = false;
       }
       if (same || ! (p.is_const || p.ptr > 0))
          return cpp_node_addr (e, 0);
@@ -2738,6 +3131,9 @@ CppNode * cpp_plan_init (CmmClass * cls, CmmExpr * value, Sequence <CmmExpr *> &
       n->args.add (cpp_plan_arg (p, value));
       return n;
    }
+   if (CppNode * cv = cpp_plan_conv_object (cls, value))
+      if (cv->kind == CN_CALL && (cv->res == CR_SRET || cv->res == CR_TRIVIAL) && cv->cls == cls)
+         return cv;                       // T x = other; with operator T () of the other class
    Sequence <CmmExpr *> one;
    one.add (value);
    return cpp_plan_ctor (cls, one);       // T x = "text";
@@ -2832,6 +3228,24 @@ static string cpp_qualified_name (CmmClass * cls)
    return name;
 }
 
+/* the constant of this name in an enum of the class (isStatic, isDummy of QTypeInfo <T>) */
+static CmmEnumItem * typeinfo_item (CmmClass * cls, string name)
+{
+   if (cls == nullptr || cls->members == nullptr) return nullptr;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmEnum * en = item->toEnum ())
+         if (en->enum_items != nullptr)
+            for (CmmEnumItem * it = en->enum_items->first; it != nullptr; it = it->next)
+               if (it->name == name) return it;
+   return nullptr;
+}
+
+static int typeinfo_unknown (int line)
+{
+   if (getenv ("CMM_TYPEINFO_DEBUG") != nullptr) fprintf (stderr, "QTypeInfo: not known at line %d of cpp-common.cc\n", line);
+   return 2;
+}
+
 int cpp_lib_typeinfo (CmmExpr * e, long long & value)
 {
    CmmCompoundName * cn = e != nullptr ? e->toCompoundName () : nullptr;
@@ -2858,14 +3272,14 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
          {
             CmmTemplateArg * a1 = vt->template_args != nullptr ? vt->template_args->first : nullptr;
             CmmTemplateArg * a2 = a1 != nullptr ? a1->next : nullptr;
-            if (a1 == nullptr || a2 == nullptr || a2->next != nullptr) return 2;
+            if (a1 == nullptr || a2 == nullptr || a2->next != nullptr) return typeinfo_unknown (__LINE__);
             CmmClass * cls [2] = { nullptr, nullptr };
             int ptrs [2] = { 0, 0 };
             CmmTemplateArg * arg [2] = { a1, a2 };
             for (int k = 0; k < 2; k ++)
             {
                CmmSimpleDecl * sim = arg [k]->value != nullptr ? arg [k]->value->toSimpleDecl () : nullptr;
-               if (sim == nullptr) return 2;
+               if (sim == nullptr) return typeinfo_unknown (__LINE__);
                for (CmmDeclarator * d = sim->declarator; d != nullptr; d = d->inner_declarator)
                   if (d->toPointerDeclarator () != nullptr) ptrs [k] ++;
                CmmDecl * td = sim->type_spec != nullptr && sim->type_spec->toExpr () != nullptr ? sim->type_spec->toExpr ()->item_decl : nullptr;
@@ -2881,7 +3295,7 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
             }
             if (cls [0] != nullptr && cls [1] != nullptr) { value = cls [0] == cls [1] && ptrs [0] == ptrs [1] ? 1 : 0; return 1; }
             if ((cls [0] != nullptr) != (cls [1] != nullptr) && ptrs [0] >= 0 && ptrs [1] >= 0) { value = 0; return 1; }
-            return 2;
+            return typeinfo_unknown (__LINE__);
          }
          // (cmm has no rvalue references: std::move (x) is x, a move is a copy - the branch that
          // copies is taken in QVector <T>::realloc)
@@ -2889,7 +3303,7 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
          if (tname != "is_void") return 0;
          CmmTemplateArg * a = vt->template_args != nullptr ? vt->template_args->first : nullptr;
          CmmSimpleDecl * sim = a != nullptr && a->next == nullptr && a->value != nullptr ? a->value->toSimpleDecl () : nullptr;
-         if (sim == nullptr) return 2;
+         if (sim == nullptr) return typeinfo_unknown (__LINE__);
          bool pointer = false;
          for (CmmDeclarator * d = sim->declarator; d != nullptr; d = d->inner_declarator)
             if (d->toPointerDeclarator () != nullptr) pointer = true;
@@ -2922,7 +3336,7 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
       if (tn == nullptr || tn->left == nullptr || (get_simple_name (tn->left) != "QTypeInfo" && get_simple_name (tn->left) != "QTypeInfoQuery")) return 0;
       CmmTemplateArg * a = tn->template_args != nullptr ? tn->template_args->first : nullptr;
       CmmSimpleDecl * sim = a != nullptr && a->next == nullptr && a->value != nullptr ? a->value->toSimpleDecl () : nullptr;
-      if (sim == nullptr) return 2;
+      if (sim == nullptr) return typeinfo_unknown (__LINE__);
       for (CmmDeclarator * d = sim->declarator; d != nullptr; d = d->inner_declarator)
          if (d->toPointerDeclarator () != nullptr) pointer = true;
       CmmType * type = sim->item_type;
@@ -2947,14 +3361,15 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
             // the general template - QTypeInfo <unsigned int> next to the declared QTypeInfo <uint>)
             // or an enum (the general template: static)
             long bsize = type != nullptr ? c_type_size (type) : 0;
-            if (bsize <= 0 || bsize > 16) return 2;
+            if (bsize <= 0 || bsize > 16) return typeinfo_unknown (__LINE__);
             if (name == "isLarge") value = bsize > 8 ? 1 : 0;
             else if (name == "isStatic") value = is_enum ? 1 : 0;
             else if (name == "isComplex") value = 0;
             else if (name == "isPointer") value = 0;
             else if (name == "isRelocatable") value = 1;
             else if (name == "sizeOf") value = bsize;
-            else return 2;
+            else if (name == "isDummy") value = 0;   // (Qt 4)
+            else return typeinfo_unknown (__LINE__);
             return 1;
          }
       }
@@ -2994,6 +3409,7 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
             else if (name == "isSpecialized") value = 1;
             else if (name == "isRelocatable") value = 1;
             else if (name == "sizeOf") value = bsize;
+            else if (name == "isDummy") value = 0;   // (Qt 4)
             else return 0;
             return 1;
          }
@@ -3004,12 +3420,37 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
    bool is_complex = false;
    bool relocatable = true;   // (a pointer)
    long size = 8;
+   // Qt 4: isComplex of a declared type is a constant (not ... && ! std::is_trivial <T>; that is
+   // how Qt 4 is recognized), there are no partial specializations for the containers
+   // (an instance of a template is of the general template: static, complex), and the general
+   // template is isComplex = true
+   static int qt4_known = 0;
+   if (qt4_known == 0)
+   {
+      // (a declared type that every program has: Q_DECLARE_TYPEINFO (int, Q_PRIMITIVE_TYPE))
+      const char * known [4] = { "int", "bool", "QString", "QChar" };
+      for (int k = 0; k < 4 && qt4_known == 0; k ++)
+         if (cmm_lib_typeinfo_specs.contains (known [k]))
+         {
+            CmmClass * c = cmm_lib_typeinfo_specs.get (known [k]);
+            if (c != nullptr && c->members == nullptr && c->full_class != nullptr) c = c->full_class;
+            if (c != nullptr && c->members != nullptr)
+            {
+               // (Qt 5 has isDummy too; its isComplex is (...) && ! std::is_trivial <T>::value)
+               CmmEnumItem * kc = typeinfo_item (c, "isComplex");
+               bool constant = kc != nullptr && kc->init_value != nullptr && kc->init_value->kind != logAndExpr;
+               qt4_known = constant && typeinfo_item (c, "isDummy") != nullptr ? 1 : 2;
+            }
+         }
+   }
+   bool qt4 = qt4_known == 1;
+   bool is_dummy = false;
    if (! pointer)
    {
       cls = complete_class (cls);
-      if (cls == nullptr || cls->members == nullptr) return 2;
+      if (cls == nullptr || cls->members == nullptr) return typeinfo_unknown (__LINE__);
       LibLayout * l = cpp_lib_layout (cls);
-      if (l == nullptr || l->state != LL_OK) return 2;
+      if (l == nullptr || l->state != LL_OK) return typeinfo_unknown (__LINE__);
       size = l->size;
       bool trivial = ! cpp_needs_default_ctor (cls) && ! cpp_nontrivial (cls);
       if (text == "") text = cpp_qualified_name (cls);
@@ -3031,12 +3472,15 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
                      if (it->name == "isRelocatable") rl = it;
                   }
          long long v = 0;
-         if (st == nullptr || cx == nullptr || st->init_value == nullptr || cx->init_value == nullptr) return 2;
-         if (! c_const_int (st->init_value, v)) return 2;
+         if (st == nullptr || cx == nullptr || st->init_value == nullptr || cx->init_value == nullptr) return typeinfo_unknown (__LINE__);
+         if (! c_const_int (st->init_value, v)) return typeinfo_unknown (__LINE__);
          is_static = v != 0;
          CmmBinaryExpr * both = cx->init_value->toBinaryExpr ();
          if (both != nullptr && both->kind == logAndExpr && both->left != nullptr && c_const_int (both->left, v)) is_complex = v != 0 && ! trivial;
-         else return 2;
+         else if (c_const_int (cx->init_value, v)) is_complex = v != 0;   // Qt 4
+         else return typeinfo_unknown (__LINE__);
+         if (CmmEnumItem * dm = typeinfo_item (spec, "isDummy"))
+            if (dm->init_value != nullptr && c_const_int (dm->init_value, v)) is_dummy = v != 0;
          // isRelocatable = ! isStatic || (FLAGS & Q_RELOCATABLE_TYPE) || qIsRelocatable <T> (): the
          // constant part, then trivially copied and destroyed
          relocatable = ! is_static || ! cpp_nontrivial (cls);
@@ -3045,11 +3489,11 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
                if (any->kind == logOrExpr && any->left != nullptr && c_const_int (any->left, v) && v != 0) relocatable = true;
          declared = true;
       }
-      else if (cmm_lib_inst_name.contains (cls)) return 2;
+      else if (cmm_lib_inst_name.contains (cls) && ! qt4) return typeinfo_unknown (__LINE__);
       else
       {
          is_static = true;
-         is_complex = ! trivial;
+         is_complex = qt4 || ! trivial;
          relocatable = ! cpp_nontrivial (cls);   // (the general template: trivially copied and destroyed)
       }
    }
@@ -3061,7 +3505,8 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
    else if (name == "isSpecialized") value = pointer || declared ? 1 : 0;
    else if (name == "sizeOf") value = size;
    else if (name == "isRelocatable") value = relocatable ? 1 : 0;
-   else return 2;   // isDummy
+   else if (name == "isDummy" && qt4) value = is_dummy ? 1 : 0;
+   else return typeinfo_unknown (__LINE__);
    return 1;
 }
 

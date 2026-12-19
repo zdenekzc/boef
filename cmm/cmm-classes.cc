@@ -238,8 +238,13 @@ bool in_members (CmmDecl * decl)
 }
 
 /* polozka tridy (ne metoda, ne staticka) */
+/* members of a local anonymous union (union { A * a; B * b; }; in a function, comp.cc
+   on_close_class): local variables, not members of an object */
+Dictionary <CmmDecl *, bool> cm_local_union_members;
+
 bool is_field (CmmDecl * decl)
 {
+   if (decl != nullptr && cm_local_union_members.contains (decl)) return false;
    CmmSimpleDecl * simple = convSimpleDecl (decl);
    return simple != nullptr && ! is_func_decl (simple) && in_members (decl) && ! is_static_decl (simple) &&
           ! simple->method_implementation;   // int T::x = 1; - staticka polozka
@@ -630,6 +635,23 @@ int find_ctor (CmmClass * cls, int args, Sequence <CmmExpr *> * values)
          if (sc > best_score) { best_score = sc; best = i; }
       }
    }
+   // --lib-headers: parameters of classes of the library take what the constructors of those
+   // classes convert - KeyName (int, const QString &) for (Qt::CTRL, QLatin1String ("ctrl+")),
+   // PenPrivate (const QBrush &, ...) for (Qt::black, ...): the choice of cpp_select
+   if (best < 0 && values != nullptr && cmm_lib_main != "" && values->size () == args && args > 0)
+   {
+      Sequence <CmmSimpleDecl *> fit;
+      for (int i = 0; i < list.size (); i++)
+      {
+         int req;
+         int cnt = param_count (list.get (i), req);
+         if (req <= args && args <= cnt) fit.add (list.get (i));
+      }
+      if (fit.size () > 0)
+         if (CmmSimpleDecl * sel = cpp_select (fit, * values))
+            for (int i = 0; i < list.size (); i++)
+               if (list.get (i) == sel) best = i;
+   }
    if (best >= 0 && values != nullptr)
    {
       if (args == 0 && values->size () == 0)
@@ -994,6 +1016,9 @@ int ov_arg_score (CmmType * param, CmmExpr * arg)
    bool pptr = ov_is_ptr (param);
    bool aptr = arg->kind == stringValue || (arg->item_type != nullptr && ov_is_ptr (arg->item_type));
    if (pptr && ac == "null") return 5;
+   // --lib-headers: the literal 0 for a pointer (qt_format_text (fnt, r, tf, 0, str, ...) with
+   // const QTextOption * in one of two functions of the source - qpainter.cpp)
+   if (pptr && cmm_lib_main != "" && arg->kind == intValue && arg->toIntValue () != nullptr && arg->toIntValue ()->value == "0") return 3;
    if (pc == "b" && aptr) return 2;
    // ukazatel / objekt odvozene tridy na bazi
    CmmClass * pcls = pptr ? class_of_ptr (ov_strip (param)) : class_of_type (param);
@@ -1009,6 +1034,17 @@ int ov_arg_score (CmmType * param, CmmExpr * arg)
    if (pptr && aptr && pk == "Pv") return 4;   // T * => void * / const void *
    // prevodni konstruktor T (x): hodnota, ktera neni objektem, pro parametr tridy (string ("abc"))
    if (! pptr && pcls != nullptr && acls == nullptr && converting_ctor_for (pcls, arg) != nullptr) return 3;
+   // --lib-headers: a parameter of a class of the library (const QString &) in a function of the
+   // compiled source takes what that class converts (QLatin1String, a text): the rules of the
+   // functions of the library
+   if (cmm_lib_main != "" && ! pptr && pcls != nullptr && is_cpp_class (pcls))
+   {
+      CppType pt;
+      cpp_from_type (param, pt);
+      CppArg ca = cpp_arg (arg);
+      int cs = cpp_score (pt, ca, true);
+      if (cs > 0) return cs < 3 ? cs : 3;
+   }
    return -100;
 }
 
@@ -1413,124 +1449,10 @@ bool is_const_spec (CmmExpr * type)
    return type != nullptr && type->toConstSpecifier () != nullptr;
 }
 
-/* celociselny typ (ne ukazatel, ne double): sirka v bitech a bez znamenka */
-static bool int_type_info (CmmType * type, int & bits, bool & uns)
-{
-   CmmType * t = strip_type (type);
-   if (t == nullptr) return false;
-   if (t->toEnum () != nullptr) { bits = 32; uns = false; return true; }
-   CmmSimpleType * st = t->toSimpleType ();
-   if (st == nullptr || st->a_void || st->a_float || st->a_double || st->a_long_double) return false;
-   bits = (int) c_type_size (t) * 8;
-   uns = st->a_unsigned || st->a_bool;
-   return true;
-}
-
-/* hodnota v rozsahu typu (jako registr generatoru): int znamenkove, unsigned nulami */
-static long long fit_const (long long v, CmmType * type)
-{
-   int bits = 64;
-   bool uns = false;
-   if (! int_type_info (type, bits, uns) || bits >= 64) return v;
-   CmmSimpleType * st = simple_type (type);
-   if (st != nullptr && st->a_bool) return v != 0;   // bool: nenulove => 1
-   unsigned long long mask = (1ULL << bits) - 1;
-   unsigned long long u = (unsigned long long) v & mask;
-   if (! uns && (u >> (bits - 1)) != 0) u = u | ~ mask;
-   return (long long) u;
-}
-
-static bool is_compare_kind (CmmKind k)
-{
-   return k == ltExpr || k == leExpr || k == gtExpr || k == geExpr || k == eqExpr || k == neExpr ||
-          k == logAndExpr || k == logOrExpr;
-}
-
 /* --wide-int: mezivysledky 64bitove (generator, ktery to podporuje) */
 static bool const_wide (ConstSizes * sizes)
 {
    return sizes != nullptr && sizes->wide ();
-}
-
-/* celociselna operace jako v C (konstanty v prvni fazi i interpret basic): operandy
-   v rozsahu svych typu, je-li jeden unsigned - deleni, zbytek a porovnani bez znamenka
-   (int => unsigned), posun vpravo podle leveho operandu, pocet bitu u int & 31,
-   vysledek v rozsahu typu result; wide (--wide-int) - 64bitove bez orezani;
-   false - deleni nulou nebo nepodporovany operator */
-bool c_int_op (CmmKind kind, long long a, long long c, CmmType * ltype, CmmType * rtype, CmmType * result,
-               bool wide, long long & v)
-{
-   switch (kind)   // x op= y jako x op y
-   {
-      case addAssignExpr: kind = addExpr; break;
-      case subAssignExpr: kind = subExpr; break;
-      case mulAssignExpr: kind = mulExpr; break;
-      case divAssignExpr: kind = divExpr; break;
-      case modAssignExpr: kind = modExpr; break;
-      case shlAssignExpr: kind = shlExpr; break;
-      case shrAssignExpr: kind = shrExpr; break;
-      case andAssignExpr: kind = bitAndExpr; break;
-      case orAssignExpr: kind = bitOrExpr; break;
-      case xorAssignExpr: kind = bitXorExpr; break;
-      default: break;
-   }
-   // bez znamenka (jako v C): deleni, porovnani podle obou operandu, posun podle leveho
-   int lbits = 64, rbits = 64;
-   bool luns = false, runs = false;
-   int_type_info (ltype, lbits, luns);
-   int_type_info (rtype, rbits, runs);
-   bool uns = luns || runs;
-   if (uns && ! wide)
-   {
-      // spolecny typ bez znamenka: sirka vetsiho operandu (int => unsigned)
-      int w = lbits > rbits ? lbits : rbits;
-      if (w < 32) w = 32;
-      if (w < 64)
-      {
-         a = (long long) ((unsigned long long) a & 0xFFFFFFFFULL);
-         c = (long long) ((unsigned long long) c & 0xFFFFFFFFULL);
-      }
-   }
-   unsigned long long ua = (unsigned long long) a, uc = (unsigned long long) c;
-   long long count = c & (! wide && lbits <= 32 ? 31 : 63);
-   switch (kind)
-   {
-      case addExpr: v = a + c; break;
-      case subExpr: v = a - c; break;
-      case mulExpr: v = a * c; break;
-      case divExpr: if (c == 0) return false; v = uns ? (long long) (ua / uc) : a / c; break;
-      case modExpr: if (c == 0) return false; v = uns ? (long long) (ua % uc) : a % c; break;
-      case shlExpr: v = a << count; break;
-      case shrExpr: v = luns ? (long long) ((unsigned long long) a >> count) : a >> count; break;
-      case ltExpr: v = uns ? ua < uc : a < c; break;
-      case leExpr: v = uns ? ua <= uc : a <= c; break;
-      case gtExpr: v = uns ? ua > uc : a > c; break;
-      case geExpr: v = uns ? ua >= uc : a >= c; break;
-      case eqExpr: v = a == c; break;
-      case neExpr: v = a != c; break;
-      case bitAndExpr: v = a & c; break;
-      case bitOrExpr: v = a | c; break;
-      case bitXorExpr: v = a ^ c; break;
-      case logAndExpr: v = a && c; break;
-      case logOrExpr: v = a || c; break;
-      default: return false;
-   }
-   if (! wide && ! is_compare_kind (kind)) v = fit_const (v, result);   // preteceni int
-   return true;
-}
-
-/* unarni -x, ~x, +x, !x jako v C (vysledek v rozsahu typu) */
-long long c_int_unary (CmmKind kind, long long a, CmmType * type, bool wide)
-{
-   long long v = kind == plusExpr ? a : kind == minusExpr ? -a : kind == bitNotExpr ? ~a : !a;
-   if (! wide && kind != logNotExpr) v = fit_const (v, type);   // ~0u, -x
-   return v;
-}
-
-/* hodnota v rozsahu typu (registr, nacteni z pameti): int znamenkove, unsigned nulami */
-long long c_int_fit (long long v, CmmType * type)
-{
-   return fit_const (v, type);
 }
 
 /* hodnota konstanty deklarovane const T x = ... (ne pole, ne ukazatel) */
@@ -1574,6 +1496,22 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
       if (tk == 2) return false;
    }
    if (kind == intValue) { v = int_literal (expr->toIntValue ()->value); return true; }
+   // & ((S *) 0)->m - a pointer to a data member (lower_member_pointer in comp.cc): the offset of m
+   if (kind == addrExpr)
+   {
+      CmmExpr * p = expr->toAddrExpr ()->param;
+      while (p != nullptr && p->kind == subexprExpr) p = p->toSubexprExpr ()->param;
+      CmmAccessExpr * a = p != nullptr && p->kind == ptrFieldExpr ? p->toAccessExpr () : nullptr;
+      CmmExpr * obj = a != nullptr ? a->left : nullptr;
+      while (obj != nullptr && obj->kind == subexprExpr) obj = obj->toSubexprExpr ()->param;
+      long long zero = 1;
+      if (obj != nullptr && obj->kind == castExpr && const_int_value (obj->toCastExpr ()->right, zero, sizes) && zero == 0)
+      {
+         CmmDecl * d = a->field_name != nullptr && a->field_name->item_decl != nullptr ? a->field_name->item_decl : a->item_decl;
+         CmmSimpleDecl * f = d != nullptr ? d->toSimpleDecl () : nullptr;
+         if (f != nullptr && ! f->is_function && is_field (f) && ! is_static_field (f)) { v = c_field_offset (f); return true; }
+      }
+   }
    if (kind == charValue) { v = char_literal (expr->toCharValue ()->value); return true; }
    if (kind == sizeofExpr)
       return sizes != nullptr && sizes->size_of (expr->toSizeofExpr (), v);
@@ -1594,6 +1532,25 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
          return false;   // o.x - polozka objektu
       return const_decl_value (decl, v, sizes);
    }
+   // static_cast <char> (NotName) - the value of a constant (static const char NotN = ...; in
+   // the tables of the sources of Qt 4)
+   if (kind == modernCastExpr && cmm_lib_main != "")
+      if (CmmModernCastExpr * mc = expr->toModernCastExpr ())
+         if (mc->param != nullptr && ! is_real_type (mc->param->item_type) && ! is_pointer_type (mc->param->item_type) &&
+             ! is_pointer_type (expr->item_type))
+            return const_int_value (mc->param, v, sizes);
+   // E (n) with an enum (#define PPK_CupsOptions QPrintEngine::PrintEnginePropertyKey (0xfe00) of
+   // qpdf_p.h, used after case): the value of n
+   if (kind == callExpr && cmm_lib_main != "")
+      if (CmmCallExpr * ec = expr->toCallExpr ())
+         if (ec->left != nullptr && ec->param_list != nullptr && ec->param_list->first != nullptr && ec->param_list->first->next == nullptr)
+         {
+            CmmDecl * ed = ec->left->item_decl;
+            if (ed == nullptr && ec->left->toCompoundName () != nullptr && ec->left->toCompoundName ()->right != nullptr)
+               ed = ec->left->toCompoundName ()->right->item_decl;
+            CmmExpr * ea = ec->param_list->first->toExpr ();
+            if (ed != nullptr && ed->toEnum () != nullptr && ea != nullptr) return const_int_value (ea, v, sizes);
+         }
    if (kind == subexprExpr) return const_int_value (expr->toSubexprExpr ()->param, v, sizes);
    if (kind == plusExpr || kind == minusExpr || kind == bitNotExpr || kind == logNotExpr)
    {
@@ -1840,6 +1797,36 @@ long c_decl_align (CmmSimpleDecl * decl)
    return c_type_align (decl->item_type);
 }
 
+/* --lib-headers: an anonymous union or struct in a class of the source (struct Operator { ...;
+   union { LinearGradientValues linear; RadialGradientValues radial; }; }; of qdrawhelper.cpp):
+   it has its place in the object as a member without a name - its members are members of the
+   class at that place. (It had no place: the struct was smaller and op.linear was at the start
+   of the object.) A class with a declarator - struct { ... } x; struct { ... } * p; - is the
+   type of that member. */
+static Dictionary <CmmClass *, long> c_anon_offset;   // anonymous member class => its offset in the class around it
+
+static bool c_anon_member (CmmClass * cls, CmmClass * inner)
+{
+   if (cmm_lib_main == "" || inner == nullptr || inner->item_name != "" || inner->members == nullptr) return false;
+   if (cmm_lib_named_member.contains (inner)) return false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+      {
+         CmmType * t = decl->item_type;
+         for (int guard = 0; t != nullptr && guard < 20; guard ++)
+         {
+            t = strip_type (t);
+            if (t == nullptr) break;
+            if (CmmArrayDeclarator * a = t->toArrayDeclarator ()) t = a->type_from;
+            else if (CmmPointerDeclarator * p = t->toPointerDeclarator ()) t = p->type_from;
+            else if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) t = r->type_from;
+            else break;
+         }
+         if (t != nullptr && t->toClass () == inner) return false;   // the type of a member
+      }
+   return true;
+}
+
 /* [baze] [vptr] [polozky s prirozenym zarovnanim]; velikost na zarovnani tridy */
 void c_class_layout (CmmClass * cls)
 {
@@ -1880,22 +1867,46 @@ void c_class_layout (CmmClass * cls)
    // union: every member at the start, the size of the largest one (the members were laid
    // one after another as in a struct: u.d = 1.0 did not change u.bits)
    bool is_union = cls->style == unionStyle;
+   bool packed = cmm_class_packed.contains (cls);   // __attribute__ ((packed)): no padding
    long union_start = off;
    long union_end = off;
    if (cls->members != nullptr)
       for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      {
          if (CmmSimpleDecl * decl = item->toSimpleDecl ())
             if (is_field (decl))
             {
-               long a = c_decl_align (decl);
+               long a = packed ? 1 : c_decl_align (decl);
+               // (a bit field of a class of the source is a whole member of its type - the layout
+               //  is not the one of gcc, packed or not: such a struct must not leave its unit)
+               // T data []; at the end of a structure of C (struct packet of packetfs.c of
+               // ToaruOS): no place in the object, the alignment of T - not a pointer of 8 bytes
+               // (sizeof (struct packet) was 24 instead of 16)
+               CmmArrayDeclarator * flex = ! is_ref_decl (decl) && decl->item_type != nullptr ? decl->item_type->toArrayDeclarator () : nullptr;
+               if (flex != nullptr && flex->lim != nullptr) flex = nullptr;
+               if (flex != nullptr && ! packed) a = c_type_align (flex->type_from);
                if (is_union) off = union_start;
                off = round_up (off, a);
                decl->layout_offset = off;
-               off += c_decl_size (decl);
+               off += flex != nullptr ? 0 : c_decl_size (decl);
                if (off > union_end) union_end = off;
                if (a > align) align = a;
             }
+         if (CmmClass * inner = item->toClass ())
+            if (c_anon_member (cls, inner))
+            {
+               c_class_layout (inner);
+               long a = packed ? 1 : inner->layout_align;
+               if (is_union) off = union_start;
+               off = round_up (off, a);
+               c_anon_offset.store (inner, off);
+               off += inner->layout_size;
+               if (off > union_end) union_end = off;
+               if (a > align) align = a;
+            }
+      }
    if (is_union) off = union_end;
+   if (cmm_class_aligned.contains (cls) && cmm_class_aligned.get (cls) > align) align = cmm_class_aligned.get (cls);
    cls->layout_align = align;
    cls->layout_size = off > 0 ? round_up (off, align) : 1;
    cls->layout_state = 2;
@@ -1924,7 +1935,19 @@ long c_field_offset (CmmSimpleDecl * field)
                    (cpp_lib_layout (fc) != nullptr && cpp_lib_layout (fc)->why != "" ? ": " + cpp_lib_layout (fc)->why : string ("")) + ")");
          return off;
       }
-   return field->layout_offset;
+   // (a member of an anonymous union or struct of a class of the source: the place of that one)
+   long anon = 0;
+   if (cmm_lib_main != "")
+      for (CmmClass * fc = member_class (field); fc != nullptr && fc->item_name == ""; )
+      {
+         CmmClass * oc = fc->item_context != nullptr ? fc->item_context->toClass () : nullptr;
+         if (oc == nullptr) break;
+         c_class_layout (oc);
+         if (! c_anon_offset.contains (fc)) break;
+         anon += c_anon_offset.get (fc);
+         fc = oc;
+      }
+   return field->layout_offset + anon;
 }
 
 /* posun vptr (trida, ktera ho zavedla - vptr_root) */
@@ -2109,6 +2132,7 @@ static string tpl_type_text (CmmType * t, bool top)
 }
 
 static CmmType * exc_expr_type (CmmExpr * e);   // typ vyrazu i bez item_type (oddil Vyjimky)
+CmmType * int_literal_type (string text);       // comp-passes.cc
 
 /* --- prvni pruchod: pouzite metody instanci sablon trid (C++ generuje jen pouzite) --- */
 
@@ -2395,6 +2419,11 @@ string tpl_ast_expr_type (CmmExpr * e, CmmType * & type)
    type = nullptr;
    if (e == nullptr) return "";
    if (e->kind == stringValue) return "const char *";
+   // true, false (qt_stroke_side (& fwit, this, false, & t) of qstroker.cpp: an argument of
+   // an unknown type left the call as an ordinary call - tpl_exact_plain)
+   if (e->kind == simpleName && e->toSimpleName () != nullptr &&
+       (e->toSimpleName ()->id == "true" || e->toSimpleName ()->id == "false"))
+      return "bool";
    type = exc_expr_type (e);
    return tpl_type_text (type, true);
 }
@@ -2510,6 +2539,13 @@ static CmmType * exc_expr_type (CmmExpr * e)
    for (int guard = 0; e != nullptr && guard < 100; guard ++)
    {
       if (e->item_type != nullptr) return e->item_type;
+      // sizeof (T), alignof (T): unsigned long, not the type T (qMax (sizeof (void *),
+      // __alignof__ (Node)) of QMap of Qt 4 was an instance of qMax for the class Node)
+      if (e->kind == sizeofExpr) return int_literal_type ("0ul");
+      if (CmmCallExpr * ac = e->toCallExpr ())
+         if (ac->left != nullptr && ac->left->kind == simpleName && ac->left->item_decl == nullptr &&
+             (get_simple_name (ac->left) == "alignof" || get_simple_name (ac->left) == "__alignof__"))
+            return int_literal_type ("0ul");
       if (CmmBinaryExpr * b = e->toBinaryExpr ())
       {
          CmmType * lt = exc_expr_type (b->left);
@@ -3065,6 +3101,10 @@ void ExcLower::lower_throw (int i)
       return;
    }
    string k = IntToStr (t->line) + ":" + IntToStr (t->col);
+   // --lib-headers: a throw in a part left out by the preprocessor (#ifndef QT_NO_QFUTURE of
+   // qtconcurrentexception.cpp - this pass reads the text before the preprocessor): the parsed
+   // program has no throw there, the text stays as it is
+   if (! throws.contains (k) && cmm_lib_main != "") return;
    if (! throws.contains (k)) { fail (t, "cannot determine type of thrown expression"); return; }
    string rec = throws.get (k);
    int tab = rec.find ('\t');
@@ -3240,6 +3280,12 @@ string range_lower (string text, TplParser * parser, string & err, int & err_lin
             else if (u->text == "," && fdepth == 1) comma = k;   // the last one: QMap <K, V> x, container
          }
          if (comma < 0) continue;
+         // (foreach (item, list) of kernel/list.h of ToaruOS: one name, no type - a macro of the
+         // source, left to the preprocessor)
+         // (only in a source of C: foreach (indexPair, list) of Qt with a variable declared
+         //  before - qstandarditemmodel.cpp - is the loop of Qt)
+         if (comma == i + 3 && x.toks.get (i + 2)->kind == 0 &&
+             cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c") continue;
          int fbody_end = x.stmt_end (fclose + 1);
          serial ++;
          string fr = "cm_r" + IntToStr (serial);
