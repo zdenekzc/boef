@@ -127,7 +127,9 @@ class CProduct (CodeOutput) :
 
    # -----------------------------------------------------------------------
 
-   def conditionFromAlternative (self, grammar, alt) :
+   def conditionFromAlternative (self, grammar, alt, strict = False) :
+       # strict (the last alternative, gram): a group that may be absent - ( ... )? or ( ... )* -
+       # does not decide; for ( ';' ( cond )? ';' ( step )? ) there is no condition: plain else
        nested = [ ]
        for item in alt.items :
            if isinstance (item, Nonterminal) :
@@ -143,6 +145,8 @@ class CProduct (CodeOutput) :
               cond = self.conditionFromExpression (grammar, item.expr)
               if cond == "inx < cnt" :
                  return cond
+              if strict and item.mark in ('?', '*') :
+                 continue
               # An optional group can contain several nested groups with flags
               # (declaration specifiers): all of them decide whether it is present.
               if cond not in ("", "false", "unknown") and cond not in nested :
@@ -240,13 +244,23 @@ class CProduct (CodeOutput) :
 
    def productFromExpression (self, grammar, rule, expr, independent = False) :
        cnt = len (expr.alternatives)
+       alternatives = expr.alternatives
+       if cnt > 1 and not independent :
+          # gram: the one alternative without a condition of its own parts - ( '=' ... )? ';'
+          # of constructor_declaration - is the last one, the plain else (otherwise its
+          # optional group decides, and T (); without = prints no ';')
+          tails = [ alt for alt in alternatives
+                    if self.conditionFromAlternative (grammar, alt, strict = True) in ("", "false", "unknown") ]
+          if len (tails) == 1 :
+             alternatives = [ alt for alt in alternatives if alt is not tails [0] ] + tails
        inx = 0
-       for alt in expr.alternatives :
+       for alt in alternatives :
            if cnt > 1 :
               cond = self.conditionFromAlternative (grammar, alt)
               # posledni alternativa bez podminky = tail (gram): plain else
               # (napr. for (init; cond; step) - druha forma cyklu for)
-              if inx == len (expr.alternatives) - 1 and cond in ("", "false", "unknown") and not independent :
+              if inx == len (alternatives) - 1 and not independent and \
+                 (cond in ("", "false", "unknown") or self.conditionFromAlternative (grammar, alt, strict = True) in ("", "false", "unknown")) :
                  self.send ("else")
                  cond = ""
                  self.put_begin ()
@@ -255,7 +269,7 @@ class CProduct (CodeOutput) :
                  inx = inx + 1
                  continue
               if self.conditionIsUnknown (cond) :
-                 if inx < len (expr.alternatives) - 1 :
+                 if inx < len (alternatives) - 1 :
                     grammar.error ("Cannot find condition (rule: " + self.last_rule.name+ ")")
                  else :
                     self.send ("else")
@@ -299,7 +313,12 @@ class CProduct (CodeOutput) :
        if self.old_lists and self.cpp and cond == "inx < cnt" :
           # intruzivni seznam (gram): prvky first/next, ne items [inx]
           cond = "subitem" + self.unequal + "NULL"
-       if ebnf.mark == '?' :
+       if ebnf.mark == '?' and cond == "false" :
+          # gram: a group without a field - ( ';' )? after the class - is always printed
+          # (if (false) left out the ';' after a nested class of an instance of a template:
+          # struct _Deque_impl_data { ... } struct _Deque_impl ... was read as one declaration)
+          block = True
+       elif ebnf.mark == '?' :
           self.put_if ()
           self.send (cond)
           self.put_then ()

@@ -807,8 +807,11 @@ class ToParser (CodeOutput) :
    def parserFromExpression (self, grammar, rule, expr) :
        reordered = [ ]
        reordered_end = [ ]
+       # (a nullable alternative with a semantic predicate - { is_deferred_body (...) }? <set ...> -
+       # has the predicate as its condition: it keeps its place, it is tested before the
+       # alternatives after it, as in gram)
        for alt in expr.alternatives :
-           if alt.nullable :
+           if alt.nullable and alt.semantic_predicate == None :
               reordered_end.append (alt)
            else :
               reordered.append (alt)
