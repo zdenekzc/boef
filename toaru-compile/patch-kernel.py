@@ -637,6 +637,44 @@ patch("libc/stdlib/abort.c", """	sigaction(SIGABRT, &(struct sigaction){.sa_hand
 patch("libc/main.c", """extern char ** __get_argv(void) {""",
 """char ** __attribute__((weak)) __get_argv(void) { /* toaru-compile: weak - the one of ld.so is called */""")
 
+# ---------------------------------------------------------------- linker/linker.c
+# R_X86_64_NONE (0) does nothing: GNU ld leaves such entries in .rela.dyn of a library linked
+# with -Bsymbolic (the relocations it resolved inside - libQtCore.so.4, libQtGui.so.4)
+patch("linker/linker.c", """				switch (type) {
+#if defined(__x86_64__)
+					case R_X86_64_GLOB_DAT: /* 6 */
+						if (symname && hashmap_has(glob_dat, symname)) {""",
+"""				switch (type) {
+#if defined(__x86_64__)
+					case 0: /* R_X86_64_NONE - toaru-compile: nothing */
+						break;
+					case R_X86_64_GLOB_DAT: /* 6 */
+						if (symname && hashmap_has(glob_dat, symname)) {""")
+
+# the symbols of the main program before the libraries are relocated: a library can need a
+# function that the program defines (operator new of the libstdc++.a of qedit for libQtGui.so.4 -
+# it was 0: the libraries are relocated before the program and saw only each other); not the
+# variables of copy relocations (stdout, stderr, errno of the static qedit): their copy is made
+# from the definition of the library (R_X86_64_COPY looked the program itself up: stdout was 0)
+patch("linker/linker.c", """	object_find_copy_relocations(main_obj);
+
+	/* Load library dependencies */""",
+"""	object_find_copy_relocations(main_obj);
+
+	/* toaru-compile: the definitions of the program first (as in ELF: they take precedence) */
+	if (main_obj->dyn_symbol_table) {
+		Elf64_Sym * mt = main_obj->dyn_symbol_table;
+		for (size_t mi = 0; mi < main_obj->dyn_symbol_table_size; ++mi, ++mt) {
+			char * mname = (char *)((uintptr_t)main_obj->dyn_string_table + mt->st_name);
+			if (mt->st_shndx && (mt->st_info & 0xF) != 6 && *mname && !hashmap_has(dumb_symbol_table, mname) &&
+			    !hashmap_has(glob_dat, mname)) {
+				hashmap_set(dumb_symbol_table, mname, (void*)(mt->st_value + main_obj->base));
+			}
+		}
+	}
+
+	/* Load library dependencies */""")
+
 # ---------------------------------------------------------------- apps/cmp.c
 # __builtin_mul_overflow of gcc: for a size_t a division tells the same (as /abc/cmini)
 patch("apps/cmp.c", """		if (__builtin_mul_overflow(out, amount, &out)) {

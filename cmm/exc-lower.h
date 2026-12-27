@@ -31,6 +31,9 @@ public:
    int cur;                              // zpracovavany token (run)
    bool structure;                       // 1. faze: try, catch, uklid, return, break, continue
    bool throw_stat;                      // 2. faze: throw (typy z prvniho pruchodu)
+   Sequence <int> seg_out;               // result: the parts of text copied to the output - their
+   Sequence <int> seg_orig;              //   position in the output, in text and their length
+   Sequence <int> seg_len;               //   (orig_pos: a token of the output in text)
 
    ExcLower ();
    void fail (TplTok * t, string msg);
@@ -51,6 +54,7 @@ public:
    string drop_func (int i, string type);
    void lower_throw (int i);
    string result ();
+   int orig_pos (int p);
 };
 
 #endif

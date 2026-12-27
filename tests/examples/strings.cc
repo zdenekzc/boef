@@ -12,6 +12,12 @@ string number (int n)                  // cislo na text
     return number (n / 10) + digit;
 }
 
+// the argument "abc" becomes a temporary string in the condition of if (cmm: lowered before the if)
+const char * find_name (string name)
+{
+    return name == "abc" ? "found" : 0;
+}
+
 string repeat (string s, int n)
 {
     string r;
@@ -95,6 +101,12 @@ int main ()
 
     string s1 = "abc", s2 = "abc";
     printf ("%d %d %d %d\n", s1 == s2, s1 != s2, s1 < "abd", s1 >= "abcd");
+    if (const char * f = find_name ("abc")) printf ("if %s\n", f);
+    switch (int n = (int) repeat ("ab", 3).length ())
+    {
+        case 6: printf ("switch %d\n", n); break;
+        default: printf ("switch bad\n");
+    }
     printf ("O.K.\n");
     return 0;
 }

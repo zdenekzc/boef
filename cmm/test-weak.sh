@@ -2,7 +2,8 @@
 # Template instances with separate compilation (docs/plan.md step 7.16): tests-weak/weak-a.c and
 # weak-b.c use the same instances (Sequence <int>, twice <int>); each unit separately, then linking.
 # Explicit instances and extern template (step 7.19): tests-weak/expl-a.c, expl-b.c.
-# Without an option: instances local to the file; --weak-instances: weak symbols (nm: W).
+# The instances are weak symbols (nm: W) - one copy after linking; until 2026-12-24 only with
+# --weak-instances (otherwise static / local in every file).
 cd "$(dirname "$0")" || exit 2
 CMM=${CMM:-./cmm.bin}
 OUT=../_build/test/weak
@@ -16,9 +17,9 @@ check ()   # name, link command, expected output
    if ! $OUT/$1 > $OUT/$1.out 2>&1 || ! cmp -s $OUT/$1.out $3; then echo "  $1 FAIL  output"; fail=$((fail+1)); return; fi
    ok=$((ok+1))
 }
-for mode in local weak
+for mode in weak
 do
-   opt=""; [ $mode = weak ] && opt="--weak-instances"
+   opt=""
    for f in a b
    do
       $CMM $opt --pasm $OUT/$mode-$f.asm tests-weak/weak-$f.c > $OUT/$mode-$f.pasm.log 2>&1
@@ -32,8 +33,8 @@ do
 done
 check expl-pasm "gcc -no-pie $OUT/expl-a.o $OUT/expl-b.o $R/cminirt.c -I $R -o $OUT/expl-pasm -lm" tests-weak/expl.txt
 # extern template: unit b has no bodies (only U)
-if nm $OUT/expl-b.o | grep -q " [TtWw] Box_int_twice"; then echo "  nm: Box_int_twice in expl-b"; fail=$((fail+1)); fi
-# --weak-instances: the method of an instance is a weak symbol
-if ! nm $OUT/weak-a.o | grep -q " W Sequence_int_add"; then echo "  nm: Sequence_int_add is not weak"; fail=$((fail+1)); fi
+if nm $OUT/expl-b.o | grep -q " [TtWw] _ZN3BoxIiE5twiceEv"; then echo "  nm: Box <int>::twice in expl-b"; fail=$((fail+1)); fi
+# a method of an instance is a weak symbol; one copy in the linked program
+if ! nm $OUT/weak-a.o | grep -q " W _ZN8SequenceIiE3addERKi"; then echo "  nm: Sequence <int>::add is not weak"; fail=$((fail+1)); fi
 echo "  $ok OK, $fail FAIL"
 [ $fail -eq 0 ]

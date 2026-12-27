@@ -299,6 +299,10 @@ struct CmmSimpleDecl : CmmScope <kind=simpleDecl>
     // (CmmTempInitStat of the elements) runs where the variable is initialized
     bool temp_storage;
     CmmItemSect * elem_init;
+    // return T (a); - the hidden variable of the temporary object is the result of the function:
+    // it is moved into the result (no copy) and not destroyed (lower-lifetime.cc return_moved;
+    // C++: the object is made in the result)
+    bool moved_result;
     
     // Qt
     bool is_signal;
@@ -1309,6 +1313,7 @@ if_stat <CmmIfStat:CmmStat, kind=ifStat>:
       <silent>
       <new_line>
       "else"
+      <execute on_else_statement>   // (the statement after else is going to be read: lower-lifetime.cc, the hooks)
       else_stat:tail_stat
    )?
    <execute on_close_if_statement> ;
@@ -1322,6 +1327,7 @@ while_stat <CmmWhileStat:CmmStat, kind=whileStat>:
 
 do_stat <CmmDoStat:CmmStat, kind=doStat>:
    "do"
+   <execute on_open_do_statement>   // (the loop is open before its body is read: lower-lifetime.cc, the hooks)
    body:nested_stat
    "while" '(' cond_expr:expr ')' ';' ;
 

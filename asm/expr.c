@@ -442,7 +442,7 @@ void Insymbol (void)
    {
       if (! IdLong)
       {
-         ans = SearchTree (DispUsr, id);
+         ans = SearchUsr (id);
          if (ans == NULL) ans = SearchTree (DispStd, id);
       }
       if (ans == NULL)
@@ -1082,7 +1082,7 @@ static TreePtr StdName (const char * name)
    size_t len = strlen (name);
    if (len == 0 || len > AlphaLen) return NULL;
    for (size_t i = 0; i <= len; i++) up [i] = UpCase (name [i]);
-   if (SearchTree (DispUsr, up) != NULL) return NULL;
+   if (SearchUsr (up) != NULL) return NULL;
    return SearchTree (DispStd, up);
 }
 
@@ -1135,7 +1135,7 @@ TreePtr NodeLabel (AsmLabel * l)
    {
       alpha up;
       for (size_t i = 0; i <= len; i++) up [i] = UpCase (name [i]);
-      t = SearchTree (DispUsr, up);
+      t = SearchUsr (up);
       if (t == NULL && SearchTree (DispStd, up) == NULL)
       {
          NewIdentif (&t, up);

@@ -297,6 +297,8 @@ ObjInx  LocAppend (const char * add);
 
 void    Store  (TreePtr * root, TreePtr add);
 TreePtr SearchTree (TreePtr root, const char * par);
+TreePtr SearchUsr (const char * par);   /* a name of the program (not DispUsr: a hash table) */
+TreePtr UsrTree (void);                 /* DispUsr made of them, for the walks in the order of the names */
 
 void    NewIdentif (TreePtr * ref, const char * p_name);
 

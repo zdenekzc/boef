@@ -1,0 +1,34 @@
+ctor 1
+dtor 1
+after x 1
+ctor 2
+dtor 2
+after y 2
+ctor 3
+ctor 13
+dtor 3
+after z 13
+ctor 4
+after r 4
+ctor 5
+dtor 5
+ctor 6
+dtor 6
+after ab 5 6
+ctor 7
+dtor 7
+after q 7
+ctor 8
+dtor 8
+after p 1
+cond 8
+after q 0
+after p 0
+cond 0
+ctor 20
+dtor 20
+ctor 21
+dtor 21
+after k 21
+dtor 4
+dtor 13

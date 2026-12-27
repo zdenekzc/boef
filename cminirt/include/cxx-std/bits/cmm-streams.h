@@ -37,3 +37,38 @@ std::istream & _ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7
 std::istream & _ZStrsIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE (std::istream & __in, std::string & __s);
 }
 #endif
+
+#if defined (_GLIBCXX_OSTREAM) && ! defined (_CMM_STREAMS_OSTREAM_MANIP)
+#define _CMM_STREAMS_OSTREAM_MANIP 1
+extern "C"
+{
+// std::ostream::operator << (std::ios_base & (*) (std::ios_base &)): a manipulator without
+// arguments - std::hex, std::dec, std::fixed, std::boolalpha, std::left ... (a member of the
+// stream; called by its symbol, so that the name of a function is not taken for a number)
+std::ostream & _ZNSolsEPFRSt8ios_baseS0_E (std::ostream & __out, std::ios_base & (* __f) (std::ios_base &));
+}
+#endif
+
+#if defined (_GLIBCXX_ISTREAM) && ! defined (_CMM_STREAMS_ISTREAM_MANIP)
+#define _CMM_STREAMS_ISTREAM_MANIP 1
+extern "C"
+{
+// std::istream::operator >> (std::ios_base & (*) (std::ios_base &)), std::operator >> (std::istream &, char &)
+std::istream & _ZNSirsEPFRSt8ios_baseS0_E (std::istream & __in, std::ios_base & (* __f) (std::ios_base &));
+std::istream & _ZStrsIcSt11char_traitsIcEERSt13basic_istreamIT_T0_ES6_RS3_ (std::istream & __in, char & __c);
+}
+#endif
+
+#if defined (_GLIBCXX_OSTREAM) && defined (_GLIBCXX_IOMANIP) && ! defined (_CMM_STREAMS_IOMANIP)
+#define _CMM_STREAMS_IOMANIP 1
+extern "C"
+{
+// std::operator << (std::ostream &, std::setw (n)) and the other manipulators with an argument
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw (std::ostream & __out, std::_Setw __f);
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St13_Setprecision (std::ostream & __out, std::_Setprecision __f);
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_Setbase (std::ostream & __out, std::_Setbase __f);
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St12_Setiosflags (std::ostream & __out, std::_Setiosflags __f);
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St14_Resetiosflags (std::ostream & __out, std::_Resetiosflags __f);
+std::ostream & _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E (std::ostream & __out, std::_Setfill <char> __f);
+}
+#endif

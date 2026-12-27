@@ -1876,6 +1876,7 @@ CmmIfStat * CmmParser::parse_if_stat ()
       if (isSymbol (KEYWORD_else))
       {
          checkSymbol (KEYWORD_else);
+         on_else_statement (result);
          result->else_stat = parse_tail_stat ();
          stack_pop ();
       }
@@ -1910,6 +1911,7 @@ CmmDoStat * CmmParser::parse_do_stat ()
       storeLocation (result);
       stack_push (result);
       checkSymbol (KEYWORD_do);
+      on_open_do_statement (result);
       result->body = parse_nested_stat ();
       stack_pop ();
       checkSymbol (KEYWORD_while);
@@ -4962,6 +4964,10 @@ void CmmParser::on_open_if_statement (CmmIfStat * item)
 {
 }
 
+void CmmParser::on_else_statement (CmmIfStat * item)
+{
+}
+
 void CmmParser::on_close_if_statement (CmmIfStat * item)
 {
 }
@@ -4971,6 +4977,10 @@ void CmmParser::on_open_while_statement (CmmWhileStat * item)
 }
 
 void CmmParser::on_close_while_statement (CmmWhileStat * item)
+{
+}
+
+void CmmParser::on_open_do_statement (CmmDoStat * item)
 {
 }
 

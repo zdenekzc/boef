@@ -1,7 +1,7 @@
 #!/bin/sh
 # test-qt-lib.sh (make test-qt-lib) - Qt 5 programs compiled with --lib-headers (every header
 # is a library header, templates of the headers are instantiated - the mode of qview):
-# ../tests/qt-lib/*.cc => cmm.bin --lib-headers --mangle=itanium --pasm, linked with Qt 5 and
+# ../tests/qt-lib/*.cc => cmm.bin --lib-headers --pasm, linked with Qt 5 and
 # with the inline functions of the headers (qt-inline.o of qt-env.sh), output against the same
 # program compiled by g++. Skipped without Qt 5.
 #   sh test-qt-lib.sh            all programs
@@ -33,7 +33,7 @@ do
       # (a program with methods of instances of templates: only the second way, with --lib-inline)
       QT_QPA_PLATFORM=offscreen timeout 20 $OUT/$p.ref.bin > $OUT/$p.ref 2>&1; want=$?
       r="OK"
-   elif ! $CMM --lib-headers --mangle=itanium $QT_INC --pasm $OUT/$p.asm $src > $OUT/$p.log 2>&1 || [ ! -f $OUT/$p.o ]
+   elif ! $CMM --lib-headers $QT_INC --pasm $OUT/$p.asm $src > $OUT/$p.log 2>&1 || [ ! -f $OUT/$p.o ]
    then r="FAIL  cmm: $(grep -a -m1 ' error: \|^error: \|Signal' $OUT/$p.log | cut -c1-110)"
    elif ! g++ -no-pie -Wl,--gc-sections $OUT/$p.o $OUT/cminirt.o $QT_BUILD/qt-inline.o $QT_LIBS -o $OUT/$p.bin -lm 2> $OUT/$p.link
    then r="FAIL  link: $(grep -m1 'undefined\|error' $OUT/$p.link | cut -c1-110)"
@@ -52,7 +52,7 @@ do
    if [ "$r" = OK ]
    then
       rm -f $OUT/$p-inline.o $OUT/$p-inline.bin
-      if ! $CMM --lib-headers --lib-inline --mangle=itanium $QT_SYS --pasm $OUT/$p-inline.asm $src > $OUT/$p-inline.log 2>&1 || [ ! -f $OUT/$p-inline.o ]
+      if ! $CMM --lib-headers --lib-inline $QT_SYS --pasm $OUT/$p-inline.asm $src > $OUT/$p-inline.log 2>&1 || [ ! -f $OUT/$p-inline.o ]
       then r="FAIL  cmm --lib-inline: $(grep -a -m1 ' error: \|^error: \|Signal' $OUT/$p-inline.log | cut -c1-100)"
       elif ! g++ -no-pie -Wl,--gc-sections $OUT/$p-inline.o $OUT/cminirt.o $QT_BUILD/qt-inline.o $QT_LIBS -o $OUT/$p-inline.bin -lm 2> $OUT/$p-inline.link
       then r="FAIL  link --lib-inline: $(grep -m1 'undefined\|error' $OUT/$p-inline.link | cut -c1-100)"
@@ -70,7 +70,7 @@ do
       if grep -q "cmm-qt4-connect" $src
       then
          rm -f $OUT/$p-qt4.o $OUT/$p-qt4.bin
-         if ! CMM_QT4_CONNECT=1 $CMM --lib-headers --lib-inline --mangle=itanium $QT_SYS --pasm $OUT/$p-qt4.asm $src > $OUT/$p-qt4.log 2>&1 || [ ! -f $OUT/$p-qt4.o ]
+         if ! $CMM --qt4-connect --lib-headers --lib-inline $QT_SYS --pasm $OUT/$p-qt4.asm $src > $OUT/$p-qt4.log 2>&1 || [ ! -f $OUT/$p-qt4.o ]
          then r="FAIL  cmm, connect of Qt 4: $(grep -a -m1 ' error: \|^error: \|Signal' $OUT/$p-qt4.log | cut -c1-100)"
          elif ! g++ -no-pie -Wl,--gc-sections $OUT/$p-qt4.o $OUT/cminirt.o $QT_BUILD/qt-inline.o $QT_LIBS -o $OUT/$p-qt4.bin -lm 2> $OUT/$p-qt4.link
          then r="FAIL  link, connect of Qt 4: $(grep -m1 'undefined\|error' $OUT/$p-qt4.link | cut -c1-100)"

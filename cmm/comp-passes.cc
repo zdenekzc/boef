@@ -176,12 +176,14 @@ public:
          order.add (g);
       }
       if (fixed || d->item_name == "main" || system_item (d)) g->fixed = true;
-      if (cmm_mangle_itanium && attr_value (d->attr, "name") != "") g->fixed = true;   // [[ name = cw_f ]] (wrapper)
+      if (attr_value (d->attr, "name") != "") g->fixed = true;   // [[ name = cw_f ]] (wrapper)
       // --lib-headers: a method of a class of a library header defined in the compiled source
       // keeps its name - its symbol is that of C++ (the operators: the declarations of the class
       // are in another group; QDataStream::operator<< (qint16) was renamed and not compiled -
       // only the first of the overloads was)
       if (cmm_lib_main != "" && d->outer_class != nullptr && cmm_lib_file (d->outer_class->src_file)) g->fixed = true;
+      // (-fone-class, B5: the same for a method of a class of the compiled source)
+      if (cmm_sw.one_class && cmm_lib_main != "" && (cls != nullptr || d->outer_class != nullptr)) g->fixed = true;
       g->decls.add (d);
       group_of.store (d, g);
       string sig = ov_signature_k (d);
@@ -192,7 +194,7 @@ public:
       }
    }
 
-   /* --mangle=itanium: volna funkce _Z1fi, _ZN1N1fEPKc (prostor jmen) - kazda, i nepretizena */
+   /* volna funkce _Z1fi, _ZN1N1fEPKc (prostor jmen) - kazda, i nepretizena */
    void itanium_decl (OverloadGroup * g, CmmSimpleDecl * d)
    {
       string ns = "";
@@ -205,10 +207,11 @@ public:
          else break;
       string id = IntToStr ((int) g->name.length ()) + g->name;
       cm_source_names.store (d, g->name);   // hlaseni chyb se zdrojovym jmenem
-      // with library headers (source of a library): the full mangling with substitutions and
-      // operator codes (cpp-lib.cc) - the symbol must be the one that C++ callers use
-      string lib = cmm_lib_dirs.size () > 0 ? cpp_lib_symbol (d) : string ("");
-      d->item_name = lib != "" ? lib : (parts > 0 ? "_ZN" + ns + id + "E" : "_Z" + id) + sem_itanium_params (d);
+      // the symbol of C++ (cpp-lib.cc); a function with a parameter the mangler cannot write:
+      // cm_unwritten_params
+      string lib = cpp_lib_symbol (d);
+      d->item_name = lib != "" ? lib : (parts > 0 ? "_ZN" + ns + id + "E" : "_Z" + id) + cm_unwritten_params (d);
+      cm_decl_renames ++;
       for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
          if (CmmBasicDeclarator * b = dc->toBasicDeclarator ())
          {
@@ -222,6 +225,7 @@ public:
    void name_decl (OverloadGroup * g, CmmSimpleDecl * d)
    {
       d->item_name = (member_class (d) == nullptr ? ns_path (d) : g->prefix) + g->name + "_" + ov_signature_k (d);
+      cm_decl_renames ++;
       for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
          if (CmmBasicDeclarator * b = dc->toBasicDeclarator ())
          {
@@ -278,13 +282,13 @@ public:
    }
 
    /* pretizene funkce dostanou jmeno podle signatury; prvni deklarovana signatura si jmeno necha
-      (--mangle=simple, bod 7.4b planu) */
+      (the names of the methods inside the compiler; the symbols are those of the Itanium ABI) */
    void rename ()
    {
       for (int i = 0; i < order.size (); i++)
       {
          OverloadGroup * g = order.get (i);
-         if (cmm_mangle_itanium && ! g->fixed)
+         if (! g->fixed)
          {
             // volne funkce podle Itanium ABI (i nepretizene); metody: cm_method_symbol (jmeno f__i zustava)
             bool members = false;
@@ -296,7 +300,7 @@ public:
          // --lib-headers: a function declared in a header of the library and defined in the
          // compiled source (qFree, operator<<): the definition has the symbol of C++ (the group is
          // fixed by the declaration of the header, which keeps its name for the overloads)
-         if (cmm_mangle_itanium && g->fixed && cmm_lib_main != "" && g->name != "main")
+         if (g->fixed && cmm_lib_main != "" && g->name != "main")
          {
             bool c_linkage = false;
             for (int k = 0; k < g->decls.size (); k++)
@@ -543,7 +547,7 @@ void OverloadCalls::visit (CmmBasic * b)
          {
             CmmType * lt = be->left->item_type;
             CmmType * rt = be->right->item_type;
-            e->item_type = (rt != nullptr && ov_real (ov_code (rt, false))) ? rt : lt;
+            e->item_type = (rt != nullptr && ov_real_type (rt)) ? rt : lt;
             changed.store (e, true);
          }
       }
@@ -679,7 +683,7 @@ void OverloadCalls::call (CmmCallExpr * c)
          infer_arg_type (args.get (i));
    bool ambiguous = false;
    CmmSimpleDecl * best = set->best (g, args, want_const, ambiguous);
-   if (getenv ("CMM_DBG_OV") != nullptr)
+   if (cmm_sw.dbg_overload)
    {
       string dbg = g->name + " ->" + (best ? best->item_name : string ("none"));
       for (int i = 0; i < args.size (); i++) dbg += " [" + kind_to_str (args.get (i)->kind) + ":" + (args.get (i)->item_type != nullptr ? ov_code (args.get (i)->item_type, false) : string ("?")) + "]";
@@ -692,7 +696,7 @@ void OverloadCalls::call (CmmCallExpr * c)
       for (int i = 0; i < args.size (); i++)
       {
          CmmExpr * x = args.get (i);
-         types += (i > 0 ? ", " : "") + (x->item_type != nullptr ? ov_code_text (ov_code (x->item_type, false)) : string ("?"));
+         types += (i > 0 ? ", " : "") + (x->item_type != nullptr ? ov_type_text (x->item_type) : string ("?"));
       }
       string why = "";
       for (int k = 0; k < g->repr.size (); k++)
@@ -708,11 +712,11 @@ void OverloadCalls::call (CmmCallExpr * c)
                if (CmmSimpleDecl * pd = p->toSimpleDecl ())
                {
                   if (is_void_param (pd)) continue;
-                  string pt = ov_code_text (ov_code (pd->item_type, false));
+                  string pt = ov_type_text (pd->item_type);
                   sig += (inx > 0 ? ", " : "") + pt;
                   if (reason == "" && inx < args.size () && ov_arg_score (pd->item_type, args.get (inx)) < 0)
                      reason = "argument " + IntToStr (inx + 1) + ": " + pt + " <- " +
-                              (args.get (inx)->item_type != nullptr ? ov_code_text (ov_code (args.get (inx)->item_type, false)) : string ("?"));
+                              (args.get (inx)->item_type != nullptr ? ov_type_text (args.get (inx)->item_type) : string ("?"));
                   inx ++;
                }
          if (args.size () < req || (args.size () > cnt && ! ov_has_dots (v)))
@@ -743,20 +747,6 @@ void OverloadCalls::call (CmmCallExpr * c)
       }
 }
 
-/* cmm_main.cc: po precteni programu, pred generatory */
-void resolve_overloads (CmmItemSect * list, string system_dir)
-{
-   if (list == nullptr) return;
-   OverloadSet set;
-   if (system_dir != "") set.system_dirs.add (system_dir);
-   set.collect (list, false);
-   set.rename ();
-   OverloadCalls calls;
-   calls.set = &set;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      calls.visit (item);
-   calls.report_pending ();
-}
 
 /* pretizene funkce v parseru (bod 7.4 planu): skupiny z on_simple_item, vyber varianty v on_new_expr
    (viditelne deklarace jako v C++), jmena f__i a prepis jmen az po parsovani (parser_overloads_finish -
@@ -764,7 +754,6 @@ void resolve_overloads (CmmItemSect * list, string system_dir)
 static OverloadSet * parser_ov = nullptr;
 static OverloadCalls * parser_calls = nullptr;
 static Sequence <CmmSimpleName *> * parser_fn_names = nullptr;   // jmena odkazujici na funkce
-static bool parser_ov_off = false;
 
 void parser_overloads_reset (string system_dir)
 {
@@ -773,13 +762,12 @@ void parser_overloads_reset (string system_dir)
    parser_calls = new OverloadCalls;
    parser_calls->set = parser_ov;
    parser_fn_names = new Sequence <CmmSimpleName *>;
-   parser_ov_off = getenv ("CMM_NO_OVERLOAD") != nullptr;   // ladeni: bez pretizeni
 }
 
 static bool parser_ov_ready ()
 {
    if (parser_ov == nullptr) parser_overloads_reset ("");
-   return ! parser_ov_off;
+   return true;
 }
 
 /* deklarace funkce (fixed: extern "C" / "C++"); jmena v deklaratoru nejsou hodnotou funkce;
@@ -996,6 +984,11 @@ static CmmSimpleDecl * lib_member_operator (CmmClass * cls, string op, int npara
 void ExprTypes::infer (CmmExpr * e)
 {
    CmmKind kind = e->kind;
+   // a, b: the type of b (* (t.val = v, & t) of a compound literal in a branch of ?:, TempObjects)
+   if (kind == commaExpr && e->item_type == nullptr &&
+       cmm_c_source ())
+      if (CmmBinaryExpr * cb = e->toBinaryExpr ())
+         if (cb->right != nullptr) e->item_type = cb->right->item_type;
    if (kind == intValue)
    {
       e->item_type = int_literal_type (e->toIntValue ()->value);
@@ -1046,13 +1039,12 @@ void ExprTypes::infer (CmmExpr * e)
             return;
          }
       }
+      // (also an operator of a base: list [i] of a QStringList is QList <QString>::operator [] -
+      // without a type d << list [i] of qdumper.cpp was ambiguous)
       if (lt != nullptr && ! is_pointer_type (lt))
          if (CmmClass * cls = complete_class (class_of_type (lt)))
-            if (cmm_lib_file (cls->src_file) && cls->members != nullptr)
-               for (CmmItem * m = cls->members->first; m != nullptr && e->item_type == nullptr; m = m->next)
-                  if (CmmSimpleDecl * f = m->toSimpleDecl ())
-                     if (f->is_function && cpp_decl_op (f) == "[]")
-                        e->item_type = spec_type (decl_result_type (f));
+            if (CmmSimpleDecl * f = lib_member_operator (cls, "[]", 1))
+               e->item_type = spec_type (decl_result_type (f));
       return;
    }
    if (kind == derefExpr && e->item_type == nullptr)
@@ -1084,6 +1076,8 @@ void ExprTypes::infer (CmmExpr * e)
          CmmType * t = access->left->item_type;
          CmmClass * cls = kind == ptrFieldExpr ? class_of_ptr (strip_type (t)) : class_of_type (t);
          if (kind == ptrFieldExpr && cls == nullptr) cls = class_of_ptr (t);
+         // p->x with an array p (typedef KrkLong krk_long [1]; of Kuroko, a parameter krk_long val): its element
+         if (kind == ptrFieldExpr && cls == nullptr && is_array_type (t)) cls = complete_class (class_of_type (elem_type (t)));
          // p->x with an object p of a library class (QPointer <T>, an iterator): the class its
          // operator -> points to
          string arrow = "->";
@@ -1302,6 +1296,22 @@ void ExprTypes::infer (CmmExpr * e)
       e->item_type = e->toPostfixExpr ()->left->item_type;
    else if (kind == callExpr)
    {
+      // __cm_literal_object ((T) 0, ...): a compound literal of C99 (comp.cc compound_literal) is
+      // of the type T - ((U) { .val = v }).dbl, AS_FLOATING of Kuroko: the member of U
+      CmmCallExpr * lc = e->toCallExpr ();
+      if (lc->left != nullptr && lc->left->kind == simpleName && lc->left->item_decl == nullptr &&
+          lc->param_list != nullptr && lc->param_list->first != nullptr &&
+          get_simple_name (lc->left) == "__cm_literal_object")
+      {
+         if (CmmCastExpr * ce = lc->param_list->first->toCastExpr ())
+            if (CmmSubexprExpr * sub = ce->left != nullptr ? ce->left->toSubexprExpr () : nullptr)
+               if (sub->param != nullptr && (sub->ptr == nullptr || sub->ptr->first == nullptr))
+               {
+                  CmmType * t = spec_type (sub->param);
+                  if (t != nullptr && t->toPointerDeclarator () == nullptr) e->item_type = t;
+               }
+         return;
+      }
       // volani pres ukazatel na funkci: typ vysledku z typu ukazatele
       CmmExpr * fp = e->toCallExpr ()->left;
       while (fp != nullptr && (fp->kind == subexprExpr || fp->kind == derefExpr))
@@ -1538,39 +1548,6 @@ void parser_defaults_call (CmmCallExpr * c)
    args.call (c);
 }
 
-/* cmm_main.cc: po resolve_overloads (jmena pretizenych funkci uz podle signatury) */
-void resolve_defaults (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   FuncDecls funcs;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      funcs.visit (item);
-   for (int g = 0; g < funcs.heads.size (); g++)
-   {
-      int first = funcs.heads [g];
-      if (funcs.next [first] < 0) continue;   // jedina deklarace
-      int req;
-      int cnt = param_count (funcs.decls [first], req);
-      for (int i = 0; i < cnt; i++)
-      {
-         CmmInitializer * init = nullptr;
-         for (int k = first; k >= 0 && init == nullptr; k = funcs.next [k])
-         {
-            CmmSimpleDecl * p = nth_param (funcs.decls [k], i);
-            if (p != nullptr && p->init != nullptr) init = p->init;
-         }
-         if (init == nullptr) continue;
-         for (int k = first; k >= 0; k = funcs.next [k])
-         {
-            CmmSimpleDecl * p = nth_param (funcs.decls [k], i);
-            if (p != nullptr && p->init == nullptr) p->init = init;
-         }
-      }
-   }
-   DefaultArgs args;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      args.visit (item);
-}
 
 /* ======================================================================
 
@@ -1698,19 +1675,6 @@ void parser_cpp_node (CmmExpr * e, CmmSimpleDecl * func, CmmClass * cls)
    cpp_current_class = save;
 }
 
-/* cmm_main.cc: po resolve_types, pred generatory */
-void resolve_cpp (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   cpp_scan_common (list);   // tridy C++ z extern "C++" (blok zustane)
-   if (cpp_classes.size () == 0) return;
-   CppCalls calls;
-   CmmClass * save = cpp_current_class;
-   cpp_current_class = nullptr;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      calls.visit (item);
-   cpp_current_class = save;
-}
 
 /* ======================================================================
 
@@ -1734,12 +1698,23 @@ static CmmClass * ctor_class_of (CmmType * type)
    return ctors.size () > 0 ? cls : nullptr;
 }
 
+static void ref_cond_decl (CmmSimpleDecl * d);
+static void ref_cond_node (CmmBasic * b, bool ref_result);
+
 class CtorSites : public TreeIfc
 {
 public:
    CmmClass * cur_class;
    bool in_head;   // parametry funkce (implicitni hodnota string s = "x" zustava)
-   CtorSites () : cur_class (nullptr), in_head (false) { }
+   bool with_copy;   // copy_ctor_node at each node after its children, before its constructors
+                     // (lower_ctors_decl - one walk for copy-ctors and ctors); not in a template
+   bool with_ref;    // c ? a : b as an l-value (RefConds) at each node before its parts
+   bool ref_on;      //   not in the head of a function with a body
+   bool ref_result;  //   the body of a function that returns a reference
+   CmmBasic * skip_body;   // the body of the function: its statements are visited one by one (lower_ctors_stat)
+   bool ref_after;   // c ? a : b as an l-value at a node after its parts and after copy_ctor_node (lower_ctors_stat)
+   CtorSites () : cur_class (nullptr), in_head (false), with_copy (false), with_ref (false), ref_on (true), ref_result (false),
+                  skip_body (nullptr), ref_after (false) { }
    void add (string name, CmmBasic * value) override { visit (value); }
    void site (CmmClass * cls, Sequence <CmmExpr *> & args)
    {
@@ -1748,6 +1723,7 @@ public:
    void visit (CmmBasic * b)
    {
       if (b == nullptr) return;
+      if (b == skip_body) return;
       if (CmmExtern * ext = b->toExtern ())
          if (ext->language == "C++" || ext->language == "\"C++\"")
             return;   // deklarace trid C++
@@ -1764,17 +1740,43 @@ public:
          cur_class = save;
          return;
       }
+      bool s_copy = with_copy;
+      if (b->toTemplate () != nullptr) with_copy = false;   // (copy-ctors did not go into a template)
       if (CmmSimpleDecl * d = b->toSimpleDecl ())
       {
          if (d->body != nullptr || d->is_constructor)
          {
             CmmClass * save = cur_class;
             if (d->method_implementation || member_class (d) != nullptr) cur_class = member_class (d);
+            bool s_ref_on = ref_on;
+            bool s_ref_result = ref_result;
+            if (d->body != nullptr) ref_on = false;   // (RefConds went only through the body)
             in_head = true;
             b->subitems (this);   // inicializacni seznam konstruktoru (a parametry)
             in_head = false;
+            ref_on = s_ref_on;
+            if (d->body != nullptr) ref_result = (d->is_function || is_func_decl (d)) && returns_ref (d);
             visit (d->body);
+            ref_result = s_ref_result;
             cur_class = save;
+            if (with_copy) copy_ctor_node (d);
+            with_copy = s_copy;
+            return;
+         }
+         if (with_ref && ref_on && ! ref_after) ref_cond_decl (d);
+         if (with_copy)
+         {
+            // (one walk: the children first, then T w (v) => T w = v of the declaration, then
+            //  its constructor - as when copy-ctors went through the whole function before)
+            bool proto = is_func_decl (d) || d->is_function;
+            bool s_head = in_head;
+            if (proto) in_head = true;
+            b->subitems (this);
+            in_head = s_head;
+            copy_ctor_node (d);
+            if (with_ref && ref_on && ref_after) ref_cond_decl (d);
+            variable (d);
+            with_copy = s_copy;
             return;
          }
          variable (d);
@@ -1783,10 +1785,15 @@ public:
             in_head = true;   // prototyp: parametry
             b->subitems (this);
             in_head = false;
+            with_copy = s_copy;
             return;
          }
       }
+      if (with_ref && ref_on && ! ref_after) ref_cond_node (b, ref_result);
       b->subitems (this);
+      if (with_copy) copy_ctor_node (b);
+      if (with_ref && ref_on && ref_after) ref_cond_node (b, ref_result);
+      with_copy = s_copy;
       if (CmmMemberInitializer * m = b->toMemberInitializer ())
          member (m);
       else if (CmmNewExpr * n = b->toNewExpr ())
@@ -1907,13 +1914,81 @@ public:
    }
 };
 
-/* cmm_main.cc: po resolve_cpp, pred generatory */
-void resolve_ctors (CmmItemSect * list)
+/* the constructors chosen at the places of construction of one declaration (a function with
+   its head, a variable, a prototype, a template) - cmm-passes.cc; cls: the class the declaration
+   is a member of (the bases and fields of the initializer list of a constructor) */
+void resolve_ctors_decl (CmmBasic * decl, CmmClass * cls)
 {
-   if (list == nullptr) return;
+   if (decl == nullptr) return;
    CtorSites sites;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      sites.visit (item);
+   sites.cur_class = cls;
+   sites.visit (decl);
+}
+
+/* the same with c ? a : b as an l-value (RefConds) at each node before its parts, and with
+   T w (v) => T w = v and T (v) => v of an implicit copy constructor (copy_ctor_node) at each
+   node before its constructors: one walk in place of three */
+void lower_ctors_decl (CmmBasic * decl, CmmClass * cls)
+{
+   if (decl == nullptr) return;
+   CtorSites sites;
+   sites.cur_class = cls;
+   sites.with_copy = true;
+   sites.with_ref = true;
+   sites.visit (decl);
+}
+
+/* The same for a function whose body is lowered statement by statement (the walk of
+   lower_body_function, docs/options-and-classes-plan.md B3 step 3): lower_ctors_head for the
+   head (the parameters, the initializer list of a constructor), lower_ctors_stat for one
+   statement of the body without the statements inside it. */
+void lower_ctors_head (CmmSimpleDecl * f, CmmClass * cls)
+{
+   if (f == nullptr) return;
+   CtorSites sites;
+   sites.cur_class = cls;
+   sites.with_copy = true;
+   sites.with_ref = true;
+   sites.skip_body = f->body;
+   sites.visit (f);
+}
+
+/* s: a statement of the body of f (cls as for lower_ctors_decl). One visit. The walk over a
+   whole function went over its body twice - with the head (as a part of the declaration: only
+   T (v) => v and the constructors) and then as the body, with c ? a : b as an l-value at each
+   node before its parts; so every T (v) => v was done before any c ? a : b was looked for
+   (f (T (c ? a : b)) for a reference parameter). Here a node does c ? a : b after its parts
+   and after its T (v) => v (ref_after), which gives the same in one visit. */
+void lower_ctors_stat (CmmBasic * s, CmmSimpleDecl * f, CmmClass * cls)
+{
+   if (s == nullptr || f == nullptr) return;
+   CtorSites sites;
+   sites.cur_class = cls;
+   if (f->method_implementation || member_class (f) != nullptr) sites.cur_class = member_class (f);
+   sites.with_copy = true;
+   sites.with_ref = true;
+   sites.ref_after = true;
+   sites.ref_result = (f->is_function || is_func_decl (f)) && returns_ref (f);
+   sites.visit (s);
+}
+
+/* a pattern of a template: c ? a : b and the constructors, no copy-ctors (as before) */
+void lower_pattern_decl (CmmBasic * decl)
+{
+   if (decl == nullptr) return;
+   CtorSites sites;
+   sites.with_ref = true;
+   sites.visit (decl);
+}
+
+/* the implicit construction of a class (bases without an initializer, fields, T x;) - the
+   members are declarations of their own (resolve_ctors_decl) */
+void resolve_ctors_class (CmmClass * cls)
+{
+   if (cls == nullptr) return;
+   CtorSites sites;
+   Sequence <CmmExpr *> none;
+   sites.site (ctor_class_of (cls), none);
 }
 
 /* ======================================================================
@@ -1960,7 +2035,7 @@ static int temp_counter = 0;   // cislovani skrytych promennych cm_tN pres vsech
 
 // promenne pro prave zpracovavany prikaz
 TempObjects::TempObjects ()
-: counter (temp_counter)
+: counter (temp_counter), cond_depth (0)
 { }
 
 TempObjects::~TempObjects ()
@@ -2074,6 +2149,16 @@ void TempObjects::ref_args (CmmCallExpr * call)
             CmmClass * ac = class_of_ptr (at);
             other = pc != nullptr && ac != nullptr && pc != ac;
          }
+         else if (at != nullptr)
+         {
+            // a number of another type (int for const long &): C++ makes a temporary of the
+            // type of the parameter - the address of the int would be read as a long
+            CmmType * ps = ov_strip (t);
+            CmmType * as = ov_strip (at);
+            if (ps != nullptr && as != nullptr && ps->toSimpleType () != nullptr && as->toSimpleType () != nullptr &&
+                ! ps->toSimpleType ()->a_void && ! as->toSimpleType ()->a_void)
+               other = ov_code (ps, false) != ov_code (as, false);
+         }
          if (! other) continue;
       }
       bool scalar = (t->toSimpleType () != nullptr && ! t->toSimpleType ()->a_void) || t->toEnum () != nullptr;
@@ -2138,6 +2223,42 @@ CmmInitList * TempObjects::literal_list (Sequence <CmmExpr *> & args, int first)
             for (CmmItem * a = c->param_list->first; a != nullptr; a = a->next)
                if (CmmExpr * ax = a->toExpr ()) inner.add (ax);
          values->add (literal_list (inner, 0));
+         continue;
+      }
+      // __cm_desig ("name", value): .name = value of C99 (comp.cc compound_literal) - the value
+      // with the name of its member (cmm_init_field, as an initializer { .name = value })
+      if (c != nullptr && c->left != nullptr && c->left->kind == simpleName && c->left->item_decl == nullptr &&
+          get_simple_name (c->left) == "__cm_desig" && c->param_list != nullptr && c->param_list->first != nullptr &&
+          c->param_list->first->next != nullptr)
+      {
+         CmmStringValue * nm = c->param_list->first->toStringValue ();
+         CmmExpr * value = c->param_list->first->next->toExpr ();
+         string field = nm != nullptr ? nm->value : string ("");
+         if (field.length () >= 2 && field [0] == '"') field = field.substr (1, field.length () - 2);   // ("name")
+         CmmInitItem * item = nullptr;
+         CmmCallExpr * vc = value != nullptr ? value->toCallExpr () : nullptr;
+         if (vc != nullptr && vc->left != nullptr && vc->left->kind == simpleName && vc->left->item_decl == nullptr &&
+             get_simple_name (vc->left) == "__cm_list")
+         {
+            Sequence <CmmExpr *> inner;
+            if (vc->param_list != nullptr)
+               for (CmmItem * a = vc->param_list->first; a != nullptr; a = a->next)
+                  if (CmmExpr * ax = a->toExpr ()) inner.add (ax);
+            item = literal_list (inner, 0);
+         }
+         else if (value != nullptr)
+         {
+            value->remove ();
+            CmmInitSimple * v = new CmmInitSimple;
+            v->kind = initSimple;
+            v->inner_expr = value;
+            item = v;
+         }
+         if (item != nullptr)
+         {
+            values->add (item);
+            if (field != "") cmm_init_field.store (item, field);
+         }
          continue;
       }
       x->remove ();
@@ -2207,11 +2328,13 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
          d->declarator = bd;
          CmmInitList * values = literal_list (args, 1);
          CmmInitializer * init = new CmmInitializer;
+         if (cond_depth > 0) return cond_literal (d, values, init, call);
          init->value = values;
          d->init = init;
          pending.add (d);
          return temp_name (d, call);
       }
+      if (cond_depth > 0) return e;   // (a branch of ?:, after && ||: only compound literals)
       ref_args (call);
       if (CmmClass * cls = temp_class (call))
       {
@@ -2235,7 +2358,7 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
       while (inner != nullptr && inner->kind == subexprExpr && inner->toSubexprExpr ()->param != nullptr &&
              (inner->toSubexprExpr ()->ptr == nullptr || inner->toSubexprExpr ()->ptr->first == nullptr))
          inner = inner->toSubexprExpr ()->param;
-      if (acc->left == old && acc->kind == fieldExpr && inner != nullptr)
+      if (acc->left == old && acc->kind == fieldExpr && inner != nullptr && cond_depth == 0)
          if (CmmCallExpr * fc = inner->toCallExpr ())
             if (CmmClass * rc = result_class (fc))
             {
@@ -2287,7 +2410,7 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
    }
    // --lib-headers: new QRegExpPrivate (QRegExpEngineKey (pattern, syntax, cs)) of qregexp.cpp -
    // a temporary object among the arguments of the constructor
-   if (e->kind == newExpr && cmm_lib_main != "")
+   if (e->kind == newExpr && cmm_lib_main != "" && cond_depth == 0)
       if (CmmNewExpr * n = e->toNewExpr ())
          if (n->init_list != nullptr) list (n->init_list);
    if (e->kind == sizeofExpr || e->kind == newExpr || e->kind == deleteExpr || e->kind == modernCastExpr)
@@ -2303,6 +2426,15 @@ CmmExpr * TempObjects::expr (CmmExpr * e)
       // ?: a prava strana && || se nemusi vyhodnotit - beze zmeny
       if (e->kind != condExpr && e->kind != logAndExpr && e->kind != logOrExpr)
          b->right = expr (b->right);
+      else if (cmm_c_source ())
+      {
+         // (a source of C: the compound literals there, evaluated in their place - cond_literal)
+         cond_depth ++;
+         b->right = expr (b->right);
+         if (CmmAssignmentExpr * ce = e->kind == condExpr ? e->toAssignmentExpr () : nullptr)
+            if (ce->middle != nullptr && ! cmm_elvis.contains (ce)) ce->middle = expr (ce->middle);
+         cond_depth --;
+      }
       return e;
    }
    return e;
@@ -2369,17 +2501,7 @@ CmmItem * TempObjects::stat_inner (CmmItem * s, bool in_list)
                if (CmmExpr * x = a->toExpr ()) d->construction_list.add (x);
          d->init = nullptr;
       }
-      if (CmmExpr * value = simple_init (d))
-      {
-         CmmExpr * nv = expr (value);
-         if (nv != value) d->init->value->toInitSimple ()->inner_expr = nv;
-      }
-      for (int i = 0; i < d->construction_list.size (); i++)
-      {
-         CmmExpr * x = d->construction_list.get (i);
-         CmmExpr * y = expr (x);
-         if (y != x) d->construction_list.change (i, y);
-      }
+      decl_value (d);
       // promenne pred deklaraci (v seznamu), jinak beze zmeny
       if (pending.size () > 0 && in_list)
       {
@@ -2420,15 +2542,47 @@ CmmItem * TempObjects::stat_inner (CmmItem * s, bool in_list)
    {
       i->then_stat = stat (i->then_stat, false);
       i->else_stat = stat (i->else_stat, false);
+      if (CmmSimpleDecl * d = i->cond != nullptr ? i->cond->toSimpleDecl () : nullptr)
+         return cond_decl (s, d, i->cond);
       CmmSimpleStat * cs = i->cond != nullptr ? i->cond->toSimpleStat () : nullptr;
       if (cs == nullptr) return s;
-      cs->inner_expr = expr (cs->inner_expr);
-      if (pending.size () == 0) return s;
-      // docasne objekty se zrusi hned po podmince (pred telem):
-      // { bool cm_cN; { T cm_t (...); cm_cN = podminka; } if (cm_cN) ... }
-      counter ++;
-      string cname = "cm_c" + IntToStr (counter);
-      CmmSimpleDecl * cv = new CmmSimpleDecl;
+      return cond_value (s, cs, nullptr);
+   }
+   if (CmmWhileStat * w = s->toWhileStat ()) { w->body = stat (w->body, false); return s; }
+   if (CmmDoStat * d = s->toDoStat ()) { d->body = stat (d->body, false); return s; }
+   if (CmmForStat * f = s->toForStat ()) { f->body = stat (f->body, false); return s; }
+   if (CmmSwitchStat * sw = s->toSwitchStat ())
+   {
+      sw->body = stat (sw->body, false);
+      if (CmmSimpleDecl * d = sw->cond != nullptr ? sw->cond->toSimpleDecl () : nullptr)
+         return cond_decl (s, d, sw->cond);
+      // switch (f (T (x))): as the condition of if, the variable of the type of the value
+      CmmSimpleStat * cs = sw->cond != nullptr ? sw->cond->toSimpleStat () : nullptr;
+      if (cs == nullptr || cs->inner_expr == nullptr || cs->inner_expr->item_type == nullptr) return s;
+      return cond_value (s, cs, strip_type (cs->inner_expr->item_type));
+   }
+   return s;
+}
+
+/* the temporary objects of the condition of if or switch (cs) are destroyed at once after it
+   (before the body):  { bool cm_cN; { T cm_t (...); cm_cN = condition; } if (cm_cN) ... }
+   type: the type of cm_cN (nullptr: bool, the condition of if) */
+CmmItem * TempObjects::cond_value (CmmItem * s, CmmSimpleStat * cs, CmmType * type)
+{
+   cs->inner_expr = expr (cs->inner_expr);
+   if (pending.size () == 0) return s;
+   counter ++;
+   string cname = "cm_c" + IntToStr (counter);
+   CmmSimpleDecl * cv = nullptr;
+   CmmType * vt = type;
+   if (type != nullptr)
+   {
+      cv = typed_decl (cname, type, s);
+      if (cv == nullptr) { counter --; pending.clear (); return s; }
+   }
+   else
+   {
+      cv = new CmmSimpleDecl;
       cv->item_name = cname;
       cv->src_file = s->src_file; cv->src_line = s->src_line; cv->src_col = s->src_col;
       CmmSimpleType * bt = new CmmSimpleType;
@@ -2436,34 +2590,185 @@ CmmItem * TempObjects::stat_inner (CmmItem * s, bool in_list)
       bt->a_bool = true;
       cv->type_spec = bt;
       cv->item_type = bt;
+      vt = bt;
       CmmBasicDeclarator * bd = new CmmBasicDeclarator;
       CmmSimpleName * qn = new CmmSimpleName;
       qn->id = cname;
       bd->qual_name = qn;
       cv->declarator = bd;
+   }
+   CmmAssignmentExpr * as = new CmmAssignmentExpr;
+   as->kind = assignExpr;
+   as->left = temp_name (cv, cs->inner_expr);
+   as->right = cs->inner_expr;
+   as->item_type = vt;
+   CmmSimpleStat * st = new CmmSimpleStat;
+   st->inner_expr = as;
+   st->src_file = s->src_file; st->src_line = s->src_line; st->src_col = s->src_col;
+   CmmItem * inner = wrap (st);   // { T cm_t (...); cm_cN = condition; }
+   inner->toCompoundStat ()->body->add (st);
+   cs->inner_expr = temp_name (cv, cs->inner_expr);
+   CmmCompoundStat * outer = new CmmCompoundStat;
+   outer->src_file = s->src_file; outer->src_line = s->src_line; outer->src_col = s->src_col;
+   outer->body = new CmmItemSect;
+   outer->body->add (cv);
+   outer->body->add (inner);
+   return outer;   // block () adds the statement at the end
+}
+
+/* the value of a declaration: its temporary objects to pending */
+/* the values of an initializer list of a local variable: the compound literals among them */
+void TempObjects::init_values (CmmInitList * list)
+{
+   // (only the compound literals - as in a branch of ?:, cond_literal; the temporary objects
+   //  of C++ in a list stay as they were)
+   cond_depth ++;
+   for (CmmInitItem * it = list->first; it != nullptr; it = it->next)
+   {
+      if (CmmInitSimple * v = it->toInitSimple ()) v->inner_expr = expr (v->inner_expr);
+      else if (CmmInitList * inner = it->toInitList ()) init_values (inner);
+   }
+   cond_depth --;
+}
+
+/* a compound literal where it may not be evaluated (a branch of ?:, after && ||): the variable
+   T cm_tN = { }; before the statement, in the place of the literal
+   * (cm_tN.a = x, cm_tN.b = y, & cm_tN) - the values stored where the literal is evaluated
+   (a value without .name: the members in their order) */
+CmmExpr * TempObjects::cond_literal (CmmSimpleDecl * d, CmmInitList * values, CmmInitializer * init, CmmCallExpr * call)
+{
+   CmmClass * cls = complete_class (class_of_type (d->item_type));
+   if (cls == nullptr || cls->members == nullptr)
+      error ("Compound literal in a branch of ?: (or after && ||): only a structure or a union is supported",
+             recallFileName (call->src_file), call->src_line, call->src_col);
+   CmmInitList * zero = new CmmInitList;
+   zero->kind = initList;
+   init->value = zero;
+   d->init = init;
+   pending.add (d);
+   CmmExpr * acc = nullptr;
+   CmmItem * next_member = cls->members->first;
+   for (CmmInitItem * it = values->first; it != nullptr; it = it->next)
+   {
+      CmmInitSimple * v = it->toInitSimple ();
+      if (v == nullptr)
+         error ("Compound literal in a branch of ?: (or after && ||): a list in the list is not supported",
+                recallFileName (call->src_file), call->src_line, call->src_col);
+      CmmSimpleDecl * field = nullptr;
+      if (cmm_init_field.contains (it))
+      {
+         string name = cmm_init_field.get (it);
+         for (CmmItem * m = cls->members->first; m != nullptr && field == nullptr; m = m->next)
+            if (CmmSimpleDecl * f = m->toSimpleDecl ())
+               if (is_field (f) && f->item_name == name) { field = f; next_member = m->next; }
+      }
+      else
+         for (; next_member != nullptr && field == nullptr; next_member = next_member->next)
+            if (CmmSimpleDecl * f = next_member->toSimpleDecl ())
+               if (is_field (f)) field = f;
+      if (field == nullptr)
+         error ("Compound literal in a branch of ?: (or after && ||): no member for a value",
+                recallFileName (call->src_file), call->src_line, call->src_col);
+      CmmFieldExpr * fe = new CmmFieldExpr;
+      fe->kind = fieldExpr;
+      fe->left = temp_name (d, call);
+      CmmSimpleName * fn = new CmmSimpleName;
+      fn->id = field->item_name;
+      fn->item_decl = field;
+      fn->item_type = field->item_type;
+      fe->field_name = fn;
+      fe->item_decl = field;
+      fe->item_type = field->item_type;
       CmmAssignmentExpr * as = new CmmAssignmentExpr;
       as->kind = assignExpr;
-      as->left = temp_name (cv, cs->inner_expr);
-      as->right = cs->inner_expr;
-      as->item_type = bt;
-      CmmSimpleStat * st = new CmmSimpleStat;
-      st->inner_expr = as;
-      st->src_file = s->src_file; st->src_line = s->src_line; st->src_col = s->src_col;
-      CmmItem * inner = wrap (st);   // { T cm_t (...); cm_cN = podminka; }
-      inner->toCompoundStat ()->body->add (st);
-      cs->inner_expr = temp_name (cv, cs->inner_expr);
-      CmmCompoundStat * outer = new CmmCompoundStat;
-      outer->src_file = s->src_file; outer->src_line = s->src_line; outer->src_col = s->src_col;
-      outer->body = new CmmItemSect;
-      outer->body->add (cv);
-      outer->body->add (inner);
-      return outer;   // block () prida if na konec
+      as->left = fe;
+      as->right = v->inner_expr;
+      as->item_type = field->item_type;
+      CmmExpr * parts [3] = { fe, as, fn };
+      for (int q = 0; q < 3; q ++) { parts [q]->src_file = call->src_file; parts [q]->src_line = call->src_line; parts [q]->src_col = call->src_col; }
+      if (acc == nullptr) acc = as;
+      else
+      {
+         CmmCommaExpr * ce = new CmmCommaExpr;
+         ce->kind = commaExpr;
+         ce->left = acc;
+         ce->right = as;
+         ce->src_file = call->src_file; ce->src_line = call->src_line; ce->src_col = call->src_col;
+         acc = ce;
+      }
    }
-   if (CmmWhileStat * w = s->toWhileStat ()) { w->body = stat (w->body, false); return s; }
-   if (CmmDoStat * d = s->toDoStat ()) { d->body = stat (d->body, false); return s; }
-   if (CmmForStat * f = s->toForStat ()) { f->body = stat (f->body, false); return s; }
-   if (CmmSwitchStat * sw = s->toSwitchStat ()) { sw->body = stat (sw->body, false); return s; }
-   return s;
+   CmmAddrExpr * ad = new CmmAddrExpr;
+   ad->kind = addrExpr;
+   ad->param = temp_name (d, call);
+   ad->src_file = call->src_file; ad->src_line = call->src_line; ad->src_col = call->src_col;
+   CmmExpr * ptr = ad;
+   if (acc != nullptr)
+   {
+      CmmCommaExpr * ce = new CmmCommaExpr;
+      ce->kind = commaExpr;
+      ce->left = acc;
+      ce->right = ad;
+      ce->src_file = call->src_file; ce->src_line = call->src_line; ce->src_col = call->src_col;
+      ptr = ce;
+   }
+   CmmSubexprExpr * paren = new CmmSubexprExpr;
+   paren->kind = subexprExpr;
+   paren->param = ptr;
+   paren->src_file = call->src_file; paren->src_line = call->src_line; paren->src_col = call->src_col;
+   CmmDerefExpr * de = new CmmDerefExpr;
+   de->kind = derefExpr;
+   de->param = paren;
+   de->item_type = d->item_type;
+   de->src_file = call->src_file; de->src_line = call->src_line; de->src_col = call->src_col;
+   infer_arg_type (de);
+   return de;
+}
+
+void TempObjects::decl_value (CmmSimpleDecl * d)
+{
+   if (CmmExpr * value = simple_init (d))
+   {
+      CmmExpr * nv = expr (value);
+      if (nv != value) d->init->value->toInitSimple ()->inner_expr = nv;
+   }
+   else if (cmm_c_source () &&
+            d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr)
+      init_values (d->init->value->toInitList ());   // T t = { .d = AS_FLOATING (v) * 2 };
+   for (int i = 0; i < d->construction_list.size (); i++)
+   {
+      CmmExpr * x = d->construction_list.get (i);
+      CmmExpr * y = expr (x);
+      if (y != x) d->construction_list.change (i, y);
+   }
+}
+
+/* the declared variable as a condition (as LifetimeLowering::cond_use) */
+CmmSimpleStat * TempObjects::cond_use (CmmSimpleDecl * d)
+{
+   CmmSimpleName * use = new CmmSimpleName;
+   use->id = d->item_name;
+   use->item_decl = d;
+   use->item_type = d->item_type;
+   use->src_file = d->src_file; use->src_line = d->src_line; use->src_col = d->src_col;
+   CmmSimpleStat * c = new CmmSimpleStat;
+   c->inner_expr = use;
+   c->src_file = d->src_file; c->src_line = d->src_line; c->src_col = d->src_col;
+   return c;
+}
+
+/* if (T * p = f (U (a))) A  =>  { U cm_t (a); T * p = f (cm_t); if (p) A } (also switch):
+   the temporary objects of the declaration in the condition before the statement - the
+   declaration goes there too (lower-lifetime.cc would move it only later, after this pass,
+   and U (a) would stay a call of a function named U) */
+CmmItem * TempObjects::cond_decl (CmmItem * s, CmmSimpleDecl * d, CmmItem * & cond)
+{
+   decl_value (d);
+   if (pending.size () == 0) return s;
+   CmmItem * block = wrap (s);   // the variables; block () / stat () add s at the end
+   d->prev = nullptr; d->next = nullptr; d->up = nullptr;
+   block->toCompoundStat ()->body->add (d);
+   cond = cond_use (d);
+   return block;
 }
 
 /* { promenne; s } - s se presune do noveho bloku */
@@ -2484,7 +2789,7 @@ void TempObjects::block (CmmItemSect * items)
       CmmItem * r = stat (s, true);
       if (r != s)
       {
-         // nahrada v seznamu: blok pred s, s do bloku
+         // a block in the place of s in the list, s goes into it
          s->insertBefore (r);
          s->remove ();
          r->toCompoundStat ()->body->add (s);
@@ -2493,39 +2798,6 @@ void TempObjects::block (CmmItemSect * items)
    }
 }
 
-
-class TempFunctions : public TreeIfc
-{
-public:
-   TempObjects * temps;
-   void add (string name, CmmBasic * value) override { visit (value); }
-   void visit (CmmBasic * b)
-   {
-      if (b == nullptr) return;
-      if (CmmExtern * ext = b->toExtern ())
-         if (ext->language == "C++" || ext->language == "\"C++\"")
-            return;
-      if (CmmClass * cls = b->toClass ())
-      {
-         if (cls->members != nullptr)
-            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-               visit (item);
-         return;
-      }
-      if (CmmSimpleDecl * d = b->toSimpleDecl ())
-      {
-         if (d->body != nullptr)
-            if (CmmCompoundStat * c = d->body->toCompoundStat ())
-               temps->block (c->body);
-         return;
-      }
-      if (b->toNamespace () != nullptr || b->toExtern () != nullptr)
-         b->subitems (this);
-      if (CmmItemSect * list = b->toItemSect ())   // cecko: cleny prostoru jmen (subitems preda seznam)
-         for (CmmItem * item = list->first; item != nullptr; item = item->next)
-            visit (item);
-   }
-};
 
 /* cmm_main.cc: pred resolve_overloads */
 /* ======================================================================
@@ -2537,11 +2809,9 @@ public:
 
    ====================================================================== */
 
-class RefConds : public TreeIfc
+class RefConds
 {
 public:
-   bool ref_result;    // telo funkce vracejici referenci
-
    static CmmExpr * inner (CmmExpr * e)
    {
       while (e != nullptr && e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr &&
@@ -2638,36 +2908,18 @@ public:
       return d;
    }
 
-   void add (string name, CmmBasic * value) override { visit (value); }
-
-   void visit (CmmBasic * b)
+   /* T & r = c ? a : b; - a declaration without a body, before its parts */
+   static void decl (CmmSimpleDecl * d)
    {
-      if (b == nullptr) return;
-      if (CmmExtern * ext = b->toExtern ())
-         if (ext->language == "C++" || ext->language == "\"C++\"")
-            return;
-      if (CmmClass * cls = b->toClass ())
-      {
-         if (cls->members != nullptr)
-            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-               visit (item);
-         return;
-      }
-      if (CmmSimpleDecl * d = b->toSimpleDecl ())
-      {
-         if (d->body != nullptr)
-         {
-            bool save = ref_result;
-            ref_result = (d->is_function || is_func_decl (d)) && returns_ref (d);
-            visit (d->body);
-            ref_result = save;
-            return;
-         }
-         if (is_ref_decl (d) && d->init != nullptr)
-            if (CmmInitSimple * is = d->init->value != nullptr ? d->init->value->toInitSimple () : nullptr)
-               is->inner_expr = lvalue (is->inner_expr);
-      }
-      b->subitems (this);
+      if (is_ref_decl (d) && d->init != nullptr)
+         if (CmmInitSimple * is = d->init->value != nullptr ? d->init->value->toInitSimple () : nullptr)
+            is->inner_expr = lvalue (is->inner_expr);
+   }
+
+   /* one node: return of a function that returns a reference (ref_result), the left side of
+      an assignment, an argument for a reference parameter */
+   static void node (CmmBasic * b, bool ref_result)
+   {
       if (CmmReturnStat * r = b->toReturnStat ())
          if (ref_result) r->return_expr = lvalue (r->return_expr);
       if (b->kind == assignExpr)
@@ -2702,6 +2954,11 @@ public:
       }
    }
 };
+
+/* (the walk of the constructors, CtorSites, calls them at each node before its parts - before
+   2026-12-21 RefConds was a walk of its own, resolve_ref_conds_decl) */
+static void ref_cond_decl (CmmSimpleDecl * d) { RefConds::decl (d); }
+static void ref_cond_node (CmmBasic * b, bool ref_result) { RefConds::node (b, ref_result); }
 
 /* ======================================================================
 
@@ -2752,21 +3009,38 @@ static bool dynamic_init (CmmExpr * e)
    return false;
 }
 
+/* the declarations read outside of functions and classes (written by the parser,
+   docs/single-pass.md S6): main and the global variables, without a walk over the list */
+static Sequence <CmmSimpleDecl *> parser_globals;
+
+void parser_globals_reset ()
+{
+   parser_globals.clear ();
+}
+
+void parser_global_read (CmmSimpleDecl * d)
+{
+   parser_globals.add (d);
+}
+
 void lower_global_inits (CmmItemSect * list)
 {
    if (list == nullptr) return;
    CmmSimpleDecl * main_func = nullptr;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      if (CmmSimpleDecl * d = item->toSimpleDecl ())
-         if (d->item_name == "main" && d->body != nullptr) main_func = d;
+   for (int i = 0; i < parser_globals.size (); i ++)
+   {
+      CmmSimpleDecl * d = parser_globals.get (i);
+      if (d->up == list && d->item_name == "main" && d->body != nullptr) main_func = d;
+   }
    if (main_func == nullptr || main_func->body == nullptr) return;
    CmmCompoundStat * body = main_func->body->toCompoundStat ();
    if (body == nullptr || body->body == nullptr) return;
    CmmItem * first = body->body->first;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
+   for (int i = 0; i < parser_globals.size (); i ++)
    {
-      CmmSimpleDecl * d = item->toSimpleDecl ();
-      if (d == nullptr || d->is_function || is_func_decl (d) || d->body != nullptr || is_ref_decl (d)) continue;
+      CmmSimpleDecl * d = parser_globals.get (i);
+      if (d->up != list) continue;   // (in a namespace, or no longer in the list)
+      if (d->is_function || is_func_decl (d) || d->body != nullptr || is_ref_decl (d)) continue;
       CmmExpr * v = simple_init (d);
       if (v == nullptr || ! dynamic_init (v)) continue;
       CmmType * t = strip_type (d->item_type);
@@ -2791,6 +3065,7 @@ void lower_global_inits (CmmItemSect * list)
       if (first != nullptr) first->insertBefore (st);
       else body->body->add (st);
       d->init = nullptr;
+      parser_lower_added (main_func, st);   // (main was lowered while it was read)
    }
 }
 
@@ -2802,19 +3077,24 @@ CmmItem * lower_temps_stat (CmmItem * s)
    return temps.stat (s, false);
 }
 
-void resolve_temps (CmmItemSect * list)
+/* the temporary objects of one statement of a list, without the statements inside it
+   (they are not there then: slots_detach) - the walk of lower_body_function, lower-lifetime.cc: the hidden variables
+   go before a declaration, another statement goes into a block with them; gives the statement
+   or the block in its place (the numbers of the hidden variables go on through the unit:
+   temp_counter) */
+CmmItem * lower_temps_item (CmmItem * s)
 {
-   if (list == nullptr) return;
    TempObjects temps;
-   TempFunctions funcs;
-   funcs.temps = &temps;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      funcs.visit (item);
-   RefConds conds;
-   conds.ref_result = false;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      conds.visit (item);
+   CmmItem * r = temps.stat (s, true);
+   if (r != s)
+   {
+      s->insertBefore (r);
+      s->remove ();
+      r->toCompoundStat ()->body->add (s);
+   }
+   return r;
 }
+
 
 CLOSE_NAMESPACE
 

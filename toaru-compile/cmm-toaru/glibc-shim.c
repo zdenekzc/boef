@@ -49,9 +49,17 @@ static void gl_init_tls (void)
 	uint64_t size = (memsz + align - 1) / align * align;
 	char * block = valloc (size + 4096);
 	memset (block, 0, size + 4096);
+#ifdef __aarch64__
+	/* aarch64 (variant I): the thread pointer (TPIDR_EL0) points to a block of 16 bytes, the
+	 * variables follow it (at tp + 16 rounded up to their alignment) */
+	char * tp = block;
+	uint64_t start = (16 + align - 1) / align * align;
+	if (filesz > 0) memcpy (tp + start, (char *) vaddr, filesz);
+#else
 	char * tp = block + size;            /* the thread pointer: the variables end here */
 	if (filesz > 0) memcpy (tp - size, (char *) vaddr, filesz);
 	* (char * *) tp = tp;
+#endif
 	char * args [1];
 	args [0] = tp;
 	sysfunc (TOARU_SYS_FUNC_SETGSBASE, args);
@@ -66,6 +74,10 @@ static void gl_init (void)
 /* ---------------------------------------------------------------- small things of glibc */
 
 char __libc_single_threaded = 1;
+
+/* aarch64: libgcc asks whether the processor has the atomic instructions of LSE (AT_HWCAP) -
+   no: the loops of exclusive loads and stores */
+unsigned long __getauxval (unsigned long type) { (void) type; return 0; }
 void * __dso_handle = 0;
 
 int * __errno_location (void)
@@ -85,7 +97,7 @@ int mallopt (int param, int value)
 	return 1;
 }
 
-long syscall (long number)
+long __attribute__((weak)) syscall (long number)
 {
 	(void) number;
 	errno = ENOSYS;
@@ -117,7 +129,7 @@ char * strerror_r (int code, char * buffer, size_t size)   /* the one of GNU: th
 	return strerror (code);
 }
 
-FILE * open_memstream (char * * ptr, size_t * size)
+FILE * __attribute__((weak)) open_memstream (char * * ptr, size_t * size)   /* (weak: toaru-ffi-stub.c of qview) */
 {
 	(void) ptr; (void) size;
 	errno = ENOSYS;
@@ -141,6 +153,24 @@ int gl_fstat (int fd, unsigned char * out)   /* struct stat of glibc, x86-64: 14
 	struct stat st;
 	int r = fstat (fd, & st);
 	if (r != 0) return r;
+#ifdef __aarch64__
+	/* the generic struct stat of glibc (aarch64): 128 bytes */
+	memset (out, 0, 128);
+	* (uint64_t *) (out + 0) = (uint64_t) st.st_dev;
+	* (uint64_t *) (out + 8) = (uint64_t) st.st_ino;
+	* (uint32_t *) (out + 16) = (uint32_t) st.st_mode;
+	* (uint32_t *) (out + 20) = (uint32_t) st.st_nlink;
+	* (uint32_t *) (out + 24) = (uint32_t) st.st_uid;
+	* (uint32_t *) (out + 28) = (uint32_t) st.st_gid;
+	* (uint64_t *) (out + 32) = (uint64_t) st.st_rdev;
+	* (int64_t *) (out + 48) = (int64_t) st.st_size;
+	* (int32_t *) (out + 56) = 4096;
+	* (int64_t *) (out + 64) = ((int64_t) st.st_size + 511) / 512;
+	* (int64_t *) (out + 72) = (int64_t) st.st_atim.tv_sec;
+	* (int64_t *) (out + 88) = (int64_t) st.st_mtim.tv_sec;
+	* (int64_t *) (out + 104) = (int64_t) st.st_ctim.tv_sec;
+	return 0;
+#endif
 	memset (out, 0, 144);
 	* (uint64_t *) (out + 0) = (uint64_t) st.st_dev;
 	* (uint64_t *) (out + 8) = (uint64_t) st.st_ino;
@@ -191,18 +221,19 @@ int gl_fork (void)
 }
 
 /* ---------------------------------------------------------------- threads: there is one */
+/* (weak: the port of Qt, ../../qt4-toaru/compat/toaru-compat.c, has its own of some of them) */
 
 void * gl_call_on_stack (void * (* fn) (void *), void * arg, void * stack_top);   /* glibc-rt.asm */
 
 int gl_pthread_attr_init (void * attr) { (void) attr; return 0; }
 int gl_pthread_attr_destroy (void * attr) { (void) attr; return 0; }
-int pthread_attr_setstacksize (void * attr, size_t size) { (void) attr; (void) size; return 0; }
+int __attribute__((weak)) pthread_attr_setstacksize (void * attr, size_t size) { (void) attr; (void) size; return 0; }
 int gl_pthread_mutex_lock (void * m) { (void) m; return 0; }
 int gl_pthread_mutex_unlock (void * m) { (void) m; return 0; }
-int pthread_cond_wait (void * c, void * m) { (void) c; (void) m; return 0; }
-int pthread_cond_broadcast (void * c) { (void) c; return 0; }
+int __attribute__((weak)) pthread_cond_wait (void * c, void * m) { (void) c; (void) m; return 0; }
+int __attribute__((weak)) pthread_cond_broadcast (void * c) { (void) c; return 0; }
 
-int pthread_once (int * once, void (* fn) (void))
+int __attribute__((weak)) pthread_once (int * once, void (* fn) (void))
 {
 	if (* once == 0) { * once = 1; fn (); }
 	return 0;
@@ -236,7 +267,9 @@ int gl_pthread_join (unsigned long thread, void * * result)
 void * gl_dlopen (const char * name, int flags) { (void) name; (void) flags; return NULL; }
 void * gl_dlsym (void * handle, const char * name) { (void) handle; (void) name; return NULL; }
 
-/* (the interpreter of cmm - cmm --basic - calls functions of libraries through libffi) */
+/* (the interpreter of cmm - cmm --basic - calls functions of libraries through libffi;
+ *  GL_NO_FFI: the program has its own stubs, qview of ../../qt4-toaru/compat/toaru-ffi-stub.c) */
+#ifndef GL_NO_FFI
 char ffi_type_void [32], ffi_type_pointer [32], ffi_type_double [32], ffi_type_float [32];
 char ffi_type_sint8 [32], ffi_type_uint8 [32], ffi_type_sint16 [32], ffi_type_uint16 [32];
 char ffi_type_sint32 [32], ffi_type_uint32 [32], ffi_type_sint64 [32], ffi_type_uint64 [32];
@@ -245,6 +278,7 @@ int ffi_prep_cif_var (void) { return 1; }
 int ffi_prep_closure_loc (void) { return 1; }
 void * ffi_closure_alloc (void) { return NULL; }
 void ffi_call (void) { fprintf (stderr, "cmm: no libffi in ToaruOS\n"); abort (); }
+#endif
 
 void * gl_iconv_open (const char * to, const char * from) { (void) to; (void) from; errno = EINVAL; return (void *) -1; }
 size_t gl_iconv (void * cd, char * * in, size_t * inleft, char * * out, size_t * outleft)

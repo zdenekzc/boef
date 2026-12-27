@@ -15,7 +15,7 @@
 #include <dlfcn.h> // dlsym
 #include <cstdlib> // getenv, strtol, strtoll (pred pouzitim - c-mini)
 
-/* symbol pro preklad do pameti (asmjit, asm64): knihovny z CMM_LOAD (seznam oddeleny ':',
+/* symbol pro preklad do pameti (asmjit, asm64): knihovny z --load (seznam oddeleny ':',
    napr. ../_build/qt5/qt5-inline.so s knihovnami Qt) se nahraji pri prvnim hledani */
 static bool asm_libs_loaded = false;
 
@@ -24,16 +24,15 @@ void * asm_extern_symbol (string name)
    if (! asm_libs_loaded)
    {
       asm_libs_loaded = true;
-      char * env = getenv ("CMM_LOAD");
-      if (env != nullptr)
+      if (cmm_sw.load != "")
       {
-         string list = env;
+         string list = cmm_sw.load;
          string item = "";
          for (int i = 0; i <= (int) list.length (); i++)
             if (i == (int) list.length () || list [i] == ':')
             {
                if (item != "" && dlopen (item.c_str (), RTLD_LAZY | RTLD_GLOBAL) == nullptr)
-                  fprintf (stderr, "cmm: error: Cannot load library %s (CMM_LOAD)\n", item.c_str ());
+                  fprintf (stderr, "cmm: error: Cannot load library %s (--load)\n", item.c_str ());
                item = "";
             }
             else
@@ -676,7 +675,7 @@ void AsmModule::count_expr (CmmExpr * e)
       if (kind == assignExpr && is_value_type (b->left->item_type))
       {
          need = max2 (b->left->reg_count, b->right->reg_count) + 2;   // kopie: adresy a pomocny registr
-         if (needs_rt_copy (b->left->item_type)) fixed = CALLER;      // cm_copy, cm_set, ...
+         if (copy_is_call (b->left->item_type)) fixed = CALLER;      // (the copy or assignment function of the class)
       }
    }
    else if (kind == fieldExpr || kind == ptrFieldExpr)
@@ -873,8 +872,7 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
          if (qn->right != nullptr) e->item_decl = qn->right->item_decl;
    if ((kind == simpleName || kind == compoundName) && e->item_decl != nullptr && is_static_field (e->item_decl))
    {
-      Memory m; m.base = NO_REG; m.label = static_field_label (convSimpleDecl (e->item_decl));
-      a_lea (t, m);
+      a_lea_static (t, static_field_label (convSimpleDecl (e->item_decl)));
    }
    else if ((kind == simpleName || (kind == compoundName && cmm_lib_main != "")) && e->item_decl != nullptr && is_field (e->item_decl))
    {
@@ -892,8 +890,7 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
       CmmSimpleDecl * field = access_field (access);
       if (is_static_field (field))
       {
-         Memory m; m.base = NO_REG; m.label = static_field_label (field);
-         a_lea (t, m);
+         a_lea_static (t, static_field_label (field));
          return;
       }
       if (kind == ptrFieldExpr) gen (access->left, t, avail);
@@ -993,6 +990,11 @@ void AsmModule::gen_addr (CmmExpr * e, int t, int avail)
       // volani vracejici objekt (vychozi argument, : s (a + b)): adresa mista vysledku
       gen (e, t, avail);
    }
+   else if (kind == assignExpr && is_value_type (e->item_type))
+   {
+      // (a = b).f (), c = b = a with objects: the address of the target
+      gen (e, t, avail);
+   }
    else
    {
       fail ("Not an lvalue: " + kind_to_str (kind) + ", line " + IntToStr (e->src_line));
@@ -1084,27 +1086,25 @@ int AsmModule::scalar_size (CmmType * type)
    return 8;
 }
 
-/* ---- bit fields of classes of library headers ---- */
+/* ---- bit fields: of the classes of library headers and of the classes of the source with
+        the layout of the ABI (c_bit_field, cmm-classes.cc) ---- */
 
 CmmSimpleDecl * AsmModule::bit_field_of (CmmExpr * e)
 {
-   if (cmm_lib_main == "" || e == nullptr) return nullptr;
    while (e != nullptr && e->kind == subexprExpr) e = e->toSubexprExpr ()->param;
    if (e == nullptr) return nullptr;
    CmmSimpleDecl * field = nullptr;
    if (e->kind == simpleName && e->item_decl != nullptr && is_field (e->item_decl)) field = convSimpleDecl (e->item_decl);
    else if (e->kind == fieldExpr || e->kind == ptrFieldExpr) field = access_field (e->toAccessExpr (), false);
    if (field == nullptr || ! is_field (field)) return nullptr;
-   CmmClass * fc = member_class (field);
-   if (fc == nullptr || ! cmm_lib_file (fc->src_file)) return nullptr;
    long unit_off = 0, unit_size = 0, shift = 0, width = 0;
-   return cpp_lib_bit_field (field, unit_off, unit_size, shift, width) ? field : nullptr;
+   return c_bit_field (field, unit_off, unit_size, shift, width) ? field : nullptr;
 }
 
 void AsmModule::load_bits (int t, Memory m, CmmSimpleDecl * field)
 {
    long unit_off = 0, unit_size = 0, shift = 0, width = 0;
-   cpp_lib_bit_field (field, unit_off, unit_size, shift, width);
+   c_bit_field (field, unit_off, unit_size, shift, width);
    m.size = (int) unit_size;
    m.sign = false;
    a_load (t, m);
@@ -1115,10 +1115,23 @@ void AsmModule::load_bits (int t, Memory m, CmmSimpleDecl * field)
    else a_shr_ri (t, (int) (64 - width));
 }
 
+/* the value in r as the bit field keeps it: the value of f.a = 9 with unsigned a : 3 is 1 */
+void AsmModule::narrow_bits (int r, CmmSimpleDecl * field)
+{
+   long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+   c_bit_field (field, unit_off, unit_size, shift, width);
+   if (width <= 0 || width >= 64) return;
+   CmmType * type = field->item_type;
+   bool sign = ! is_unsigned_type (type) && ! is_bool_value (type) && strip_type (type) != nullptr && strip_type (type)->toEnum () == nullptr;
+   a_shift_ri (true, r, (int) (64 - width));
+   if (sign) a_shift_ri (false, r, (int) (64 - width));
+   else a_shr_ri (r, (int) (64 - width));
+}
+
 void AsmModule::store_bits (Memory m, int r, CmmSimpleDecl * field)
 {
    long unit_off = 0, unit_size = 0, shift = 0, width = 0;
-   cpp_lib_bit_field (field, unit_off, unit_size, shift, width);
+   c_bit_field (field, unit_off, unit_size, shift, width);
    if (m.base == r10 || m.base == r11 || r == r10) fail ("Bit field " + field->item_name + ": no register (asm)");
    m.size = (int) unit_size;
    m.sign = false;
@@ -1401,6 +1414,17 @@ void AsmModule::gen (CmmExpr * e, int t, int avail)
          if (CmmSubexprExpr * s = c->left->toSubexprExpr ())   // (value_t) d - typ z typedef
             if (s->param != nullptr && (s->ptr == nullptr || s->ptr->first == nullptr))
                to = spec_type (s->param);
+         // (I *) d of class D : A, I - as static_cast: the place of the second base (back: (D *) i)
+         if (long up = second_base_adj (to, c->right->item_type)) { add_base_adj (t, up); return; }
+         if (long down = second_base_adj (c->right->item_type, to))
+         {
+            int skip = new_label ();
+            a_test_rr (t, t);
+            a_jcc (C_E, skip);
+            a_op_ri (OP_SUB, t, down);
+            a_bind (skip);
+            return;
+         }
          if (is_real_type (c->right->item_type) || is_real_type (to))
          {
             convert (t, c->right->item_type, to);   // (int) d, (double) i, (float) d
@@ -1841,12 +1865,12 @@ void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
    CmmExpr * right = b->right;
    CmmType * type = left->item_type;
    if (type != nullptr && type->toReferenceDeclarator () != nullptr && is_value_type (type->toReferenceDeclarator ()->type_from))
-      type = type->toReferenceDeclarator ()->type_from;   // f () = x pro T & f () (operator []): objekt s popisem
+      type = type->toReferenceDeclarator ()->type_from;   // f () = x pro T & f () (operator []): spravovany objekt
    if (is_value_type (type))
    {
       // a = b: kopie polozek, vptr leve strany zustava
       if (kind != assignExpr) fail ("Unsupported operator for objects: " + kind_to_str (kind));
-      int pool = needs_rt_copy (type) ? (avail & CALLEE) : avail;   // adresy prezijou volani
+      int pool = copy_is_call (type) ? (avail & CALLEE) : avail;   // adresy prezijou volani
       int r1 = pick (avail, t);
       gen (right, r1, avail);                 // adresa zdroje
       a_push (r1); depth ++;
@@ -1858,7 +1882,7 @@ void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
       a_pop (r3); depth --;
       int tmp = pick (avail & ~ bit (r2) & ~ bit (r3));
       if (tmp < 0) fail ("No register available");
-      int d = desc_value (type);
+      bool d = value_is_managed (type);
       // --lib-headers: a class of the source with members of classes of C++ that have their
       // operators = (struct { QString name; ... }): those operators (code_src_assigns)
       int al = cmm_lib_main != "" && cmm_imacros != "" && ! is_cpp_class (complete_class (class_of_type (type))) ?
@@ -1874,18 +1898,29 @@ void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
          target.label = al;
          call_aligned (target);
          a_pop (r2); depth --;
-         set_vptr (r2, class_of_type (type), tmp);
       }
-      else if (d != 0)
+      else if (class_needs_assign (class_of_type (type)))
       {
-         // stara hodnota se uvolni; docasna hodnota (vysledek volani) se presune, jinak kopie
-         bool move = moves_from (right);
+         // a = b as C++: the assignment of the class (obj_assign_label); a result of a call on
+         // the right side is destroyed at the end of the expression, as any temporary
          { int r = rax; a_mov_rr (r, r2); } rt_arg ();
          { int r = rax; a_mov_rr (r, r3); } rt_arg ();
-         desc_arg (d);
-         rt_finish (move ? "cm_set" : "cm_copy_set", 3);
-         if (move) unlive_slot (right);
-         set_vptr (r2, class_of_type (type), tmp);
+         rt_label (obj_assign_label (class_of_type (type)), 2);
+      }
+      else if (d || (cmm_lib_main == "" && class_of_type (type) != nullptr && ! is_cpp_class (complete_class (class_of_type (type))) && has_vptr (class_of_type (type))))
+      {
+         // (an object without an operator = in any part: its bytes. The pointer to the table of
+         // virtual methods of the target stays - Base & r = derived; r = b; is still a Derived)
+         assign_range (r2, r3, 0, c_class_data_end (class_of_type (type)), class_of_type (type), tmp);
+      }
+      else if (class_of_type (type) != nullptr && ! is_cpp_class (complete_class (class_of_type (type))) &&
+               ! class_is_managed (class_of_type (type)) &&
+               c_class_data_end (class_of_type (type)) < class_size (class_of_type (type)))
+      {
+         // a plain object with padding at its end: a derived class may have members there
+         // (struct Mid : Base { char c; }; struct Deep : Mid { char d; }; - d in the padding
+         // of Mid; Mid & r = deep; r = m; wrote over d) - the bytes of its data only
+         assign_range (r2, r3, 0, c_class_data_end (class_of_type (type)), class_of_type (type), tmp);
       }
       else
          copy_value (r2, r3, type, tmp);
@@ -1954,6 +1989,7 @@ void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
       convert (rv, right->item_type, type);
       store_lv (mem, rv, type, left);
       if (t != rv) a_mov_rr (t, rv);
+      if (CmmSimpleDecl * bf = bit_field_of (left)) narrow_bits (t, bf);   // (the value of the assignment: the stored bits)
       return;
    }
 
@@ -2005,6 +2041,7 @@ void AsmModule::gen_assign (CmmBinaryExpr * b, int t, int avail)
       emit_op (kind, rx, rv, right, uns);
    store_lv (mem, rx, type, left);
    if (t != rx) a_mov_rr (t, rx);
+   if (CmmSimpleDecl * bf = bit_field_of (left)) narrow_bits (t, bf);
 }
 
 void AsmModule::gen_inc_dec (CmmExpr * e, int t, int avail)
@@ -2025,6 +2062,7 @@ void AsmModule::gen_inc_dec (CmmExpr * e, int t, int avail)
       a_op_ri (inc ? OP_ADD : OP_SUB, t, step);
       store_bits (mem, t, bf);
       if (post) a_op_ri (inc ? OP_SUB : OP_ADD, t, step);
+      else narrow_bits (t, bf);
       return;
    }
    mem.size = scalar_size (p->item_type);
@@ -2135,6 +2173,7 @@ bool AsmModule::lib_scalar_swap (CmmCallExpr * call, int t, int avail, bool emit
    of the second argument (T *), from the saved registers or from the stack of the caller */
 void AsmModule::gen_va (bool start, CmmCallExpr * call, int t, int avail)
 {
+   if (a_va_aapcs ()) { gen_va_aapcs (start, call, t, avail); return; }
    if (start)
    {
       if (va_save_off == 0) fail ("va_start in a function without ...");
@@ -2187,6 +2226,79 @@ void AsmModule::gen_va (bool start, CmmCallExpr * call, int t, int avail)
    a_bind (over);
    Memory ov = mem_reg (t); ov.offset = 8; ov.size = 8;
    a_load (x, ov);
+   a_op_mi (OP_ADD, ov, 8);
+   a_mov_rr (t, x);
+   a_bind (done);
+}
+
+/* va_list of AAPCS64 (ARM64): void * __stack, void * __gr_top, void * __vr_top, int __gr_offs,
+   int __vr_offs - over the same register save area (x0 .. x5 at 0 .. 40, d0 .. d7 at 48, 64, ..
+   160) and the arguments on the stack from [rbp + 16] (x6, x7 stored there by the start of the
+   function, then the stack of the caller): the general registers are 6 here, a va_arg of a
+   function of gcc reads the rest from __stack as the next ones. A va_list given to a function
+   of gcc (vsnprintf of libstdc++) is read by it, one of gcc is read by va_arg here. */
+void AsmModule::gen_va_aapcs (bool start, CmmCallExpr * call, int t, int avail)
+{
+   if (start)
+   {
+      if (va_save_off == 0) fail ("va_start in a function without ...");
+      Memory s = mem_reg (rbp); s.size = 8;
+      Memory o = mem_reg (rbp); o.offset = 16 + 8 * va_stack;
+      a_lea (t, o);
+      s.offset = va_struct_off;            // __stack
+      a_store (s, t);
+      Memory g = mem_reg (rbp); g.offset = va_save_off + 48;
+      a_lea (t, g);
+      s.offset = va_struct_off + 8;        // __gr_top
+      a_store (s, t);
+      Memory v = mem_reg (rbp); v.offset = va_save_off + 176;
+      a_lea (t, v);
+      s.offset = va_struct_off + 16;       // __vr_top
+      a_store (s, t);
+      s.size = 4;
+      a_mov_ri (t, 8 * va_gp - 48);
+      s.offset = va_struct_off + 24;       // __gr_offs
+      a_store (s, t);
+      a_mov_ri (t, 16 * va_fp - 128);
+      s.offset = va_struct_off + 28;       // __vr_offs
+      a_store (s, t);
+      Memory l = mem_reg (rbp); l.offset = va_struct_off;
+      a_lea (t, l);
+      return;
+   }
+   CmmItemSect * pl = call->param_list;
+   CmmExpr * ap = pl != nullptr && pl->first != nullptr ? pl->first->toExpr () : nullptr;
+   CmmExpr * te = ap != nullptr && ap->next != nullptr ? ap->next->toExpr () : nullptr;
+   if (ap == nullptr || te == nullptr || te->item_type == nullptr) fail ("va_arg: the argument or its type is missing");
+   CmmType * at = elem_type (te->item_type);
+   if (at == nullptr) fail ("va_arg: the type is not known");
+   bool real = is_real_type (at);
+   if (! real && (is_value_type (at) || is_object_type (at)) && ! is_pointer_type (at))
+      fail ("va_arg: an object by value is not supported (asm)");
+   count_expr (ap);
+   gen (ap, t, avail);   // t = the address of the va_list
+   int x = pick (avail & ~ bit (t), -1);
+   if (x < 0) fail ("No register available (va_arg)");
+   long field = real ? 28 : 24;       // __vr_offs / __gr_offs
+   long top = real ? 16 : 8;          // __vr_top / __gr_top
+   long step = real ? 16 : 8;
+   int over = new_label (), done = new_label ();
+   Memory f = mem_reg (t); f.offset = field; f.size = 4; f.sign = true;
+   a_load (x, f);                     // offs (negative: in the registers)
+   a_op_ri (OP_CMP, x, 0);
+   a_jcc (C_GE, over);
+   a_op_ri (OP_ADD, x, step);
+   a_store (f, x);
+   a_op_ri (OP_CMP, x, 0);
+   a_jcc (C_G, over);                 // (the last register was used before)
+   a_op_ri (OP_SUB, x, step);
+   Memory tp = mem_reg (t); tp.offset = top; tp.size = 8;
+   a_op_rm (OP_ADD, x, tp);           // top + offs
+   a_mov_rr (t, x);
+   a_jmp (done);
+   a_bind (over);
+   Memory ov = mem_reg (t); ov.offset = 0; ov.size = 8;
+   a_load (x, ov);                    // __stack
    a_op_mi (OP_ADD, ov, 8);
    a_mov_rr (t, x);
    a_bind (done);
@@ -2594,8 +2706,7 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
       {
          // (*f) (x) je totez co f (x)
          CmmExpr * fp = call->left;
-         while (fp->kind == subexprExpr || fp->kind == derefExpr)
-            fp = fp->kind == subexprExpr ? fp->toSubexprExpr ()->param : fp->toDerefExpr ()->param;
+         fp = called_pointer (fp);
          target.kind = CALL_POINTER;
          target.pointer = fp;
       }
@@ -2650,17 +2761,24 @@ void AsmModule::gen_call (CmmCallExpr * call, int t, int avail)
       ret.mode = SELF_LOC;
       ret.loc.mem = mem_reg (rbp);
       ret.loc.mem.offset = ret_slots [call];
+      // (T x = f (); - the result is made in the variable itself, direct_result)
+      bool direct = call == ret_direct_call;
+      if (direct) { ret.loc.mem.offset = ret_direct_off; ret_direct_call = nullptr; }
       emit_call (self, args, func, target, avail, &ret);
       a_lea (t, ret.loc.mem);
       CmmClass * rc = class_of_type (result_type (func));
-      if (rc != nullptr && is_cpp_class (rc))
+      if (direct)
+      {
+         // (the variable: destroyed at the end of its block, not at the end of the expression)
+      }
+      else if (rc != nullptr && is_cpp_class (rc))
       {
          cpp_live_add (ret_slots [call], complete_class (rc), 0);   // objekt C++ (QString f ()): destruktor na konci vyrazu
       }
-      else if (int d = desc_value (result_type (func)))
+      else if (value_is_managed (result_type (func)))
       {
-         // objekt s popisem: uvolni se na konci vyrazu, nepresune-li se (unlive_slot)
-         cpp_live_add (ret_slots [call], rc, d);
+         // a managed object: destroyed at the end of the expression unless it is moved (unlive_slot)
+         cpp_live_add (ret_slots [call], rc, 1);
       }
       return;
    }
@@ -2892,6 +3010,51 @@ void AsmModule::self_into (SelfArg & self, int r, int avail)
    (double: obraz z xmm0). fdecl - deklarace funkce (parametry - reference: adresa
    argumentu; typy parametru - prevody int <=> double) */
 /* an argument that is a pointer, moved to a base of its class (adj > 0); null stays null */
+/* --lib-headers: a pointer to a class of C++ converted to a pointer to its second base (QLayout *
+   for QLayoutItem *, D * for I * of class D : A, I): the place of the base in the object (0: no
+   change) */
+long AsmModule::second_base_adj (CmmType * to, CmmType * from)
+{
+   if (cmm_lib_main == "" || to == nullptr || from == nullptr || ! is_pointer_type (to) || ! is_pointer_type (from)) return 0;
+   CmmType * pto = strip_type (to);
+   CmmType * ato = strip_type (from);
+   pto = pto != nullptr && pto->toPointerDeclarator () != nullptr ? strip_type (pto->toPointerDeclarator ()->type_from) : nullptr;
+   ato = ato != nullptr && ato->toPointerDeclarator () != nullptr ? strip_type (ato->toPointerDeclarator ()->type_from) : nullptr;
+   CmmClass * pcl = pto != nullptr ? pto->toClass () : nullptr;
+   CmmClass * acl = ato != nullptr ? ato->toClass () : nullptr;
+   if (pcl == nullptr || acl == nullptr || ! is_cpp_class (pcl) || complete_class (pcl) == complete_class (acl)) return 0;
+   long off = cpp_base_offset (complete_class (acl), complete_class (pcl));
+   return off > 0 ? off : 0;
+}
+
+/* the same for the value of new D, which has no type (item_type): its class is that of new.
+   (A value with a type is moved by convert.) */
+long AsmModule::second_base_adj_expr (CmmType * to, CmmExpr * e)
+{
+   if (e == nullptr || e->item_type != nullptr) return 0;
+   while (e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr) e = e->toSubexprExpr ()->param;
+   CmmNewExpr * n = e->toNewExpr ();
+   if (cmm_lib_main == "" || n == nullptr || n->type1 == nullptr || to == nullptr || ! is_pointer_type (to)) return 0;
+   CmmClass * acl = new_class (n);
+   CmmType * pto = strip_type (to);
+   pto = pto != nullptr && pto->toPointerDeclarator () != nullptr ? strip_type (pto->toPointerDeclarator ()->type_from) : nullptr;
+   CmmClass * pcl = pto != nullptr ? pto->toClass () : nullptr;
+   if (pcl == nullptr || acl == nullptr || ! is_cpp_class (pcl) || complete_class (pcl) == complete_class (acl)) return 0;
+   long off = cpp_base_offset (complete_class (acl), complete_class (pcl));
+   return off > 0 ? off : 0;
+}
+
+/* r += adj, when r is not null */
+void AsmModule::add_base_adj (int r, long adj)
+{
+   if (adj <= 0) return;
+   int skip = new_label ();
+   a_test_rr (r, r);
+   a_jcc (C_E, skip);
+   a_op_ri (OP_ADD, r, adj);
+   a_bind (skip);
+}
+
 void AsmModule::gen_arg (CmmExpr * e, int r, int avail, long adj)
 {
    gen (e, r, avail);
@@ -3021,22 +3184,7 @@ void AsmModule::emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpl
       // a pointer to a class of C++ for a parameter that is a pointer to its second base
       // (removeWidgetRecursively (this, w) with QLayout * for QLayoutItem *): the place of the
       // base in the object is added. (The pointer was passed as it was.)
-      long adj = 0;
-      if (cmm_lib_main != "" && ! ref && ptype != nullptr && is_pointer_type (ptype) && args.get (i)->item_type != nullptr &&
-          is_pointer_type (args.get (i)->item_type))
-      {
-         CmmType * pto = strip_type (ptype);
-         CmmType * ato = strip_type (args.get (i)->item_type);
-         pto = pto != nullptr && pto->toPointerDeclarator () != nullptr ? strip_type (pto->toPointerDeclarator ()->type_from) : nullptr;
-         ato = ato != nullptr && ato->toPointerDeclarator () != nullptr ? strip_type (ato->toPointerDeclarator ()->type_from) : nullptr;
-         CmmClass * pcl = pto != nullptr ? pto->toClass () : nullptr;
-         CmmClass * acl = ato != nullptr ? ato->toClass () : nullptr;
-         if (pcl != nullptr && acl != nullptr && is_cpp_class (pcl) && complete_class (pcl) != complete_class (acl))
-         {
-            long off = cpp_base_offset (complete_class (acl), complete_class (pcl));
-            if (off > 0) adj = off;
-         }
-      }
+      long adj = ref ? 0 : second_base_adj (ptype, args.get (i)->item_type);
       // a method of a class of the source that overrides a virtual method of a class of C++
       // (bool nodeNameEquals (NodePtr node, ...) of QStyleSheetStyleSelector): a small object by
       // value is in a register, as the callers through the virtual table give it
@@ -3218,6 +3366,7 @@ void AsmModule::emit_call (SelfArg & self, Sequence <CmmExpr *> & args, CmmSimpl
 
    a_mov_ri (rax, nxmm); // al = pocet argumentu v registrech xmm (printf, ...)
    a_call_args (nstack);
+   a_call_sret (ret != nullptr);
 
    switch (target.kind)
    {

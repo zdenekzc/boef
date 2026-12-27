@@ -1,0 +1,14 @@
+struct S { long a, b, c; S (); S (const S & o); ~S (); };
+S make (long x, long y);
+S make8 (long p1, long p2, long p3, long p4, long p5, long p6, long p7, long p8);
+struct T { long base; S get (long k) const; };
+S cmm_make (long x, long y, long z, long w, long v, long u, long t);
+S make10 (long p1, long p2, long p3, long p4, long p5, long p6, long p7, long p8, long p9, long p10);
+S cmm_make10 (long p1, long p2, long p3, long p4, long p5, long p6, long p7, long p8, long p9, long p10);
+long total ();
+long total10 ();
+struct A { long a; virtual ~A (); virtual long fa (); };
+struct I { long i; virtual ~I (); virtual S get2 (long k); };
+struct D : public A, public I { long d; D (); S get2 (long k); };
+I * make_d ();
+long call_get2 (I * p, long k);

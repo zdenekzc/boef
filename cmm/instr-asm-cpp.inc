@@ -140,7 +140,7 @@ long AsmModule::cpp_expr_bytes (CmmBasic * e)
 /* --lib-headers: the temporary objects of the arguments of a function or a constructor of the
    compiled source with parameters const T &, T a class of the library - an argument of another
    type is converted by a constructor of T (cpp_arg_addr): the size of T for every such parameter */
-long AsmModule::cpp_ref_param_bytes (CmmSimpleDecl * f)
+long AsmModule::cpp_ref_param_bytes (CmmSimpleDecl * f, bool values)
 {
    long total = 0;
    CmmItemSect * plist = f != nullptr && cmm_lib_main != "" ? params_of (f) : nullptr;
@@ -149,7 +149,10 @@ long AsmModule::cpp_ref_param_bytes (CmmSimpleDecl * f)
          if (CmmSimpleDecl * pd = p->toSimpleDecl ())
          {
             CmmClass * pc = class_of_type (pd->item_type);
-            if (pc != nullptr && is_cpp_class (pc) && is_ref_decl (pd))
+            // (values: also a parameter by value - Item (string t) called as Item (s): the copy
+            //  of s the constructor gets; the arguments of a T x (args) are not a call the
+            //  walk of the expressions sees)
+            if (pc != nullptr && is_cpp_class (pc) && (is_ref_decl (pd) || (values && ! is_pointer_type (pd->item_type))))
                total = total + cpp_class_bytes (complete_class (pc)) + 16;
          }
    return total;
@@ -165,7 +168,7 @@ long AsmModule::cpp_ctor_param_bytes (CmmClass * cls)
    constructors (cls, ctors);
    for (int i = 0; i < ctors.size (); i++)
    {
-      long b = cpp_ref_param_bytes (ctors.get (i));
+      long b = cpp_ref_param_bytes (ctors.get (i), true);
       if (b > best) best = b;
    }
    return best;
@@ -178,6 +181,13 @@ long AsmModule::cpp_stat_bytes (CmmItem * stat)
    if (CmmSimpleDecl * sd = stat->toSimpleDecl ())
       if (sd->construction_list.size () > 0 && ! sd->is_function)
          total = total + cpp_ctor_param_bytes (class_of_type (sd->item_type));   // T x (Qt::black, ...) of a class of the source
+   // a hidden variable of the lowering (return Item (s + "!"); => Item cm_tN (s + "!");): its
+   // arguments are only in construction_list, which is not a part of the tree the walk above
+   // goes over (the arguments of a declaration of the source are)
+   if (CmmSimpleDecl * sd = stat->toSimpleDecl ())
+      if (! sd->is_function && sd->item_name.substr (0, 3) == "cm_")
+         for (int i = 0; i < sd->construction_list.size (); i++)
+            total = total + cpp_expr_bytes (sd->construction_list.get (i));
    // lokalni objekty trid C++: konstruktor a jeho argumenty (T x = "text")
    if (CmmSimpleDecl * d = stat->toSimpleDecl ())
    {
@@ -340,7 +350,7 @@ void AsmModule::cpp_live_add (long off, CmmClass * cls, int desc)
    }
    cpp_live_off.add (off);
    cpp_live_cls.add (cls);
-   cpp_live_desc.add (desc);
+   cpp_live_managed.add (desc);
    cpp_live_flag.add (flag);
 }
 
@@ -379,12 +389,10 @@ void AsmModule::cpp_full_end (int mark, bool keep_result)
          a_jcc (C_E, skip);
          a_store_imm (fm, 0);
       }
-      if (cpp_live_desc [i] != 0)
+      if (cpp_live_managed [i] != 0)
       {
          // vysledek volani (objekt C--), ktery se nepresunul: cm_drop
-         { int r = rax; a_lea (r, m); } rt_arg ();
-         desc_arg (cpp_live_desc [i]);
-         rt_finish ("cm_drop", 2);
+         obj_drop (m, cpp_live_cls [i]);
       }
       else if (cpp_live_cls [i] != nullptr && ! is_cpp_class (complete_class (cpp_live_cls [i])))
       {
@@ -406,31 +414,29 @@ void AsmModule::cpp_full_end (int mark, bool keep_result)
    {
       cpp_live_off.pop ();
       cpp_live_cls.pop ();
-      cpp_live_desc.pop ();
+      cpp_live_managed.pop ();
       cpp_live_flag.pop ();
    }
 }
 
-/* konec deklarace: jen nepresunute vysledky volani s popisem cm_Type (objekty C--)
+/* konec deklarace: jen nepresunute vysledky volani - spravovane objekty (tridy zdroje)
    - cm_drop; docasne objekty C++ zustanou (rusi je cpp_local) */
 void AsmModule::cpp_full_end_desc (int mark)
 {
    int keep = mark;
    for (int i = mark; i < cpp_live_off.size (); i++)
    {
-      if (cpp_live_desc [i] != 0)
+      if (cpp_live_managed [i] != 0)
       {
          if (cpp_live_flag [i] != 0)
             fail ("Conditional object result in a declaration is not supported (asm)");
          Memory m = cpp_frame (cpp_live_off [i]);
-         { int r = rax; a_lea (r, m); } rt_arg ();
-         desc_arg (cpp_live_desc [i]);
-         rt_finish ("cm_drop", 2);
+         obj_drop (m, cpp_live_cls [i]);
          continue;
       }
       cpp_live_off [keep] = cpp_live_off [i];
       cpp_live_cls [keep] = cpp_live_cls [i];
-      cpp_live_desc [keep] = cpp_live_desc [i];
+      cpp_live_managed [keep] = cpp_live_managed [i];
       cpp_live_flag [keep] = cpp_live_flag [i];
       keep ++;
    }
@@ -438,7 +444,7 @@ void AsmModule::cpp_full_end_desc (int mark)
    {
       cpp_live_off.pop ();
       cpp_live_cls.pop ();
-      cpp_live_desc.pop ();
+      cpp_live_managed.pop ();
       cpp_live_flag.pop ();
    }
 }
@@ -450,7 +456,7 @@ void AsmModule::cpp_classify_fields (CmmClass * cls, long base, bool has_int [2]
 {
    cls = complete_class (cls);
    if (cls == nullptr || cls->members == nullptr || depth > 20) return;
-   LibLayout * l = cmm_lib_file (cls->src_file) ? cpp_lib_layout (cls) : nullptr;
+   LibLayout * l = cpp_header_kind (cls) ? cpp_lib_layout (cls) : nullptr;
    if (l != nullptr)
       for (int i = 0; i < l->bases.size (); i ++)
          cpp_classify_fields (l->bases.get (i), base + l->base_offsets.get (i), has_int, has_real, depth + 1);
@@ -618,6 +624,7 @@ void AsmModule::cpp_call_node (CppNode * n, long self_off, int avail)
 
    int nxmm = 0;
    int drop = cpp_load_args (kinds, nxmm);   // registry, argumenty na zasobniku, zarovnani
+   a_call_sret (sret);
    if (n->varargs) a_mov_ri (rax, nxmm);
    if (n->vindex >= 0)
    {
@@ -638,6 +645,8 @@ void AsmModule::cpp_call_node (CppNode * n, long self_off, int avail)
    }
    else
       cpp_call_symbol (n->symbol);
+   a_call_args (0);   // (no call: a copy of the bytes)
+   a_call_sret (false);
    a_op_ri (OP_ADD, rsp, 8 * drop);
    depth -= drop;
 
@@ -760,6 +769,7 @@ int AsmModule::cpp_load_args (Sequence <int> & kinds, int & nxmm)
       }
       else if (regs [i] >= 0) a_load (regs [i], src);
    }
+   a_call_args (nstack);   // (ARM64, RISC-V: the arguments 7, 8 to registers at the call)
    return n + below;
 }
 
@@ -910,10 +920,76 @@ void AsmModule::cpp_local (CmmSimpleDecl * decl)
    CmmExpr * value = simple_init (decl);
    if (value != nullptr) count_expr (value);
    int mark = cpp_full_begin ();
+   // std::string t = text (5); with a function of the source: the result is made in the variable
+   // (it was made in a place of the frame, copied by the copy constructor and destroyed)
+   if (cons.size () == 0 && ! v->global)
+      if (CmmCallExpr * dc = direct_result (value, cls))
+      {
+         ret_direct_call = dc;
+         ret_direct_off = off;
+         gen (value, rax, ALL_REGS);
+         if (ret_direct_call != nullptr) fail ("Internal error: the result of the call was not made in the variable " + decl->item_name + " (asm)");
+         cpp_full_end (mark, false);
+         return;
+      }
    CppNode * plan = cpp_plan_init (cls, value, cons);
    plan->offset = off;              // cil: promenna (konstruktor, sret, trivialni vysledek)
    cpp_exec (plan, ALL_REGS);
    cpp_full_end (mark, false);   // destruktor (D1): CmmDestroyStat (lower-lifetime.cc)
+}
+
+/* The local object that every return of the function gives (nrvo_decl, nrvo_scan): it is made
+   in the place of the result - the variable holds the address that the caller gave, as a
+   reference does. A constructor is called for that address, a function that returns the
+   object gets it as the place of its result; any other value is made in the frame and its
+   bytes are moved (as cpp_return does with such a value). */
+void AsmModule::cpp_local_result (CmmSimpleDecl * decl)
+{
+   CmmClass * cls = complete_class (class_of_type (decl->item_type));
+   AsmVar * v = var_of (decl);
+   if (ret_var == nullptr || v == nullptr || ! v->is_ref || v->global) fail ("Internal error: the variable " + decl->item_name + " in the place of the result (asm)");
+   Sequence <CmmExpr *> cons;
+   for (int i = 0; i < decl->construction_list.size (); i++)
+   {
+      cons.add (decl->construction_list.get (i));
+      count_expr (decl->construction_list.get (i));
+   }
+   CmmExpr * value = simple_init (decl);
+   if (value != nullptr) count_expr (value);
+   int mark = cpp_full_begin ();
+   Memory rm = var_mem (ret_var);
+   a_load (rax, rm);
+   Memory sm = mem_reg (rbp);
+   sm.offset = v->offset;
+   a_store (sm, rax);
+   CppNode * plan = cpp_plan_init (cls, value, cons);
+   if (plan->kind == CN_CTOR && plan->symbol != "" && plan->self == nullptr)
+   {
+      long save_ptr = cpp_self_ptr;
+      cpp_self_ptr = v->offset;
+      cpp_call_node (plan, cpp_ptr_off, ALL_REGS);
+      cpp_self_ptr = save_ptr;
+   }
+   else if (plan->kind == CN_CALL && plan->res == CR_SRET)
+   {
+      cpp_sret_ptr = v->offset;
+      cpp_call_node (plan, cpp_none_off, ALL_REGS);
+      cpp_sret_ptr = 0;
+   }
+   else
+   {
+      long tmp = cpp_alloc_temp (cls);
+      plan->offset = tmp;
+      cpp_exec (plan, ALL_REGS);
+      Memory src = cpp_frame (tmp);
+      a_lea (rsi, src);
+      Memory dm = mem_reg (rbp);
+      dm.offset = v->offset;
+      a_load (rdi, dm);
+      copy_object (rdi, rsi, cpp_class_exact (cls), r11);
+   }
+   cpp_full_end (mark, false);
+   nrvo_made = true;
 }
 
 /* globalni objekt tridy C++ (zacatek main): konstrukce do docasneho mista v ramci
@@ -1004,6 +1080,7 @@ long AsmModule::global_arrays_bytes ()
 CmmClass * AsmModule::static_object_array (CmmSimpleDecl * d)
 {
    if (cmm_lib_main == "" || d == nullptr || d->is_function || ! is_static_decl (d) || is_ref_decl (d)) return nullptr;
+   if (c_float_abi ()) return nullptr;   // a source of C: no objects of C++ (constant data)
    if (d->init == nullptr || d->init->value == nullptr || d->init->value->toInitList () == nullptr) return nullptr;
    long long acount = 0;
    CmmClass * ac = cpp_array_class (d->item_type, acount);
@@ -1075,7 +1152,7 @@ void AsmModule::init_object_array (CmmSimpleDecl * d)
          count_expr (value);
          Sequence <CmmExpr *> none;
          ObjLoc loc;
-         loc.mem = var_mem (var_of (d));
+         loc.mem = var_mem (own_var (d));
          loc.mem.offset += k * es;
          int mark = cpp_full_begin ();
          CppNode * plan = cpp_plan_init (ac, value, none);
@@ -1103,7 +1180,7 @@ void AsmModule::init_object_array (CmmSimpleDecl * d)
          {
             Sequence <CmmExpr *> none;
             ObjLoc loc;
-            loc.mem = var_mem (var_of (d));
+            loc.mem = var_mem (own_var (d));
             loc.mem.offset += k * es;
             int mark = cpp_full_begin ();
             CppNode * plan = cpp_plan_init (ac, nullptr, none);
@@ -1271,6 +1348,7 @@ bool AsmModule::cpp_new (CmmNewExpr * n, int t, int avail)
    if (plan->symbol != "") cpp_call_symbol (plan->symbol);
    else if (plan->args.size () == 1) copy_object (rdi, rsi, cpp_class_exact (cls), r11);
    else if (plan->args.size () > 1) fail ("new: no constructor of " + cls->item_name + " for these arguments");
+   a_call_args (0);
    a_op_ri (OP_ADD, rsp, 8 * drop);
    depth -= drop;
    a_pop (rax); depth --;
@@ -1597,7 +1675,7 @@ void AsmModule::cpp_derived_thunks (CmmClass * cls)
             bool sret = cpp_result_hidden (m);   // this az v rsi
             int l = cpp_thunk_label (cls->item_name + "_cm_b" + IntToStr (so [k]) + "_" + m->item_name);
             a_func_begin (l, label_text [l]);
-            a_op_ri (OP_SUB, sret ? rsi : rdi, so [k]);
+            a_op_ri (OP_SUB, sret && ! a_sret_in_x8 () ? rsi : rdi, so [k]);   // (ARM64: this stays in x0)
             a_jmp (method_label (cls, m));
          }
    if (cpp_class_attr (base, "dtor_vindex") == "") { func_local = save; return; }
@@ -1624,6 +1702,19 @@ bool AsmModule::cpp_return (CmmExpr * e, CmmItemSect * cleanup)
    CmmClass * rc = class_of_type (cur_result);
    if (rc == nullptr || ! is_cpp_class (rc)) return false;
    rc = complete_class (rc);
+   // return s; with the local object that is made in the place of the result (nrvo_decl):
+   // nothing to copy, the other variables are destroyed
+   CmmSimpleDecl * named = moved_result_decl (e);
+   if (nrvo_decl != nullptr)
+   {
+      if (named != nrvo_decl || ! nrvo_made || ret_var == nullptr)
+         fail ("Internal error: a return that does not give the variable " + nrvo_decl->item_name + " made in the place of the result (asm)");
+      run_cleanup (cleanup);   // CmmReturnCleanStat (lower-lifetime.cc), without the variable
+      Memory nm = var_mem (ret_var);
+      a_load (rax, nm);
+      a_jmp (ret_label);
+      return true;
+   }
    count_expr (e);
    int mark = cpp_full_begin ();
    long tmp = cpp_alloc_temp (rc);
@@ -1693,6 +1784,16 @@ bool AsmModule::cpp_return (CmmExpr * e, CmmItemSect * cleanup)
          Memory src2 = cpp_frame (tmp + 8);
          a_load (rdx, src2);
       }
+   }
+   // (return s; of a local object that is not made in the place of the result - another return
+   //  gives another value: it was copied, and it is destroyed here - the lifetime left it out)
+   if (named != nullptr)
+   {
+      a_mov_rr (r13, rax);
+      if (rparts > 1) a_mov_rr (r14, rdx);
+      destroy_local (named);
+      a_mov_rr (rax, r13);
+      if (rparts > 1) a_mov_rr (rdx, r14);
    }
    if (cleanup != nullptr && cleanup->first != nullptr)
    {
@@ -2232,7 +2333,7 @@ void AsmModule::code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym,
                load_this (rcx);
                Memory m = mem_reg (rcx); m.offset = loc.off;
                long bo = 0, bs = 0, bsh = 0, bw = 0;
-               if (cpp_lib_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
+               if (c_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
                else store (m, rax, field->item_type);
             }
             else if (args.size () == 0 && ! is_aggregate (field->item_type))
@@ -2242,7 +2343,7 @@ void AsmModule::code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym,
                load_this (rcx);
                Memory m = mem_reg (rcx); m.offset = loc.off;
                long bo = 0, bs = 0, bsh = 0, bw = 0;
-               if (cpp_lib_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
+               if (c_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
                else store (m, rax, field->item_type);
             }
             else if (field->item_type != nullptr && field->item_type->toArrayDeclarator () != nullptr && (args.size () > 0 || found) &&
@@ -2325,7 +2426,7 @@ void AsmModule::code_lib_ctor (CmmClass * cls, CmmSimpleDecl * defn, string sym,
             Memory pm = mem_reg (rcx);
             pm.offset = base + field_offset (part);
             long bo = 0, bs = 0, bsh = 0, bw = 0;
-            if (cpp_lib_bit_field (part, bo, bs, bsh, bw)) store_bits (pm, rax, part);
+            if (c_bit_field (part, bo, bs, bsh, bw)) store_bits (pm, rax, part);
             else store (pm, rax, part->item_type);
          }
          continue;
@@ -2484,7 +2585,7 @@ int AsmModule::lib_tables_of (CmmClass * cls)
    if (lib_tables_state.contains (cls)) return lib_tables_state.get (cls);
    int state = 0;
    string vt = cpp_lib_vtable_symbol (cls);
-   LibLayout * l = cls->members != nullptr && cmm_lib_file (cls->src_file) && vt.length () > 4 ? cpp_lib_layout (cls) : nullptr;
+   LibLayout * l = cls->members != nullptr && cpp_header_kind (cls) && vt.length () > 4 ? cpp_lib_layout (cls) : nullptr;
    if (l != nullptr && l->state == LL_OK && ! l->is_union)
    {
       if (! l->polymorphic) state = 3;
@@ -2566,7 +2667,7 @@ void AsmModule::code_lib_thunks (Sequence <LibThunk *> & thunks)
       int tl = named_label (th->symbol, true);
       lib_symbol_labels.store (th->symbol, tl);
       a_func_begin (tl, label_text [tl]);
-      a_op_ri (OP_SUB, sret ? rsi : rdi, th->delta);
+      a_op_ri (OP_SUB, sret && ! a_sret_in_x8 () ? rsi : rdi, th->delta);   // (ARM64: this stays in x0)
       lib_lazy_use (th->target);
       a_jmp (lib_symbol_labels.get (th->target));
    }
@@ -2577,16 +2678,27 @@ void AsmModule::code_lib_thunks (Sequence <LibThunk *> & thunks)
 void AsmModule::code_lib_tables ()
 {
    // the classes with methods defined in this unit: the thunks of these methods (a table of
-   // another object names them), and the tables when the key function is among them
-   for (int i = 0; i < cpp_classes.size (); i ++)
+   // another object names them), and the tables when the key function is among them.
+   // (code_program calls this in a loop until nothing is pending - thousands of rounds with the
+   // headers of Qt and --lib-inline: the classes are looked for once, not in every round)
+   if (! lib_here_scanned)
    {
-      CmmClass * cls = complete_class (cpp_classes [i]);
-      if (cls == nullptr || cls->members == nullptr || ! cmm_lib_file (cls->src_file)) continue;
-      bool here = false;
-      for (int k = 0; k < cls->implementation_list.size () && ! here; k ++)
-         here = cls->implementation_list.get (k)->body != nullptr && ! cmm_lib_file (cls->implementation_list.get (k)->src_file);
-      LibLayout * l = here ? cpp_lib_layout (cls) : nullptr;
-      if (l == nullptr || l->state != LL_OK || ! l->polymorphic) continue;
+      lib_here_scanned = true;
+      for (int i = 0; i < cpp_classes.size (); i ++)
+      {
+         CmmClass * cls = complete_class (cpp_classes [i]);
+         if (cls == nullptr || cls->members == nullptr || ! cpp_header_kind (cls)) continue;
+         bool here = false;
+         for (int k = 0; k < cls->implementation_list.size () && ! here; k ++)
+            here = cls->implementation_list.get (k)->body != nullptr && ! cmm_lib_file (cls->implementation_list.get (k)->src_file);
+         LibLayout * l = here ? cpp_lib_layout (cls) : nullptr;
+         if (l == nullptr || l->state != LL_OK || ! l->polymorphic) continue;
+         lib_here_classes.add (cls);
+      }
+   }
+   for (int i = 0; i < lib_here_classes.size (); i ++)
+   {
+      CmmClass * cls = lib_here_classes.get (i);
       Sequence <LibVtItem *> items;
       Sequence <LibThunk *> thunks;
       bool implicit = false;
@@ -2751,7 +2863,7 @@ void AsmModule::lib_implicit_dtor (CmmClass * cls)
    Sequence <string> symbols;
    Sequence <CmmClass *> classes;
    LibLayout * l = cpp_lib_layout (cls);
-   bool refused = cpp_dtor (cls) != nullptr || ! cmm_lib_file (cls->src_file) || ! implicit_dtor_parts (cls, offsets, symbols, classes);
+   bool refused = cpp_dtor (cls) != nullptr || ! cpp_header_kind (cls) || ! implicit_dtor_parts (cls, offsets, symbols, classes);
    // an instance of a class template: not with a class of the C++ standard library inside
    // (Dictionary <int, Edit *> with a std::map: cmm has only its replacement declaration), not
    // with a class defined in the source as an argument (left to the compiler of the library)
@@ -2940,7 +3052,7 @@ void AsmModule::lib_implicit_ctor (CmmClass * cls)
    Sequence <long> base_offsets, offsets;
    Sequence <string> base_symbols, symbols;
    LibLayout * l = cpp_lib_layout (cls);
-   bool ok = cmm_lib_file (cls->src_file) && implicit_ctor_parts (cls, base_offsets, base_symbols, offsets, symbols);
+   bool ok = cpp_header_kind (cls) && implicit_ctor_parts (cls, base_offsets, base_symbols, offsets, symbols);
    if (ok && cmm_lib_inst_name.contains (cls))   // (an instance of a class template: as its implicit destructor)
    {
       if (lib_local_class_symbol (sym)) ok = false;
@@ -2951,6 +3063,11 @@ void AsmModule::lib_implicit_ctor (CmmClass * cls)
    }
    // (the tables of the class: written by this unit, or by the object with its key function)
    if (ok && l->polymorphic && (cpp_lib_vtable_symbol (cls).length () <= 4 || cpp_lib_vtable_bytes (cls) < 0)) ok = false;
+   // an object with a value written in the class (string lang = ""; of CmmSwitches): the
+   // constructor is made as one declared with an empty body, T () { } - code_lib_ctor stores
+   // the values of the members (lib_field_args)
+   bool by_body = false;
+   if (! ok && implicit_ctor_valued (cls)) { ok = true; by_body = true; }
    if (! ok)
    {
       implicit_ctor_refused.store (cls, true);
@@ -2958,7 +3075,29 @@ void AsmModule::lib_implicit_ctor (CmmClass * cls)
    }
    lib_symbol_labels.store (sym, named_label (sym, true));
    lib_symbol_labels.store (sym2, named_label (sym2, true));
+   if (by_body) implicit_ctor_body.store (cls, true);
    implicit_ctor_pending.add (cls);
+}
+
+/* a class of a header of the program without a declared constructor and with a member that is
+   an object with a value written in the class - the only thing implicit_ctor_parts cannot do
+   with constants and symbols */
+bool AsmModule::implicit_ctor_valued (CmmClass * cls)
+{
+   LibLayout * l = cpp_lib_layout (cls);
+   if (! cpp_header_kind (cls) || cmm_lib_inst_name.contains (cls) || cls->members == nullptr) return false;
+   if (l == nullptr || l->state != LL_OK || l->is_union) return false;
+   if (l->polymorphic && (cpp_lib_vtable_symbol (cls).length () <= 4 || cpp_lib_vtable_bytes (cls) < 0)) return false;
+   bool valued = false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * field = item->toSimpleDecl ())
+         if (is_field (field))
+         {
+            if (is_ref_decl (field) || cmm_lib_special.contains (field)) return false;
+            if (field->init != nullptr && class_of_type (field->item_type) != nullptr && is_cpp_class (complete_class (class_of_type (field->item_type))))
+               valued = true;
+         }
+   return valued;
 }
 
 void AsmModule::code_implicit_ctors ()
@@ -2966,6 +3105,23 @@ void AsmModule::code_implicit_ctors ()
    while (implicit_ctor_done < implicit_ctor_pending.size ())   // (the list can grow)
    {
       CmmClass * cls = implicit_ctor_pending.get (implicit_ctor_done ++);
+      if (implicit_ctor_body.contains (cls))
+      {
+         // T () { } - a declaration made here, not a part of the class
+         CmmConstructorDecl * defn = new CmmConstructorDecl;
+         defn->kind = constructorDecl;
+         defn->item_name = cls->item_name;
+         defn->is_function = true;
+         defn->is_constructor = true;
+         defn->src_file = cls->src_file; defn->src_line = cls->src_line; defn->src_col = cls->src_col;
+         CmmCompoundStat * body = new CmmCompoundStat;
+         body->body = new CmmItemSect;
+         body->src_file = cls->src_file; body->src_line = cls->src_line; body->src_col = cls->src_col;
+         defn->body = body;
+         code_lib_ctor (cls, defn, cpp_special_symbol (cls, "C1Ev"), true);
+         func_weak = false;
+         continue;
+      }
       Sequence <long> base_offsets, offsets;
       Sequence <string> base_symbols, symbols;
       implicit_ctor_parts (cls, base_offsets, base_symbols, offsets, symbols);
@@ -3019,7 +3175,7 @@ void AsmModule::code_implicit_ctors ()
                   Memory m = mem_reg (r13);
                   m.offset = l->field_offsets.contains (field) ? l->field_offsets.get (field) : field_offset (field);
                   long bo = 0, bs = 0, bsh = 0, bw = 0;
-                  if (cpp_lib_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
+                  if (c_bit_field (field, bo, bs, bsh, bw)) store_bits (m, rax, field);
                   else store (m, rax, field->item_type);
                }
       func_epilogue ();
@@ -3113,7 +3269,7 @@ void AsmModule::code_lib_lazy ()
                lib_failed_symbols.store (lf->item_name, true);
                if (func_labels.contains (lf->item_name)) labels.add (func_labels.get (lf->item_name));
             }
-            else { late_coded_set.store (lf, false); late_coded --; }
+            else { late_coded_set.store (lf, false); late_coded --; late_retry = true; }
          }
          late_current = nullptr;
          if (! a_code_rollback (mark, labels)) fail ("Function of a header cannot be compiled: " + last_error_msg);

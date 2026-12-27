@@ -23,7 +23,7 @@ OUT=$TOP/_build/test/qt4-lib
 host_probe $OUT/predef.h
 QT_SYS=""
 for d in $(pkg-config --cflags-only-I QtCore QtGui | sed 's/-I//g'); do QT_SYS="$QT_SYS -isystem $d"; done
-RUN="$CMM --lib-headers --lib-inline --mangle=itanium -imacros $OUT/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_SYS $STD -I $TOP/cminirt -isystem $TOP/tests/qt4-lib/inc"   # (inc: headers of the tests, as headers of a library)
+RUN="$CMM --lib-headers --lib-inline -imacros $OUT/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_SYS $STD -I $TOP/cminirt -isystem $TOP/tests/qt4-lib/inc"   # (inc: headers of the tests, as headers of a library)
 $RUN --pasm $OUT/cminirt.asm $TOP/cminirt/cminirt.c > $OUT/cminirt.log 2>&1
 [ -f $OUT/cminirt.o ] || { echo "  FAIL  cminirt.c: $(grep -a -m1 ' error: \|^error: ' $OUT/cminirt.log | cut -c1-110)"; exit 1; }
 

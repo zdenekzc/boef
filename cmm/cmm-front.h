@@ -11,8 +11,9 @@ string plain_header (string sys_dir);   // lib/cmm-containers.h vedle include/
 string read_source (string name);
 CmmInitCompiler * new_parser (Sequence <string> & incl_dirs, Sequence <string> & defines, string sys_dir);
 void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequence <string> & defines, string sys_dir);
+void parser_forced_includes (CmmInitCompiler * parser);   // -include FILE
 
-/* text programu inp_name (jednotka, sablony, for ( : ), vyjimky, --plain-classes) => deklarace */
+/* text programu inp_name (jednotka, sablony, for ( : ), vyjimky) => deklarace */
 CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequence <string> & defines,
                                 string sys_dir, string inp_name, bool basic);
 

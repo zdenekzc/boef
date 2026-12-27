@@ -3,7 +3,7 @@
    Rozhodnuti (vyber pretizeni, konverze, sret, vtable) dela spolecna cast cpp-common.cc
    - plan volani (CppNode), stejny jako pro instr-asm-cpp.inc a llvm-ir-cpp.inc;
    interpret ho vykona pres libffi:
-     - funkce C++ podle symbolu (asm_extern_symbol - knihovny z CMM_LOAD), virtualni
+     - funkce C++ podle symbolu (asm_extern_symbol - knihovny z --load), virtualni
        metoda z vtable objektu (vindex), typy argumentu a vysledku podle deklarace
        (int 4 bajty, bool 1 bajt, double, trivialni objekt hodnotou jako struktura),
      - netrivialni vysledek (QString) - skryty prvni argument (sret),
@@ -223,7 +223,7 @@ value_t Basic::cpp_own_result (CmmSimpleDecl * func, value_t r)
 static void cpp_call_ptrs (string symbol, void * fn, int n, char * a0, char * a1)
 {
    if (fn == nullptr) fn = asm_extern_symbol (symbol);
-   if (fn == nullptr) error ("Unknown C++ function " + symbol + " (basic, CMM_LOAD?)");
+   if (fn == nullptr) error ("Unknown C++ function " + symbol + " (basic, --load?)");
    ffi_type * types [2];
    void * values [2];
    types [0] = &ffi_type_pointer;
@@ -270,7 +270,7 @@ void Basic::cpp_dtor_at (CmmClass * cls, char * obj)
    call.class_name = cls->item_name.c_str ();
    call.object = obj;
    if (qt_dispatch (call) != nullptr) return;
-   if (dtor != nullptr) fail ("Unknown C++ function " + symbol + " (CMM_LOAD?)");
+   if (dtor != nullptr) fail ("Unknown C++ function " + symbol + " (--load?)");
 }
 
 /* kopie objektu tridy C++ do neinicializovaneho mista (kopirovaci konstruktor) */
@@ -282,7 +282,7 @@ void Basic::cpp_copy_object (char * dst, char * src, CmmClass * cls)
       memmove (dst, src, cpp_class_bytes (cls));
       return;
    }
-   string copy = attr_value (cls->attr, "copy");
+   string copy = cpp_copy_symbol (cls, false);   // (a class of a library header: the symbol is computed)
    void * fn = copy != "" ? asm_extern_symbol (copy) : nullptr;
    if (fn != nullptr) { cpp_call_ptrs (copy, fn, 2, dst, src); return; }
 
@@ -318,6 +318,16 @@ void Basic::cpp_delete_object (CmmClass * cls, char * obj)
       void * * vt = nullptr;
       memcpy (&vt, obj, sizeof (void * *));
       cpp_call_ptrs ("D0", vt [k + 1], 1, obj, nullptr);
+      return;
+   }
+   // a class found among the linked symbols (comp-foreign.cc): no index of the destructor in
+   // the virtual table - the destructor of the class the object itself names
+   if (cpp_class_attr (cls, "foreign") != "" || find_attr (cls->attr, "foreign") != nullptr)
+   {
+      char * whole = obj;
+      void * fn = foreign_deleter (obj, whole);
+      if (fn == nullptr) fail ("delete of an object of the class " + cls->item_name + ": its destructor is not among the linked symbols");
+      cpp_call_ptrs ("D0", fn, 1, whole, nullptr);
       return;
    }
    cpp_dtor_at (cls, obj);
@@ -535,7 +545,7 @@ value_t Basic::cpp_call (CppNode * n, char * self, char * target, bool raw_ref)
 
    if (! qt_called)
    {
-      if (fn == nullptr) fail ("Unknown C++ function " + n->symbol + " (CMM_LOAD?)");
+      if (fn == nullptr) fail ("Unknown C++ function " + n->symbol + " (--load?)");
       ffi_cif cif;
       ffi_status status;
       if (n->varargs)
@@ -592,7 +602,7 @@ void Basic::cpp_derived_vtable (CmmClass * cls, char * obj)
       bool ok = false;
       StrToLong (bytes_text, bytes, ok);
       void * src = asm_extern_symbol (vt);
-      if (src == nullptr) fail ("Unknown vtable " + vt + " (CMM_LOAD?)");
+      if (src == nullptr) fail ("Unknown vtable " + vt + " (--load?)");
       char * table = (char *) calloc (1, bytes + 8);
       memcpy (table, src, bytes);
 

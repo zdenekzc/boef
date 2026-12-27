@@ -100,47 +100,58 @@ bool decl_has_pointer (CmmSimpleDecl * decl)
    return false;
 }
 
-/* trida primo (objekt) */
+/* The class of a type (docs/sem-types-plan.md step 5): asked of the SemType of the type - until
+   2026-12-26 three walks of the nodes (const QString was no class for them). */
+static SemType * kind_sem (CmmType * type);
+
+static SemType * sem_no_cv (SemType * t)
+{
+   return t != nullptr && t->unqual != nullptr ? t->unqual : t;
+}
+
+static CmmClass * sem_to_class (SemType * t)
+{
+   t = sem_no_cv (t);
+   if (t == nullptr || t->kind != SEM_CLASS || t->decl == nullptr) return nullptr;
+   return complete_class (t->decl->toClass ());
+}
+
+/* the class of an object (through a reference, const and a name of a typedef): asked of the
+   SemType of the type (docs/sem-types-plan.md step 5) */
 CmmClass * class_of_type (CmmType * type)
 {
-   type = strip_ref (type);
-   // (const T: static_cast <const T *> (p)->x)
-   for (int guard = 0; type != nullptr && guard < 10; guard ++)
-   {
-      if (CmmConstSpecifier * c = type->toConstSpecifier ()) type = strip_ref (c->type_spec);
-      else break;
-   }
-   return type == nullptr ? nullptr : complete_class (type->toClass ());
+   return sem_to_class (kind_sem (type));
 }
 
-/* ukazatel na tridu (nebo reference na tridu - prevedena na ukazatel) */
+/* the class a pointer points to (a reference to a class is taken as a pointer) */
 CmmClass * class_of_ptr (CmmType * type)
 {
-   if (type == nullptr) return nullptr;
-   if (CmmReferenceDeclarator * ref = type->toReferenceDeclarator ())
+   CmmClass * n = nullptr;
+   SemType * t = sem_no_cv (sem_of (type));
+   if (t != nullptr && t->kind == SEM_REFERENCE)
    {
-      CmmType * inner = strip_ref (ref->type_from);
-      if (inner != nullptr && inner->toClass () != nullptr)
-         return complete_class (inner->toClass ());
+      t = sem_no_cv (t->of);
+      n = sem_to_class (t);
    }
-   type = strip_ref (type);
-   if (type != nullptr)
-      if (CmmPointerDeclarator * ptr = type->toPointerDeclarator ())
-         return class_of_type (ptr->type_from);
-   return nullptr;
+   if (n == nullptr && t != nullptr && t->kind == SEM_POINTER) n = sem_to_class (t->of);
+   return n;
 }
 
-/* pole objektu: T a [n] */
+/* an array of objects: T a [n] */
 CmmClass * class_of_array (CmmType * type, CmmExpr * & lim)
 {
-   type = strip_ref (type);
-   if (type != nullptr)
-      if (CmmArrayDeclarator * arr = type->toArrayDeclarator ())
+   CmmClass * n = nullptr;
+   SemType * t = kind_sem (type);
+   if (t != nullptr && t->kind == SEM_ARRAY)
+   {
+      CmmType * node = strip_type (type);
+      if (CmmArrayDeclarator * arr = node != nullptr ? node->toArrayDeclarator () : nullptr)
       {
          lim = arr->lim;
-         return class_of_type (arr->type_from);
+         n = sem_to_class (t->of);
       }
-   return nullptr;
+   }
+   return n;
 }
 
 static ConstSizes * c_sizes ();
@@ -438,7 +449,11 @@ bool needs_ctor (CmmClass * cls)
       cls->needs_ctor_flag = 1;
       Sequence <CmmSimpleDecl *> list;
       constructors (cls, list);
-      bool r = list.size () > 0 || has_vptr (cls) || (cmm_lib_main != "" && cpp_root_class_common (cls) != nullptr) || needs_ctor (base_class (cls)) || member_needs (cls, true);
+      // (a class of a library header without a declared constructor whose implicit one has
+      //  something to do - a table of virtual methods to set, a member to construct:
+      //  cpp_needs_default_ctor; a global object of such a class was not constructed)
+      bool r = list.size () > 0 || has_vptr (cls) || (cmm_lib_main != "" && cpp_root_class_common (cls) != nullptr) ||
+               (cmm_lib_main != "" && is_lib_class (cls) && cpp_needs_default_ctor (cls)) || needs_ctor (base_class (cls)) || member_needs (cls, true);
       cls->needs_ctor_flag = r ? 2 : 1;
    }
    return cls->needs_ctor_flag == 2;
@@ -457,6 +472,31 @@ bool needs_dtor (CmmClass * cls)
    return cls->needs_dtor_flag == 2;
 }
 
+/* A managed object (docs/options-and-classes-plan.md B4): an object of a class of the source
+   with a copy constructor (its own, or of a base or a member) or with a destructor - its copy
+   and its end are code made for the class by every generator. One rule for all of them (it
+   was desc_class of pasm and LLVM and class_has_desc of C, named after the description
+   cm_Type of the run-time library that is gone). */
+bool class_is_managed (CmmClass * cls)
+{
+   return cls != nullptr && cls->members != nullptr && ! is_cpp_class (cls) &&
+          (class_needs_copy (cls) || needs_dtor (cls));   // (a destructor: the elements of a container and the copies are destroyed)
+}
+
+/* a variable, a parameter, a member by value */
+bool decl_is_managed (CmmSimpleDecl * decl)
+{
+   if (decl == nullptr || is_ref_decl (decl) || decl_has_pointer (decl)) return false;
+   return class_is_managed (class_of_type (decl->item_type));
+}
+
+/* a value of the type */
+bool value_is_managed (CmmType * type)
+{
+   if (type != nullptr && type->toReferenceDeclarator () != nullptr) return false;
+   return class_is_managed (class_of_type (type));
+}
+
 /* kopie objektu potrebuje vlastni kopii polozek (retezce, objekty s kopii, i v bazi
    a vnorenych objektech) - needs_copy_flag */
 bool class_needs_copy (CmmClass * cls)
@@ -469,6 +509,175 @@ bool class_needs_copy (CmmClass * cls)
       cls->needs_copy_flag = r ? 2 : 1;
    }
    return cls->needs_copy_flag == 2;
+}
+
+/* The assignment a = b of objects of a class of the source is that of C++ (decided
+   2026-12-26, docs/options-and-classes-plan.md B4): a class with its own operator = (const T &)
+   is assigned by it; another class base by base and member by member - a part whose class
+   needs it (class_needs_assign) by the assignment of that class, the other parts as bytes.
+   No constructor and no destructor runs for the target; a temporary object on the right
+   side is destroyed as any other temporary. */
+CmmSimpleDecl * user_copy_assign (CmmClass * cls)
+{
+   if (cls == nullptr || cls->members == nullptr || is_cpp_class (cls)) return nullptr;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * m = item->toSimpleDecl ())
+         if (m->is_function && m->item_name == "operator_assign")
+         {
+            int req;
+            if (param_count (m, req) != 1 || params_of (m) == nullptr || params_of (m)->first == nullptr) continue;
+            CmmSimpleDecl * p = params_of (m)->first->toSimpleDecl ();
+            if (p == nullptr || p->item_type == nullptr) continue;
+            CmmType * t = p->item_type;
+            if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) t = r->type_from;
+            if (t != nullptr && ! is_pointer_type (t) && complete_class (class_of_type (t)) == complete_class (cls)) return m;
+         }
+   return nullptr;
+}
+
+static bool class_needs_assign_depth (CmmClass * cls, int depth)
+{
+   if (cls == nullptr || cls->members == nullptr || is_cpp_class (cls) || depth > 40) return false;
+   if (user_copy_assign (cls) != nullptr) return true;
+   if (class_needs_assign_depth (base_class (cls), depth + 1)) return true;
+   Sequence <CmmSimpleDecl *> fields;
+   assign_fields (cls, fields);
+   return fields.size () > 0;
+}
+
+bool class_needs_assign (CmmClass * cls)
+{
+   return class_needs_assign_depth (cls, 0);
+}
+
+/* the members of the class itself (not of its bases) that are assigned by the assignment of
+   their class: an object, or an array of objects of a known size */
+void assign_fields (CmmClass * cls, Sequence <CmmSimpleDecl *> & fields)
+{
+   if (cls == nullptr || cls->members == nullptr) return;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * f = item->toSimpleDecl ())
+         if (is_field (f) && ! is_ref_decl (f) && f->item_type != nullptr && ! is_pointer_type (f->item_type))
+         {
+            CmmExpr * lim = nullptr;
+            CmmClass * fc = nullptr;
+            if (is_array_type (f->item_type)) fc = class_of_array (f->item_type, lim);
+            else if (! decl_has_pointer (f)) fc = class_of_type (f->item_type);
+            if (fc != nullptr && fc != cls && class_needs_assign_depth (fc, 1)) fields.add (f);
+         }
+}
+
+/* The copy of an object of the class cls that has no copy constructor of its own, in the order
+   of C++: whole - its nearest base with its own copy constructor, copied as a whole by that
+   constructor (nullptr: none); chain - the classes from the one after it down to cls, whose
+   members are copied one by one. */
+void copy_chain (CmmClass * cls, Sequence <CmmClass *> & chain, CmmClass * & whole)
+{
+   whole = nullptr;
+   Sequence <CmmClass *> up;
+   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+   {
+      if (c != cls && c->members != nullptr && ! is_cpp_class (c) && user_copy_ctor (c) != nullptr) { whole = c; break; }
+      up.add (c);
+   }
+   for (int i = up.size () - 1; i >= 0; i--) chain.add (up.get (i));
+}
+
+/* The parts of an object of the class cls, in the order of their copy. A base with its own
+   copy constructor is one part, the base as a whole (as C++; its members and those of its
+   bases are its own matter), before the members. sizes: for sizeof in the size of an array. */
+void class_parts (CmmClass * cls, Sequence <ObjPart *> & parts, ConstSizes * sizes)
+{
+   Sequence <CmmClass *> chain;
+   CmmClass * whole = nullptr;
+   copy_chain (cls, chain, whole);
+   if (whole != nullptr)
+   {
+      ObjPart * p = new ObjPart;
+      p->cls = whole;
+      p->owner = whole;
+      p->field = nullptr;
+      p->index = -1;
+      p->outer = nullptr;
+      parts.add (p);
+   }
+   for (int ci = 0; ci < chain.size (); ci ++)
+   {
+      CmmClass * c = chain.get (ci);
+      if (c->members == nullptr) continue;
+      for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * f = item->toSimpleDecl ())
+            if (is_field (f))
+            {
+               CmmClass * pc = nullptr;
+               long long n = -1;   // (-1: the member itself)
+               if (decl_is_managed (f))
+                  pc = class_of_type (f->item_type);
+               else
+               {
+                  // an array of objects: every element is a part
+                  CmmExpr * lim = nullptr;
+                  CmmClass * ec = class_of_array (f->item_type, lim);
+                  long long cnt = 0;
+                  if (class_is_managed (ec) && lim != nullptr && const_int_value (lim, cnt, sizes))
+                  {
+                     pc = ec;
+                     n = cnt;
+                  }
+               }
+               if (pc == nullptr) continue;
+               for (long long i = (n < 0 ? -1 : 0); i < n || i == -1; i++)
+               {
+                  ObjPart * p = new ObjPart;
+                  p->cls = pc;
+                  p->owner = c;
+                  p->field = f;
+                  p->index = i;
+                  p->outer = nullptr;
+                  parts.add (p);
+                  if (i == -1) break;
+               }
+            }
+   }
+}
+
+/* The destructors that end an object (old: its old value at an assignment), in the order of
+   the parts - they are called from the last one. A class with a destructor: that one;
+   otherwise those of its parts. at: the part the object of cls is (nullptr: the object asked
+   for - a part without a member is made for it). */
+static void class_dtor_parts_at (CmmClass * cls, ObjPart * at, bool old, Sequence <ObjPart *> & parts, ConstSizes * sizes, int depth)
+{
+   if (cls == nullptr || ! class_is_managed (cls) || depth > 40) return;
+   bool own_copy = user_copy_ctor (cls) != nullptr;
+   if (own_copy || ! old)
+      if (has_dtor_function (cls))
+      {
+         if (at == nullptr)
+         {
+            at = new ObjPart;
+            at->cls = cls;
+            at->owner = cls;
+            at->field = nullptr;
+            at->index = -1;
+            at->outer = nullptr;
+         }
+         parts.add (at);
+         return;
+      }
+   if (own_copy) return;
+   Sequence <ObjPart *> inner;
+   class_parts (cls, inner, sizes);
+   for (int i = 0; i < inner.size (); i++)
+   {
+      ObjPart * p = inner.get (i);
+      p->outer = at;
+      class_dtor_parts_at (p->cls, p, old, parts, sizes, depth + 1);
+   }
+}
+
+void class_dtor_parts (CmmClass * cls, bool old, Sequence <ObjPart *> & parts, ConstSizes * sizes)
+{
+   class_dtor_parts_at (cls, nullptr, old, parts, sizes, 0);
 }
 
 /* trida ma uzivatelsky destruktor (i v bazi a vnorenych objektech, trida C++) */
@@ -751,65 +960,18 @@ CmmType * ov_strip (CmmType * t)
    return t;
 }
 
-/* kod typu pro jmeno funkce a porovnani: i int, l long, x long long, s short, c char,
-   b bool, f float, d double, v void, u... unsigned, P ukazatel (i pole), R reference,
-   S std::string, jinak jmeno tridy / vyctu */
+/* kod typu pro jmeno funkce a porovnani (i int, Pc char *, RBox ...): the code is written from
+   the SemType of the type by sem_code (sem-types.cc; docs/sem-types-plan.md step 4) - until
+   2026-12-25 it was made here by a walk of the nodes of the type */
 string ov_code (CmmType * t, bool with_ref)
 {
-   string prefix = "";
-   for (int guard = 0; t != nullptr && guard < 100; guard ++)
-   {
-      if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ())
-      {
-         if (with_ref) prefix += "R";
-         t = r->type_from;
-      }
-      else if (CmmPointerDeclarator * p = t->toPointerDeclarator ()) { prefix += "P"; t = p->type_from; }
-      else if (CmmArrayDeclarator * a = t->toArrayDeclarator ()) { prefix += "P"; t = a->type_from; }
-      else if (t->toConstSpecifier () != nullptr || t->toDeclSpec () != nullptr || t->toTypedef () != nullptr ||
-               t->kind == simpleName || t->kind == compoundName)
-      {
-         CmmType * n = ov_strip (t);
-         if (n == t)
-         {
-            if (t->kind == simpleName || t->kind == compoundName)
-            {
-               string name = get_simple_name (t->toExpr ());
-               return prefix + (name == "string" ? string ("S") : name);
-            }
-            break;
-         }
-         t = n;
-      }
-      else break;
-   }
-   if (t == nullptr) return prefix + "v";
-   if (CmmSimpleType * st = t->toSimpleType ())
-   {
-      string c = st->a_unsigned ? "u" : "";
-      if (st->a_void) return prefix + "v";
-      if (st->a_bool) return prefix + "b";
-      if (st->a_char && ! st->a_int) return prefix + c + "c";
-      if (st->a_short) return prefix + c + "s";
-      if (st->a_long_long) return prefix + c + "x";
-      if (st->a_long) return prefix + c + "l";
-      if (st->a_float) return prefix + "f";
-      if (st->a_double || st->a_long_double) return prefix + "d";
-      return prefix + c + "i";
-   }
-   if (CmmClass * cls = t->toClass ())
-      return prefix + cls->item_name;
-   if (CmmEnum * en = t->toEnum ())
-      return prefix + "E" + en->item_name;
-   if (CmmTemplateName * tn = t->toTemplateName ())
-      return prefix + get_simple_name (tn->left);
-   return prefix + "v";
+   return sem_code (sem_of (t), with_ref);
 }
 
-/* --weak-instances (CMM_WEAK=1, bod 7.16 planu): metody instanci trid sablon a instance funkcnich
-   sablon jako slabe globalni symboly (C __attribute__ ((weak)), pasm STB_WEAK, LLVM linkonce_odr) -
-   po linkovani jedna kopie (jinak static inline / lokalni v kazdem souboru) */
-bool cmm_weak_instances = false;
+/* The methods of the instances of class templates and the instances of function templates are
+   weak global symbols (C __attribute__ ((weak)), pasm STB_WEAK, LLVM linkonce_odr): one copy
+   after linking, as g++ does. (Until 2026-12-24 only with --weak-instances; otherwise they were
+   static / local in every file.) */
 Dictionary <CmmDecl *, bool> cm_instance_decls;   // instance trid (Box_int) a funkci (sq_int)
 
 void cm_mark_instance (CmmDecl * d)
@@ -818,7 +980,7 @@ void cm_mark_instance (CmmDecl * d)
 }
 
 /* explicitni instance (bod 7.19, template class Box <int>;): trida nebo funkce instance - metody
-   a funkce jako slabe globalni symboly i bez --weak-instances (jine jednotky s extern template
+   a funkce jako slabe globalni symboly (jine jednotky s extern template
    maji jen deklarace); LLVM weak_odr (linkonce_odr by nepouzite zahodil) */
 Dictionary <CmmDecl *, bool> cm_explicit_decls;
 
@@ -836,31 +998,10 @@ bool cm_explicit_decl (CmmSimpleDecl * d)
    return c != nullptr && cm_explicit_decls.contains (c);
 }
 
-/* bez --weak-instances: instance funkcni sablony (sq_int) jen v souboru (static) - jako metody
-   instanci trid (static inline); drive globalni => v odd. prekladu "multiple definition" */
-bool cm_local_instance (CmmSimpleDecl * d)
-{
-   return ! cmm_weak_instances && d != nullptr && member_class (d) == nullptr && cm_instance_decls.contains (d) &&
-          ! cm_explicit_decl (d) && d->body != nullptr;   // explicitni instance, extern template: globalni
-}
-
-/* bez --weak-instances: metoda instance tridy sablony definovana mimo tridu (template <class T>
-   int Box <T>::id (), i specializace metody) jen v souboru - drive globalni => v odd. prekladu
-   "multiple definition" (jako metody s telem ve tride, static inline) */
-bool cm_local_member (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl * defn)
-{
-   if (cmm_weak_instances || cls == nullptr || decl == nullptr || defn == nullptr) return false;
-   if (defn == decl && ! cm_instance_decls.contains (decl)) return false;   // telo ve tride - jinde rozhodnuto
-   // i instance sablony metody definovane mimo tridu (template <class U> U Pl::plus (U x), bod 7.31)
-   if (! cm_instance_decls.contains (cls) && ! cm_instance_decls.contains (decl) && ! cm_instance_decls.contains (defn)) return false;
-   if (cm_explicit_decl (decl) || cm_explicit_decl (defn) || cm_ti_global (decl)) return false;
-   return defn->body != nullptr;
-}
-
 bool cm_weak_decl (CmmSimpleDecl * d)
 {
    if (cm_explicit_decl (d)) return true;   // explicitni instance (bod 7.19)
-   if (! cmm_weak_instances || d == nullptr) return false;
+   if (d == nullptr) return false;
    if (cm_instance_decls.contains (d)) return true;
    if (is_ctor_decl (d) || is_dtor_decl (d)) return false;
    CmmClass * c = member_class (d);
@@ -893,75 +1034,147 @@ string cm_source_name (CmmSimpleDecl * d)
    return d != nullptr ? d->item_name : string ("");
 }
 
+/* the functions of a scope by their name, in the order of item_list (before: item_list was looked
+   through for every question - the global scope of the headers of Qt has thousands of items).
+   Made as item_list grows, made again when a function was renamed since (cm_decl_renames: the
+   places that change item_name of a function count it). mode: 0 item_name, 1 the name in the
+   source (cm_source_name), 2 any of them or the name in a symbol _Z<n><name>... (as
+   cpp_same_function_name) - the caller checks its own condition on each one. */
+class ScopeNames
+{
+public:
+   int done;
+   int renames;   // cm_decl_renames when it was made: a function renamed since => made again
+   Dictionary <string, Sequence <CmmSimpleDecl *> *> by_name;
+   ScopeNames () : done (0), renames (0) { }
+};
+
+int cm_decl_renames = 0;
+
+static Dictionary <CmmScope *, ScopeNames *> scope_names_index;
+static Sequence <CmmSimpleDecl *> scope_names_none;
+
+static void scope_names_add (ScopeNames * sn, string key, CmmSimpleDecl * d)
+{
+   Sequence <CmmSimpleDecl *> * list = nullptr;
+   if (sn->by_name.contains (key)) list = sn->by_name.get (key);
+   else
+   {
+      list = new Sequence <CmmSimpleDecl *>;
+      sn->by_name.store (key, list);
+   }
+   list->add (d);
+}
+
+/* the name in a symbol of a free function: _Z5qHashRK11QModelIndex => qHash ("" = none) */
+static string symbol_plain_name (string s)
+{
+   if (s.length () < 3 || s [0] != '_' || s [1] != 'Z') return "";
+   int i = 2;
+   int n = 0;
+   while (i < (int) s.length () && s [i] >= '0' && s [i] <= '9') { n = n * 10 + (s [i] - '0'); i ++; }
+   if (i == 2 || n <= 0 || i + n > (int) s.length ()) return "";
+   return s.substr (i, n);
+}
+
+Sequence <CmmSimpleDecl *> * scope_decls_named (CmmScope * sc, string name, int mode)
+{
+   if (sc == nullptr) return & scope_names_none;
+   ScopeNames * sn = nullptr;
+   if (scope_names_index.contains (sc)) sn = scope_names_index.get (sc);
+   if (sn == nullptr || sn->renames != cm_decl_renames)
+   {
+      sn = new ScopeNames;
+      sn->renames = cm_decl_renames;
+      scope_names_index.store (sc, sn);
+   }
+   while (sn->done < sc->item_list.size ())
+   {
+      CmmSimpleDecl * d = convSimpleDecl (sc->item_list.get (sn->done));
+      sn->done ++;
+      if (d == nullptr) continue;
+      string iname = d->item_name;
+      string sname = cm_source_name (d);
+      string zname = symbol_plain_name (iname);
+      scope_names_add (sn, "i " + iname, d);
+      scope_names_add (sn, "s " + sname, d);
+      scope_names_add (sn, "p " + iname, d);
+      if (sname != iname) scope_names_add (sn, "p " + sname, d);
+      if (zname != "" && zname != iname && zname != sname) scope_names_add (sn, "p " + zname, d);
+   }
+   string key = (mode == 0 ? "i " : mode == 1 ? "s " : "p ") + name;
+   if (sn->by_name.contains (key)) return sn->by_name.get (key);
+   return & scope_names_none;
+}
+
 /* jmeno symbolu metody (vsechny backendy - c2c method_name, pasm method_labels, LLVM func_name):
    Trida_metoda, destruktor Trida_dtor (bod 7 planu, --mangle) */
-/* --mangle=itanium (bod 7.24): konstruktor _ZN3BoxC1Ei (uplny, C1), destruktor _ZN3BoxD1Ev; jinak
-   dosavadni jmeno backendu (C Box_ctor_1, pasm Box_ctor1, Box_dtor) - inx = poradi v constructors () */
+/* The symbols of the functions are those of the Itanium C++ ABI, written by cpp_lib_symbol
+   (cpp-lib.cc: nested names, substitutions, operators) for every class and function - of a
+   library header and of the compiled source alike (docs/options-and-classes-plan.md B1).
+
+   A function whose symbol cannot be written (a parameter of a type the mangler does not know)
+   still needs a name that no other function has: its parameters are then one type of a vendor
+   (u <name>) that holds the signature of the overload - _ZN3Box3putEu3PMi. */
+string cm_unwritten_params (CmmSimpleDecl * d)
+{
+   string sig = d != nullptr ? ov_signature (d) : string ("");
+   if (sig == "") return "v";
+   return "u" + IntToStr ((int) sig.length ()) + sig;
+}
+
+/* the constructor of cls with the index inx in constructors (), _ZN3BoxC1Ei (C1: the whole
+   object); an index behind the list: the constructor without parameters the compiler makes */
 string cm_ctor_symbol (CmmClass * cls, int inx, string plain)
 {
-   if (! cmm_mangle_itanium || cls == nullptr) return plain;
+   if (cls == nullptr) return plain;
    Sequence <CmmSimpleDecl *> list;
    constructors (cls, list);
-   if (cmm_lib_main != "" && inx < list.size ())
-   {
-      string lib = cpp_lib_symbol (list.get (inx));
-      if (lib != "") return lib;
-   }
-   string params = inx < list.size () ? sem_itanium_params (list.get (inx)) : string ("v");
-   return "_ZN" + IntToStr ((int) cls->item_name.length ()) + cls->item_name + "C1E" + params;
+   CmmSimpleDecl * d = inx < list.size () ? list.get (inx) : nullptr;
+   string lib = d != nullptr ? cpp_lib_symbol (d) : cpp_special_symbol (cls, "C1Ev");
+   if (lib != "") return lib;
+   return "_ZN" + IntToStr ((int) cls->item_name.length ()) + cls->item_name + "C1E" + cm_unwritten_params (d);
 }
 
 string cm_dtor_symbol (CmmClass * cls)
 {
-   if (! cmm_mangle_itanium) return cls->item_name + "_dtor";
-   return "_ZN" + IntToStr ((int) cls->item_name.length ()) + cls->item_name + "D1Ev";
+   string lib = cpp_special_symbol (cls, "D1Ev");
+   if (lib != "") return lib;
+   return "_ZN" + IntToStr ((int) cls->item_name.length ()) + cls->item_name + "D1E" + cm_unwritten_params (nullptr);
 }
 
 string cm_method_symbol (CmmClass * cls, CmmSimpleDecl * d)
 {
-   // method of a class of a library header defined in the main file: the symbol of C++
-   if (cls != nullptr && cmm_lib_dirs.size () > 0 && cmm_lib_file (cls->src_file))
+   if (is_dtor_decl (d)) return cm_dtor_symbol (cls);
+   if (is_ctor_decl (d))
    {
       string lib = cpp_lib_symbol (d);
-      if (lib != "") return lib;
+      return lib != "" ? lib : cls->item_name + "_" + d->item_name;
    }
-   if (is_dtor_decl (d)) return cm_dtor_symbol (cls);
-   if (cmm_mangle_itanium && ! is_ctor_decl (d))
-   {
-      // _ZN3Box3getEv, _ZNK3Box4sizeEv (const metoda) - jmeno bez pripony pretizeni (f__i => f)
-      string name = d->item_name;
-      string sig = "_" + ov_signature (d);
-      bool k = false;
-      for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
-         if (CmmFunctionDeclarator * f = dc->toFunctionDeclarator ()) { k = f->a_const; break; }
-      if (k && name.length () > sig.length () + 2 && name.substr (name.length () - sig.length () - 2) == sig + "_K")
-         name = name.substr (0, name.length () - sig.length () - 2);
-      else if (sig != "_" && name.length () > sig.length () && name.substr (name.length () - sig.length ()) == sig)
-         name = name.substr (0, name.length () - sig.length ());
-      // --lib-headers: a class of the compiled source uses types of the library - the symbol of
-      // C++ with all its rules (QMetaObject::Call, substitutions, operators)
-      if (cmm_lib_main != "")
-      {
-         string saved = d->item_name;
-         d->item_name = name;
-         string lib = cpp_lib_symbol (d);
-         d->item_name = saved;
-         if (lib != "") return lib;
-      }
-      return "_ZN" + string (k ? "K" : "") + IntToStr ((int) cls->item_name.length ()) + cls->item_name +
-             IntToStr ((int) name.length ()) + name + "E" + sem_itanium_params (d);
-   }
-   return cls->item_name + "_" + d->item_name;
+   // the name without the suffix of the overload the compiler uses inside (f__i => f)
+   string name = d->item_name;
+   string sig = "_" + ov_signature (d);
+   bool k = false;
+   for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
+      if (CmmFunctionDeclarator * f = dc->toFunctionDeclarator ()) { k = f->a_const; break; }
+   if (k && name.length () > sig.length () + 2 && name.substr (name.length () - sig.length () - 2) == sig + "_K")
+      name = name.substr (0, name.length () - sig.length () - 2);
+   else if (sig != "_" && name.length () > sig.length () && name.substr (name.length () - sig.length ()) == sig)
+      name = name.substr (0, name.length () - sig.length ());
+   string saved = d->item_name;
+   d->item_name = name;
+   string lib = cpp_lib_symbol (d);
+   d->item_name = saved;
+   if (lib != "") return lib;
+   return "_ZN" + string (k ? "K" : "") + IntToStr ((int) cls->item_name.length ()) + cls->item_name +
+          IntToStr ((int) name.length ()) + name + "E" + cm_unwritten_params (d);
 }
 
-bool ov_integral (string c)
+/* a real type (float, double, long double; through a reference and a typedef) */
+bool ov_real_type (CmmType * t)
 {
-   if (c.length () > 0 && c [0] == 'u') c = c.substr (1);
-   return c == "i" || c == "l" || c == "x" || c == "s" || c == "c" || c == "b" ||
-          (c.length () > 1 && c [0] == 'E');
+   return t != nullptr && sem_real (sem_plain (t));
 }
-
-bool ov_real (string c) { return c == "f" || c == "d"; }
 
 bool ov_derived (CmmClass * base, CmmClass * cls)
 {
@@ -976,6 +1189,27 @@ static bool ov_is_ptr (CmmType * t)
    t = ov_strip (t);
    return t != nullptr && (t->toPointerDeclarator () != nullptr || t->toArrayDeclarator () != nullptr);
 }
+
+/* The type of a parameter or of an argument for the choice of an overload (docs/sem-types-plan.md
+   step 3; it was the text code of ov_code): the plain type of sem_plain, and - as the codes
+   did - a function and a type the bridge does not know are void (a pointer to a function is
+   taken as void *). */
+SemType * ov_sem (CmmType * type)
+{
+   if (type == nullptr) return sem_basic (SEM_VOID, false);
+   SemType * t = sem_plain (type);
+   int stars = 0;
+   SemType * base = t;
+   while (base != nullptr && base->kind == SEM_POINTER && stars < 50) { base = base->of; stars ++; }
+   if (base == nullptr || base->kind == SEM_FUNCTION || base->kind == SEM_UNKNOWN)
+   {
+      t = sem_basic (SEM_VOID, false);
+      for (int i = 0; i < stars; i++) t = sem_pointer_to (t);
+   }
+   return t;
+}
+
+static bool ov_number (SemType * t) { return sem_integral (t) || sem_real (t); }
 
 /* shoda argumentu s parametrem: vetsi = lepsi, zaporne = nelze */
 int ov_arg_score (CmmType * param, CmmExpr * arg)
@@ -993,45 +1227,41 @@ int ov_arg_score (CmmType * param, CmmExpr * arg)
       int r = ov_arg_score (param, arg->toAssignmentExpr ()->right);
       return m < r ? m : r;
    }
-   string pc = ov_code (param, false);
-   string ac = "";
-   if (arg->kind == stringValue) ac = "Pc";                 // "abc" - const char *
-   else if (arg->kind == intValue) ac = "i";
-   else if (arg->kind == realValue) ac = "d";
-   else if (arg->kind == charValue) ac = "c";
+   SemType * ps = ov_sem (param);
+   SemType * as = nullptr;
+   bool null_arg = false;
+   if (arg->kind == stringValue) as = sem_pointer_to (sem_basic (SEM_CHAR, false));   // "abc" - const char *
+   else if (arg->kind == intValue) as = sem_basic (SEM_INT, false);
+   else if (arg->kind == realValue) as = sem_basic (SEM_DOUBLE, false);
+   else if (arg->kind == charValue) as = sem_basic (SEM_CHAR, false);
    else if (arg->kind == simpleName && (get_simple_name (arg) == "nullptr" || get_simple_name (arg) == "NULL"))
-      ac = "null";
+      null_arg = true;
    else if (arg->kind == simpleName && (get_simple_name (arg) == "true" || get_simple_name (arg) == "false"))
-      ac = "b";
-   else if (arg->item_type != nullptr) ac = ov_code (arg->item_type, false);
+      as = sem_basic (SEM_BOOL, false);
+   else if (arg->item_type != nullptr) as = ov_sem (arg->item_type);
    else if (CmmCallExpr * call = arg->toCallExpr ())   // T (x) - typ zatim neurceny
       if (call->left != nullptr && call->left->item_decl != nullptr && call->left->item_decl->toClass () != nullptr)
-         ac = ov_code (call->left->item_decl->toClass (), false);
-   if (ac == "" || ac == "v") return 1;                    // typ nevime
-   if (pc == ac) return 10;
-   if (ov_integral (pc) && ov_integral (ac)) return 6;
-   if ((ov_integral (pc) || ov_real (pc)) && (ov_integral (ac) || ov_real (ac))) return 4;
-   if (pc == "S" && (ac == "Pc" || ac == "PKc")) return 5;  // string z char *
-   // ukazatel podle typu - kod "P..." ma i trida (Price, Point)
-   bool pptr = ov_is_ptr (param);
-   bool aptr = arg->kind == stringValue || (arg->item_type != nullptr && ov_is_ptr (arg->item_type));
-   if (pptr && ac == "null") return 5;
+         as = ov_sem (call->left->item_decl->toClass ());
+   if (! null_arg && (as == nullptr || as->kind == SEM_VOID)) return 1;   // typ nevime
+   if (! null_arg && sem_same (ps, as)) return 10;
+   if (sem_integral (ps) && sem_integral (as)) return 6;
+   if (ov_number (ps) && ov_number (as)) return 4;
+   // string (a name with no declaration: the text of the compiler) from char *
+   if (ps != nullptr && ps->kind == SEM_NAMED && ps->name == "string" && as != nullptr && as->kind == SEM_POINTER &&
+       as->of != nullptr && as->of->kind == SEM_CHAR && ! as->of->is_unsigned) return 5;
+   bool pptr = ps != nullptr && ps->kind == SEM_POINTER;
+   bool aptr = arg->kind == stringValue || (arg->item_type != nullptr && as != nullptr && as->kind == SEM_POINTER);
+   if (pptr && null_arg) return 5;
    // --lib-headers: the literal 0 for a pointer (qt_format_text (fnt, r, tf, 0, str, ...) with
    // const QTextOption * in one of two functions of the source - qpainter.cpp)
    if (pptr && cmm_lib_main != "" && arg->kind == intValue && arg->toIntValue () != nullptr && arg->toIntValue ()->value == "0") return 3;
-   if (pc == "b" && aptr) return 2;
+   if (ps != nullptr && ps->kind == SEM_BOOL && aptr) return 2;
    // ukazatel / objekt odvozene tridy na bazi
    CmmClass * pcls = pptr ? class_of_ptr (ov_strip (param)) : class_of_type (param);
    CmmClass * acls = aptr ? class_of_ptr (ov_strip (arg->item_type)) : class_of_type (arg->item_type);
    if (pcls != nullptr && acls != nullptr && pptr == aptr && ov_derived (pcls, acls))
       return 7;
-   // char * => const char * (pridani const v cili ukazatele)
-   string pk = "";
-   string ak = "";
-   for (int i = 0; i < (int) pc.length (); i++) if (pc [i] != 'K') pk += pc [i];
-   for (int i = 0; i < (int) ac.length (); i++) if (ac [i] != 'K') ak += ac [i];
-   if (pk == ak && pptr) return 9;
-   if (pptr && aptr && pk == "Pv") return 4;   // T * => void * / const void *
+   if (pptr && aptr && ps->of != nullptr && ps->of->kind == SEM_VOID) return 4;   // T * => void * / const void *
    // prevodni konstruktor T (x): hodnota, ktera neni objektem, pro parametr tridy (string ("abc"))
    if (! pptr && pcls != nullptr && acls == nullptr && converting_ctor_for (pcls, arg) != nullptr) return 3;
    // --lib-headers: a parameter of a class of the library (const QString &) in a function of the
@@ -1120,29 +1350,12 @@ int ov_score (CmmSimpleDecl * decl, Sequence <CmmExpr *> & args)
    return score;
 }
 
-/* kod typu (ov_code) jako text pro hlaseni: int, char *, string, jmeno tridy */
-string ov_code_text (string code)
+/* the type in a message ("no matching function"): int, char *, string, the name of a class -
+   written from the SemType the choice of the overload compares (ov_sem; until 2026-12-26 from
+   the text code of the type, ov_code_text - long double was "e") */
+string ov_type_text (CmmType * type)
 {
-   int ptr = 0;
-   while (ptr < (int) code.length () && code [ptr] == 'P') ptr ++;
-   string c = code.substr (ptr);
-   string u = "";
-   if (c.length () > 1 && c [0] == 'u' && c != "unsigned") { u = "unsigned "; c = c.substr (1); }
-   string name = c;
-   if (c == "i") name = "int";
-   else if (c == "l") name = "long";
-   else if (c == "x") name = "long long";
-   else if (c == "s") name = "short";
-   else if (c == "c") name = "char";
-   else if (c == "b") name = "bool";
-   else if (c == "f") name = "float";
-   else if (c == "d") name = "double";
-   else if (c == "v") name = "void";
-   else if (c == "S") name = "string";
-   else if (c.length () > 1 && c [0] == 'E') name = c.substr (1);
-   name = u + name;
-   for (int i = 0; i < ptr; i++) name += " *";
-   return name;
+   return sem_plain_text (ov_sem (type));
 }
 
 /* signatura - typy parametru (i ..., const metoda) */
@@ -1195,53 +1408,81 @@ CmmType * strip_type (CmmType * type)
    return type;
 }
 
+/* the pointer called by (* f) (x), (** f) (x), ((f)) (x): f - a * of a function or of a pointer
+   to a function is no step; (* p) (x) with p a pointer to a pointer to a function is a read of
+   the pointer (for (T (** w) (void) = list; * w; w ++) (* w) (); of the panel of ToaruOS) */
+CmmExpr * called_pointer (CmmExpr * fp)
+{
+   while (fp->kind == subexprExpr || fp->kind == derefExpr)
+   {
+      CmmExpr * inner = fp->kind == subexprExpr ? fp->toSubexprExpr ()->param : fp->toDerefExpr ()->param;
+      if (fp->kind == derefExpr && inner != nullptr)
+      {
+         CmmType * t = strip_type (inner->item_type);
+         if (CmmPointerDeclarator * p = t != nullptr ? t->toPointerDeclarator () : nullptr)
+         {
+            CmmType * to = strip_type (p->type_from);
+            if (to != nullptr && to->toPointerDeclarator () != nullptr) break;
+         }
+      }
+      fp = inner;
+   }
+   return fp;
+}
+
+CmmType * ov_strip (CmmType * t);
+
+/* the node of a simple type (int, unsigned char, ...); also through a name of a typedef
+   (uchar c; - as the kinds below, which ask the SemType) */
 CmmSimpleType * simple_type (CmmType * type)
 {
    type = strip_type (type);
+   if (type != nullptr && type->toSimpleType () == nullptr) type = ov_strip (type);
    return type == nullptr ? nullptr : type->toSimpleType ();
 }
 
-bool is_char_type (CmmType * type)
+/* What kind of type it is (docs/sem-types-plan.md step 5): the answer of the SemType of the type,
+   without a reference and const / volatile - until 2026-12-25 a walk of the nodes that did not
+   go through a name of a typedef (uchar c; was not a char). */
+static SemType * kind_sem (CmmType * type)
 {
-   CmmSimpleType * t = simple_type (type);
-   return t != nullptr && t->a_char && ! t->a_int;
+   SemType * t = sem_of (type);
+   for (int guard = 0; t != nullptr && guard < 50; guard ++)
+   {
+      if (t->kind == SEM_REFERENCE) t = t->of;
+      else if (t->unqual != nullptr && t->unqual != t) t = t->unqual;
+      else break;
+   }
+   return t;
 }
+
+static bool kind_is (CmmType * type, SemKind kind)
+{
+   SemType * t = kind_sem (type);
+   return t != nullptr && t->kind == kind;
+}
+
+bool is_char_type (CmmType * type) { return kind_is (type, SEM_CHAR); }
 
 bool is_real_type (CmmType * type)
 {
-   CmmSimpleType * t = simple_type (type);
-   return t != nullptr && (t->a_float || t->a_double || t->a_long_double);
+   SemType * t = kind_sem (type);
+   return t != nullptr && (t->kind == SEM_FLOAT || t->kind == SEM_DOUBLE || t->kind == SEM_LDOUBLE);
 }
 
-bool is_float_type (CmmType * type)
-{
-   CmmSimpleType * t = simple_type (type);
-   return t != nullptr && t->a_float;
-}
+bool is_float_type (CmmType * type) { return kind_is (type, SEM_FLOAT); }
 
 bool is_unsigned_type (CmmType * type)
 {
-   CmmSimpleType * t = simple_type (type);
-   return t != nullptr && t->a_unsigned;
+   SemType * t = kind_sem (type);
+   return t != nullptr && t->is_unsigned;
 }
 
-bool is_void_type (CmmType * type)
-{
-   CmmSimpleType * t = simple_type (type);
-   return t != nullptr && t->a_void;
-}
+bool is_void_type (CmmType * type) { return kind_is (type, SEM_VOID); }
 
-bool is_array_type (CmmType * type)
-{
-   type = strip_type (type);
-   return type != nullptr && type->toArrayDeclarator () != nullptr;
-}
+bool is_array_type (CmmType * type) { return kind_is (type, SEM_ARRAY); }
 
-bool is_pointer_type (CmmType * type)
-{
-   type = strip_type (type);
-   return type != nullptr && type->toPointerDeclarator () != nullptr;
-}
+bool is_pointer_type (CmmType * type) { return kind_is (type, SEM_POINTER); }
 
 /* prvek pole nebo cil ukazatele */
 CmmType * elem_type (CmmType * type)
@@ -1322,6 +1563,23 @@ CmmType * spec_type (CmmType * spec)
    return spec;
 }
 
+/* Global variables named by ::x at a place where x alone is another variable (on_base_name):
+   C has no ::x - the generator of C writes a pointer to such a variable after its declaration
+   and reads the variable through the pointer. */
+Dictionary <CmmDecl *, bool> hidden_globals;
+
+/* The class an expression new names - new T, new T (args), new T [n] (the class of an item),
+   also by a name of a typedef; nullptr for new T * and for a type that is not a class. One
+   place for all generators and passes (until 2026-12-26 each asked in its own way - the
+   generator of C looked only at a name of a class, new Thing with typedef Item Thing ran
+   no constructor). */
+CmmClass * new_class (CmmNewExpr * n)
+{
+   if (n == nullptr || n->type1 == nullptr || n->type1->type_spec == nullptr) return nullptr;
+   if (n->type1->ptr != nullptr && n->type1->ptr->first != nullptr) return nullptr;
+   return class_of_type (spec_type (n->type1->type_spec));
+}
+
 /* volana deklarace (o.f (), p->f (), T::f (), f ()) */
 CmmSimpleDecl * called_decl (CmmCallExpr * call)
 {
@@ -1347,12 +1605,31 @@ CmmSimpleDecl * called_decl (CmmCallExpr * call)
    return convSimpleDecl (decl);
 }
 
+/* return s; with a local variable of the class of the result (lower-lifetime.cc return_named):
+   this use of the name is moved into the result, as the hidden variable of return T (a); */
+static Dictionary <CmmExpr *, bool> moved_returns;
+
+void mark_moved_return (CmmExpr * expr)
+{
+   while (expr != nullptr && expr->kind == subexprExpr) expr = expr->toSubexprExpr ()->param;
+   if (expr != nullptr) moved_returns.store (expr, true);
+}
+
+CmmSimpleDecl * moved_result_decl (CmmExpr * expr)
+{
+   while (expr != nullptr && expr->kind == subexprExpr) expr = expr->toSubexprExpr ()->param;
+   if (expr == nullptr || expr->kind != simpleName || expr->item_decl == nullptr) return nullptr;
+   CmmSimpleDecl * d = expr->item_decl->toSimpleDecl ();
+   return d != nullptr && (d->moved_result || moved_returns.contains (expr)) ? d : nullptr;
+}
+
 /* The value is stored elsewhere (an l-value or a reference result), so object
    values must be copied rather than moved. Shared by the pasm backend; the
    other generators keep their own entry points. */
 bool aliases_storage (CmmExpr * expr)
 {
    if (expr == nullptr) return false;
+   if (moved_result_decl (expr) != nullptr) return false;   // return T (a);
    if (is_lvalue_expr (expr)) return true;
    if (CmmSubexprExpr * sub = expr->toSubexprExpr ()) return aliases_storage (sub->param);
    if (expr->kind == condExpr)
@@ -1482,6 +1759,23 @@ bool enum_item_value (CmmEnumItem * item, long long & v, ConstSizes * sizes)
 
 int cpp_lib_typeinfo (CmmExpr * e, long long & value);   // cpp-common.cc
 
+
+/* The offset of the member f in an object of the class obj, as a constant (offsetof (T, m) and
+   & ((T *) 0)->m). A member of an anonymous union or struct has the offset of that one added,
+   as lib_member_shift of pasm does for p->m: the class without a name does not know the class
+   around it, so c_field_offset gives the offset in the anonymous class alone (offsetof (A, i)
+   of struct A { int k; union { int i; float f; }; }; was 0, 4 in g++). */
+static long const_member_offset (CmmClass * obj, CmmSimpleDecl * f)
+{
+   long off = c_field_offset (f);
+   CmmClass * mc = member_class (f);
+   long anon = 0;
+   if (off >= 0 && obj != nullptr && mc != nullptr && mc->item_name == "" && mc->item_context == nullptr &&
+       ! cmm_lib_named_member.contains (mc) && cpp_lib_anon_offset (complete_class (obj), mc, anon))
+      off = off + anon;
+   return off;
+}
+
 bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
 {
    if (expr == nullptr) return false;
@@ -1509,7 +1803,11 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
       {
          CmmDecl * d = a->field_name != nullptr && a->field_name->item_decl != nullptr ? a->field_name->item_decl : a->item_decl;
          CmmSimpleDecl * f = d != nullptr ? d->toSimpleDecl () : nullptr;
-         if (f != nullptr && ! f->is_function && is_field (f) && ! is_static_field (f)) { v = c_field_offset (f); return true; }
+         if (f != nullptr && ! f->is_function && is_field (f) && ! is_static_field (f))
+         {
+            v = const_member_offset (class_of_ptr (obj->item_type), f);
+            return true;
+         }
       }
    }
    if (kind == charValue) { v = char_literal (expr->toCharValue ()->value); return true; }
@@ -1605,7 +1903,7 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
                if (cls == nullptr || mn == nullptr) return false;
                CmmSimpleDecl * f = field_by_name (cls, mn->id);
                if (f == nullptr || ! is_field (f)) return false;
-               v = c_field_offset (f);
+               v = const_member_offset (cls, f);
                return v >= 0;
             }
             if (ln != nullptr && p2 == nullptr && p1->toExpr () != nullptr && ln->item_decl != nullptr)
@@ -1639,10 +1937,8 @@ bool const_int_value (CmmExpr * expr, long long & v, ConstSizes * sizes)
 
 /* --wide-int (cmm_main.cc): mezivysledky int 64bitove (generatory x86-64, basic) */
 bool cmm_wide_int = false;
-// string je vzdy trida C-- (R9): lib/cmm-string-rc.h nebo (--plain-string) lib/cmm-string.h
-bool cmm_mangle_itanium = false;   // --mangle=itanium, CMM_MANGLE=itanium: jmena funkci podle Itanium ABI
-bool cmm_import_classes = false;   // --import-classes, CMM_IMPORT_CLASSES=1 (jinak jen jasny C--)
-bool cmm_rc_string = true;       // trida nad cm_string (lib/cmm-string-rc.h); --plain-string: false
+// string is always a class of C-- (R9): lib/cmm-string-rc.h, over cm_string of the runtime
+bool cmm_import_classes = false;   // --import-classes (jinak jen jasny C--)
 
 /* ======================================================================
 
@@ -1828,6 +2124,138 @@ static bool c_anon_member (CmmClass * cls, CmmClass * inner)
 }
 
 /* [baze] [vptr] [polozky s prirozenym zarovnanim]; velikost na zarovnani tridy */
+/* --debug=layout (step B2 of docs/options-and-classes-plan.md): the layout of a class of the
+   source made here against the one of the Itanium C++ ABI (cpp_lib_layout) - a line for a
+   class where they differ, with the first difference */
+static void c_layout_compare (CmmClass * cls)
+{
+   if (cls->item_name == "") return;
+   LibLayout * l = cpp_lib_layout (cls);
+   string name = cls->item_name;
+   if (l == nullptr || l->state != LL_OK)
+   {
+      fprintf (stderr, "layout %s: no layout of the ABI (%s)\n", name.c_str (), l == nullptr ? "no definition" : l->why.c_str ());
+      return;
+   }
+   string diff = "";
+   if (l->size != cls->layout_size) diff = "size " + LongToStr (cls->layout_size) + ", ABI " + LongToStr (l->size);
+   else if (l->align != cls->layout_align) diff = "align " + LongToStr (cls->layout_align) + ", ABI " + LongToStr (l->align);
+   else if (l->polymorphic && cls->layout_vptr > 0) diff = "vptr at " + LongToStr (cls->layout_vptr) + ", ABI 0";
+   if (diff == "" && cls->members != nullptr)
+      for (CmmItem * item = cls->members->first; item != nullptr && diff == ""; item = item->next)
+         if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+            if (is_field (decl) && l->field_offsets.contains (decl) && l->field_offsets.get (decl) != decl->layout_offset)
+               diff = "member " + decl->item_name + " at " + LongToStr (decl->layout_offset) + ", ABI " + LongToStr (l->field_offsets.get (decl));
+   if (diff != "") fprintf (stderr, "layout %s: %s\n", name.c_str (), diff.c_str ());
+   else fprintf (stderr, "layout %s: same\n", name.c_str ());
+}
+
+/* B2 of docs/options-and-classes-plan.md: a class of the source laid out as g++ does it
+   (cpp_lib_layout: the members of a derived class start in the tail padding of a base that
+   is not a POD, an empty base takes no place). false: the class keeps the layout of C-- -
+   a union, a packed or aligned class, a class of a source of C, more bases or a virtual one,
+   a base that would not be at the start of the object (a class with virtual functions whose
+   base has none: the ABI puts the vptr first - the generators convert a pointer to the
+   first base without a change of the address), bit fields, an anonymous member, and a class
+   whose base or member kept the layout of C-- with another size. */
+/* the classes of the source that got the layout of the ABI (c_abi_layout) */
+static Dictionary <CmmClass *, bool> c_abi_classes;
+
+/* A member that is kept as bits (unsigned a : 3;): the unit it is read and written through (its
+   offset in the object and its size in bytes), the first bit in the unit and the number of
+   bits. A class of a library header (--lib-headers), and a class of the source with the layout
+   of the ABI (cmm_sw.abi_bits). false: not a bit field, or a class of the source with the
+   layout of C--, where a bit field is a whole member of its type. One question for the
+   generators (it was cpp_lib_bit_field with a test of the file at every place). */
+bool c_bit_field (CmmSimpleDecl * field, long & unit_offset, long & unit_size, long & shift, long & width)
+{
+   if (field == nullptr || field->width == nullptr || ! is_field (field)) return false;
+   CmmClass * fc = complete_class (member_class (field));
+   if (fc == nullptr) return false;
+   if (cpp_header_kind (fc))
+      return cpp_lib_bit_field (field, unit_offset, unit_size, shift, width);
+   c_class_layout (fc);
+   if (! c_abi_classes.contains (fc)) return false;
+   return cpp_lib_bit_field (field, unit_offset, unit_size, shift, width);
+}
+
+static bool c_abi_agrees (CmmClass * c)
+{
+   c = complete_class (c);
+   if (c == nullptr || c->members == nullptr) return false;
+   c_class_layout (c);
+   // an imported class (the attribute size, the text of the gcc plugin): its size is not in its
+   // declaration - cpp_lib_layout takes it for an empty class (class Counter : public QWidget
+   // was 16 bytes with QWidget of 48: the members of Counter lay over the base)
+   if (find_attr (c->attr, "size") != nullptr) return false;
+   if (is_cpp_class (c)) return true;
+   LibLayout * l = cpp_lib_layout (c);
+   if (l == nullptr || l->state != LL_OK || l->size != c->layout_size || l->align != c->layout_align) return false;
+   // a class that kept the layout of C--: the members of a class derived from it start where
+   // the ABI ends its data (dsize) - no member of it may lie behind that place (struct D : B
+   // { union { char c; int i; }; char t; }; had t at 20 with the data of the ABI ending at 17,
+   // and a class derived from D would have put a member of its own there)
+   if (! c_abi_classes.contains (c) && c->item_name != "" && c_class_data_end (c) > l->dsize) return false;
+   return true;
+}
+
+static bool c_abi_layout (CmmClass * cls)
+{
+   if (cls->style == unionStyle || cls->item_name == "" || cmm_c_source ()) return false;
+   if (cmm_class_packed.contains (cls) || cmm_class_aligned.contains (cls)) return false;
+   LibLayout * l = cpp_lib_layout (cls);
+   if (l == nullptr || l->state != LL_OK || l->is_union) return false;
+   if (l->vbases.size () > 0 || l->bases.size () > 1) return false;
+   if (l->bases.size () == 1 && l->base_offsets.get (0) != 0) return false;
+   CmmClass * base = base_class (cls);
+   if ((base != nullptr) != (l->bases.size () == 1)) return false;
+   if (base != nullptr && ! c_abi_agrees (base)) return false;
+   bool own_vptr = has_vptr (cls) && ! has_vptr (base);
+   if (own_vptr && base != nullptr) return false;
+   if (l->polymorphic != (has_vptr (cls) || has_vptr (base))) return false;
+   if (cls->members == nullptr) return false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+   {
+      if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+         if (is_field (decl))
+         {
+            if (! l->field_offsets.contains (decl)) return false;
+            // (a bit field has no offset of its own: only for a generator that knows bits)
+            if (l->field_offsets.get (decl) < 0 && (! cmm_sw.abi_bits || ! l->bit_starts.contains (decl))) return false;
+            // a member that is an object (or an array of objects) of a class
+            CmmType * t = is_ref_decl (decl) ? nullptr : decl->item_type;
+            while (t != nullptr && t->toArrayDeclarator () != nullptr) t = t->toArrayDeclarator ()->type_from;
+            t = t == nullptr ? nullptr : strip_type (t);
+            if (t != nullptr && t->toClass () != nullptr && ! c_abi_agrees (t->toClass ())) return false;
+         }
+      // an anonymous union or struct: at its place of the ABI, itself with the layout of C--
+      // (the one of the ABI for a class without bases and virtual functions - c_abi_agrees)
+      if (CmmClass * inner = item->toClass ())
+         if (c_anon_member (cls, inner))
+            if (! l->anon_offsets.contains (inner) || ! c_abi_agrees (inner)) return false;
+   }
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmClass * inner = item->toClass ())
+         if (c_anon_member (cls, inner)) c_anon_offset.store (inner, l->anon_offsets.get (inner));
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+         if (is_field (decl))
+         {
+            decl->layout_offset = l->field_offsets.get (decl);
+            if (decl->layout_offset < 0)
+            {
+               // a bit field: the offset of the unit it is read and written through
+               long unit_size = l->bit_units.get (decl);
+               decl->layout_offset = l->bit_starts.get (decl) / (unit_size * 8) * unit_size;
+            }
+         }
+   c_abi_classes.store (cls, true);
+   cls->layout_vptr = own_vptr ? 0 : -1;
+   cls->layout_size = l->size;
+   cls->layout_align = l->align;
+   return true;
+}
+
 void c_class_layout (CmmClass * cls)
 {
    cls = complete_class (cls);
@@ -1839,7 +2267,8 @@ void c_class_layout (CmmClass * cls)
    cpp_lib_require_layout (cls);   // class of a library header: its layout must be known
    // --lib-headers: a class of the compiled source with more bases (QObject and QCache <K, T>):
    // only the first base would be in the object
-   if (cmm_lib_main != "" && ! cmm_lib_file (cls->src_file) && cls->base_list != nullptr &&
+   // (not when the class is a class of C++ as one of a header, B5: its bases are at their offsets)
+   if (cmm_lib_main != "" && ! cmm_sw.one_class && ! cmm_lib_file (cls->src_file) && cls->base_list != nullptr &&
        cls->base_list->first != nullptr && cls->base_list->first->next != nullptr)
       error ("Class " + cls->item_name + " of the compiled source has more base classes (not supported)");
    if (is_cpp_class (cls))
@@ -1847,6 +2276,12 @@ void c_class_layout (CmmClass * cls)
       cls->layout_size = attr_long (cls, "size", 8);
       cls->layout_align = attr_long (cls, "align", 8);
       cls->layout_state = 2;
+      return;
+   }
+   if (cmm_sw.abi_layout && c_abi_layout (cls))
+   {
+      cls->layout_state = 2;
+      if (cmm_sw.dbg_layout) fprintf (stderr, "layout %s: ABI\n", cls->item_name.c_str ());
       return;
    }
    CmmClass * base = base_class (cls);
@@ -1910,6 +2345,7 @@ void c_class_layout (CmmClass * cls)
    cls->layout_align = align;
    cls->layout_size = off > 0 ? round_up (off, align) : 1;
    cls->layout_state = 2;
+   if (cmm_sw.dbg_layout) c_layout_compare (cls);
 }
 
 long c_class_size (CmmClass * cls)
@@ -1918,12 +2354,45 @@ long c_class_size (CmmClass * cls)
 }
 
 /* posun polozky (i v bazi - posun v objektu baze, baze je na zacatku) */
+/* the end of the data of an object of the class: behind its last member (or the pointer to the
+   table of virtual methods, or the data of the base). The bytes after it are padding, and a
+   derived class may keep its members there (struct Base { virtual ...; int a; }; struct Derived :
+   Base { int b; }; - b is at 12, sizeof (Base) is 16): an assignment through Base & must not
+   copy them. */
+long c_class_data_end (CmmClass * cls)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr) return 0;
+   long size = c_class_size (cls);
+   if (is_cpp_class (cls) || cls->style == unionStyle || cls->members == nullptr) return size;
+   long end = 0;
+   CmmClass * base = base_class (cls);
+   if (base != nullptr) end = c_class_data_end (base);
+   if (cls->layout_vptr >= 0 && cls->layout_vptr + 8 > end) end = cls->layout_vptr + 8;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+   {
+      if (CmmSimpleDecl * decl = item->toSimpleDecl ())
+         if (is_field (decl))
+         {
+            long e = decl->layout_offset + c_decl_size (decl);
+            // (a bit field: the byte of its last bit, not the end of its unit)
+            long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+            if (c_bit_field (decl, unit_off, unit_size, shift, width)) e = unit_off + (shift + width + 7) / 8;
+            if (e > end) end = e;
+         }
+      if (CmmClass * inner = item->toClass ())
+         if (c_anon_member (cls, inner)) return size;
+   }
+   if (end <= 0 || end > size) end = size;
+   return end;
+}
+
 long c_field_offset (CmmSimpleDecl * field)
 {
    c_class_layout (member_class (field));
    // class of a library header: offset from the computed layout of C++ (cpp-lib.cc)
    if (CmmClass * fc = member_class (field))
-      if (cmm_lib_dirs.size () > 0 && cmm_lib_file (fc->src_file))
+      if (cpp_header_kind (fc))
       {
          long off = cpp_lib_field_offset (field);
          long unit_off = 0, unit_size = 0, shift = 0, width = 0;
@@ -1980,6 +2449,13 @@ bool c_sizeof (CmmSizeofExpr * e, long long & v)
       else if (p != nullptr)
          x = p;
    }
+   // sizeof ("text"), sizeof ("__" "or" "__") - the characters and the zero (the table of the names
+   // of the methods of vm.c of Kuroko)
+   if (t == nullptr && x->kind == stringValue)
+   {
+      v = (long long) string_literal_bytes (x->toStringValue ()).length () + 1;
+      return true;
+   }
    if (t == nullptr)
    {
       if (x->kind == simpleName)
@@ -1994,4059 +2470,6 @@ bool c_sizeof (CmmSizeofExpr * e, long long & v)
    if (t == nullptr) return false;
    v = c_type_size (t);
    return true;
-}
-
-/* ======================================================================
-
-   Sablony (2026-11-15) - jednoducha varianta: sablony trid a funkci v hlavnim
-   souboru se rozvinou v textu programu (tpl_expand) a pak se preklada obycejny
-   C-- bez sablon (vsechny generatory beze zmeny).  Odvozeni argumentu funkcni
-   sablony z typu argumentu volani (maxi (1, 2) => maxi_int) dava prvni pruchod
-   (parser + resolve_types na puvodnim textu, tpl_deduce_calls).
-
-   ====================================================================== */
-
-/* --- prvni pruchod: volani funkcnich sablon s odvozenymi argumenty --- */
-
-static string tpl_simple_text (CmmSimpleType * st)
-{
-   string u = st->a_unsigned ? "unsigned " : "";
-   if (st->a_void) return "void";
-   if (st->a_bool) return "bool";
-   if (st->a_char && ! st->a_int) return u + "char";
-   if (st->a_short) return u + "short";
-   if (st->a_long_long) return u + "long long";
-   if (st->a_long) return u + "long";
-   if (st->a_float) return "float";
-   if (st->a_long_double) return "long double";
-   if (st->a_double) return "double";
-   return u + "int";
-}
-
-/* typ jako text C-- (top: const na nejvyssi urovni se vynecha - parametr hodnotou) */
-static string tpl_type_text (CmmType * t, bool top)
-{
-   if (t == nullptr) return "";
-   if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ())
-   {
-      // (the real libstdc++: a reference as an argument of a template stays one -
-      // _Deque_iterator <T, T &, T *>: its operator * returns the second argument)
-      string s = tpl_type_text (r->type_from, top && ! (cmm_lib_main != "" && cmm_imacros != ""));
-      if (! top && s != "" && cmm_lib_main != "" && cmm_imacros != "") return s + " &";
-      return s;
-   }
-   if (CmmPointerDeclarator * p = t->toPointerDeclarator ())
-   {
-      string s = tpl_type_text (p->type_from, false);
-      return s == "" ? string ("") : s + " *";
-   }
-   if (CmmArrayDeclarator * a = t->toArrayDeclarator ())
-   {
-      string s = tpl_type_text (a->type_from, false);
-      return s == "" ? string ("") : s + " *";
-   }
-   if (CmmConstSpecifier * c = t->toConstSpecifier ())
-   {
-      string s = tpl_type_text (c->type_spec, false);
-      if (top || s == "") return s;
-      return "const " + s;
-   }
-   if (CmmDeclSpec * d = t->toDeclSpec ()) return tpl_type_text (d->type_spec, top);
-   if (CmmSimpleType * st = t->toSimpleType ()) return tpl_simple_text (st);
-   if (CmmTemplateName * tn = t->toTemplateName ())
-   {
-      string result = get_name (tn->left) + " <";
-      bool any = false;
-      for (CmmTemplateArg * a = tn->template_args != nullptr ? tn->template_args->first : nullptr; a != nullptr; a = a->next)
-      {
-         string s = "";
-         if (CmmSimpleDecl * sd = a->value != nullptr ? a->value->toSimpleDecl () : nullptr)
-         {
-            CmmType * at = sd->item_type != nullptr ? sd->item_type : sd->type_spec;
-            // (--lib-headers) an argument that is a template with arguments not known yet
-            // (std::allocator <std::pair <const _Key, _Tp> > in a pattern): its type is the
-            // template itself - the text as it is written, with the arguments
-            if (cmm_lib_main != "" && sd->item_type != nullptr && sd->type_spec != nullptr)
-               if (CmmClass * ac = sd->item_type->toClass ())
-                  if (ac->template_decl != nullptr) at = sd->type_spec;
-            // (--lib-headers) const T as an argument (std::pair <const Key, T>): the type of the
-            // argument is T alone - the text as it is written; pair <const int, int> and
-            // pair <int, int> are two instances
-            if (cmm_lib_main != "" && sd->item_type != nullptr && sd->type_spec != nullptr && sd->type_spec->toConstSpecifier () != nullptr &&
-                sd->item_type->toPointerDeclarator () == nullptr && sd->item_type->toReferenceDeclarator () == nullptr &&
-                sd->item_type->toArrayDeclarator () == nullptr)
-               at = sd->type_spec;
-            s = tpl_type_text (at, false);
-         }
-         if (s == "") return "";
-         result = result + (any ? ", " : " ") + s;
-         any = true;
-      }
-      return result + " >";
-   }
-   // ns::Pair <const K, V>: the template name after the qualifier, with its arguments
-   if (t->kind == compoundName && cmm_lib_main != "")
-      if (CmmCompoundName * qn = t->toExpr ()->toCompoundName ())
-         if (qn->left != nullptr && qn->right != nullptr && qn->right->toTemplateName () != nullptr)
-         {
-            string rs = tpl_type_text (qn->right, false);
-            return rs == "" ? string ("") : get_name (qn->left) + "::" + rs;
-         }
-   if (t->kind == simpleName || t->kind == compoundName)
-      return get_name (t->toExpr ()->toName ());
-   // --lib-headers: the text is read again in the global scope - with the namespaces and the
-   // classes of the type (Qt::DropAction, QInputMethodEvent::Attribute)
-   if (cmm_lib_main != "" && (t->toClass () != nullptr || t->toEnum () != nullptr))
-   {
-      CmmDecl * d = t->toClass () != nullptr ? (CmmDecl *) t->toClass () : (CmmDecl *) t->toEnum ();
-      string text = d->item_name;
-      if (CmmClass * c = t->toClass ())
-         if (c->name != "" && c->item_context != nullptr && c->item_context->toClass () != nullptr &&
-             c->item_name == c->item_context->toClass ()->item_name + "_" + c->name)
-            text = c->name;   // nested class renamed to Outer_Inner
-      CmmScope * sc = d->item_context;
-      for (int guard = 0; sc != nullptr && guard < 20; guard ++)
-      {
-         if (CmmClass * oc = sc->toClass ())
-         {
-            if (oc->template_decl != nullptr || oc->item_name == "") break;
-            string on = oc->item_name;
-            if (oc->name != "" && oc->item_context != nullptr && oc->item_context->toClass () != nullptr &&
-                oc->item_name == oc->item_context->toClass ()->item_name + "_" + oc->name)
-               on = oc->name;
-            text = on + "::" + text;
-         }
-         else if (CmmNamespace * ns = sc->toNamespace ())
-         {
-            if (ns->item_name == "") break;
-            text = ns->item_name + "::" + text;
-         }
-         else break;
-         sc = sc->item_context;
-      }
-      return text;
-   }
-   if (CmmClass * cls = t->toClass ()) return cls->item_name;
-   if (CmmEnum * en = t->toEnum ()) return en->item_name;
-   return "";
-}
-
-static CmmType * exc_expr_type (CmmExpr * e);   // typ vyrazu i bez item_type (oddil Vyjimky)
-CmmType * int_literal_type (string text);       // comp-passes.cc
-
-/* --- prvni pruchod: pouzite metody instanci sablon trid (C++ generuje jen pouzite) --- */
-
-class TplUsed : public TreeIfc
-{
-public:
-   Dictionary <string, bool> * inst;              // jmena instanci trid (Box_int)
-   Dictionary <string, bool> used;                 // "Box_int::get"
-   Sequence <string> queue;
-   Sequence <CmmSimpleDecl *> funcs;               // definice funkci a metod (s telem)
-   Dictionary <string, bool> seen;
-   bool collect;                                   // 1. faze: sber definic
-   TplUsed () : inst (nullptr), collect (true) { }
-   void add (string name, CmmBasic * value) override { visit (value); }
-
-   string key_of (CmmSimpleDecl * d)
-   {
-      CmmClass * cls = member_class (d);
-      if (cls == nullptr || ! inst->contains (cls->item_name)) return "";
-      return cls->item_name + "::" + d->item_name;
-   }
-
-   /* metoda, ktera se generuje vzdy (konstruktor, destruktor, virtualni, operator) */
-   bool always (CmmSimpleDecl * d)
-   {
-      if (d->is_constructor || d->is_destructor || is_ctor_decl (d) || is_dtor_decl (d)) return true;
-      if (d->virtual_method || d->is_virtual) return true;
-      return d->item_name.substr (0, 8) == "operator";
-   }
-
-   void mark (string key)
-   {
-      if (key == "" || used.contains (key)) return;
-      used.store (key, true);
-      queue.push (key);
-   }
-
-   void visit (CmmBasic * b)
-   {
-      if (b == nullptr) return;
-      if (collect)
-      {
-         if (CmmSimpleDecl * d = b->toSimpleDecl ())
-            if (d->body != nullptr)
-            {
-               funcs.add (d);
-               visit_children (b);
-               return;   // telo se prochazi az ve 2. fazi
-            }
-         visit_children (b);
-         return;
-      }
-      b->subitems (this);
-      if (CmmExpr * e = b->toExpr ())
-         if (e->item_decl != nullptr)
-            if (CmmSimpleDecl * d = e->item_decl->toSimpleDecl ())
-               if (is_method (d)) mark (key_of (d));
-      // for (x : s) - range_lower vola s.size () (operator [] se generuje vzdy)
-      if (CmmForStat * f = b->toForStat ())
-         if (f->iter_expr != nullptr)
-            if (CmmClass * c = class_of_type (exc_expr_type (f->iter_expr)))
-               if (inst->contains (c->item_name)) mark (c->item_name + "::size");
-   }
-
-   void visit_children (CmmBasic * b)
-   {
-      b->subitems (this);
-      if (CmmClass * cls = b->toClass ())
-         if (cls->members != nullptr)
-            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-               visit (item);
-   }
-
-   void body (CmmSimpleDecl * d)
-   {
-      bool save = collect;
-      collect = false;
-      d->subitems (this);   // inicializacni seznam konstruktoru, implicitni hodnoty
-      visit (d->body);
-      collect = save;
-   }
-
-   void run (CmmItemSect * list)
-   {
-      for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
-         visit (item);
-      collect = false;
-      /* koreny: kod mimo instance a vzdy generovane metody instanci */
-      for (int k = 0; k < funcs.size (); k ++)
-      {
-         CmmSimpleDecl * d = funcs.get (k);
-         string key = key_of (d);
-         if (key == "" || always (d))
-         {
-            if (key != "") used.store (key, true);
-            body (d);
-         }
-      }
-      while (queue.size () > 0)
-      {
-         string key = queue.last ();
-         queue.pop ();
-         for (int k = 0; k < funcs.size (); k ++)
-         {
-            CmmSimpleDecl * d = funcs.get (k);
-            if (key_of (d) == key) body (d);
-         }
-      }
-   }
-};
-
-void tpl_used_methods (CmmItemSect * list, Sequence <string> & classes, Sequence <string> & result)
-{
-   Dictionary <string, bool> inst;
-   for (int k = 0; k < classes.size (); k ++) inst.store (classes.get (k), true);
-   TplUsed t;
-   t.inst = &inst;
-   t.run (list);
-   for (int k = 0; k < t.funcs.size (); k ++)
-   {
-      string key = t.key_of (t.funcs.get (k));
-      if (key != "" && t.used.contains (key) && ! t.seen.contains (key))
-      {
-         t.seen.store (key, true);
-         result.add (key);
-      }
-   }
-}
-
-/* --- rozvinuti sablon v textu hlavniho souboru --- */
-
-class TplTok
-{
-public:
-   string text;
-   int kind;    // 0 jmeno, 1 cislo, 2 retezec nebo znak, 3 oddelovac, 4 direktiva
-   int line;    // 0 => token z textu argumentu (bez pozice v souboru)
-   int col;
-   int pos;     // znaky [pos, end) v textu souboru
-   int end;
-   bool glue;   // tesne za predchozim tokenem (> > => >>)
-};
-
-static bool tpl_alpha (char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-static bool tpl_digit (char c) { return c >= '0' && c <= '9'; }
-
-/* delka interpunkce od i (znaky primo - drive text hodnotou a substr: kopie celeho zdroje u kazdeho
-   tokenu, 2026-12-09) */
-static int tpl_punct_len (string * text, int i)
-{
-   int len = text->length ();
-   char c0 = (* text) [i];
-   char c1 = i + 1 < len ? (* text) [i + 1] : ' ';
-   char c2 = i + 2 < len ? (* text) [i + 2] : ' ';
-   if ((c0 == '-' && c1 == '>' && c2 == '*') || (c0 == '<' && c1 == '<' && c2 == '=') || (c0 == '.' && c1 == '.' && c2 == '.'))
-      return 3;
-   if ((c0 == ':' && c1 == ':') || (c0 == '-' && c1 == '>') || (c0 == '+' && c1 == '+') || (c0 == '-' && c1 == '-') ||
-       (c0 == '<' && c1 == '<') || (c0 == '<' && c1 == '=') || (c0 == '>' && c1 == '=') || (c0 == '=' && c1 == '=') ||
-       (c0 == '!' && c1 == '=') || (c0 == '&' && c1 == '&') || (c0 == '|' && c1 == '|') || (c0 == '.' && c1 == '*') ||
-       ((c0 == '+' || c0 == '-' || c0 == '*' || c0 == '/' || c0 == '%' || c0 == '&' || c0 == '|' || c0 == '^') && c1 == '='))
-      return 2;
-   return 1;   // > vzdy samostatne (Box <Box <int>>), >> a >>= drzi glue
-}
-
-static void tpl_lex (string text, Sequence <TplTok *> & toks, bool with_pos)
-{
-   int len = text.length ();
-   int i = 0;
-   int line = 1;
-   int col = 0;
-   bool line_start = true;
-   int prev_end = -1;
-   while (i < len)
-   {
-      char c = text [i];
-      if (c == '\n') { i ++; line ++; col = 0; line_start = true; continue; }
-      if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') { i ++; col ++; continue; }
-      if (c == '/' && i + 1 < len && text [i + 1] == '/')
-      {
-         while (i < len && text [i] != '\n') { i ++; col ++; }
-         continue;
-      }
-      if (c == '/' && i + 1 < len && text [i + 1] == '*')
-      {
-         i += 2;
-         col += 2;
-         while (i < len && ! (text [i] == '*' && i + 1 < len && text [i + 1] == '/'))
-         {
-            if (text [i] == '\n') { line ++; col = 0; }
-            else col ++;
-            i ++;
-         }
-         i += 2;
-         col += 2;
-         continue;
-      }
-      TplTok * t = new TplTok;
-      t->line = with_pos ? line : 0;
-      t->col = col + 1;
-      t->pos = i;
-      t->glue = i == prev_end;
-      int start = i;
-      if (c == '#' && line_start)
-      {
-         while (i < len && text [i] != '\n')
-         {
-            if (text [i] == '\\' && i + 1 < len && text [i + 1] == '\n') { i += 2; line ++; col = 0; }
-            else { i ++; col ++; }
-         }
-         t->kind = 4;
-      }
-      else if (tpl_alpha (c))
-      {
-         while (i < len && (tpl_alpha (text [i]) || tpl_digit (text [i]))) { i ++; col ++; }
-         t->kind = 0;
-      }
-      else if (tpl_digit (c) || (c == '.' && i + 1 < len && tpl_digit (text [i + 1])))
-      {
-         while (i < len)
-         {
-            char d = text [i];
-            if (tpl_alpha (d) || tpl_digit (d) || d == '.') { i ++; col ++; }
-            else if ((d == '+' || d == '-') && (text [i - 1] == 'e' || text [i - 1] == 'E' ||
-                     text [i - 1] == 'p' || text [i - 1] == 'P')) { i ++; col ++; }
-            else break;
-         }
-         t->kind = 1;
-      }
-      else if (c == '"' || c == '\'')
-      {
-         i ++;
-         col ++;
-         while (i < len && text [i] != c && text [i] != '\n')
-         {
-            if (text [i] == '\\' && i + 1 < len) { i ++; col ++; }
-            i ++;
-            col ++;
-         }
-         if (i < len && text [i] == c) { i ++; col ++; }
-         t->kind = 2;
-      }
-      else
-      {
-         int n = tpl_punct_len (& text, i);
-         i += n;
-         col += n;
-         t->kind = 3;
-      }
-      t->text = text.substr (start, i - start);
-      t->end = i;
-      prev_end = i;
-      line_start = false;
-      toks.add (t);
-   }
-}
-
-static string tpl_mangle (string arg)
-{
-   string result = "";
-   bool sep = false;
-   for (int i = 0; i < (int) arg.length (); i ++)
-   {
-      char c = arg [i];
-      string add = "";
-      if (tpl_alpha (c) || tpl_digit (c)) add = arg.substr (i, 1);
-      else if (c == '*') add = "P";
-      else if (c == '&') add = "R";
-      else if (c == '-') add = "m";
-      if (add == "") sep = true;
-      else
-      {
-         if (sep && result != "") result = result + "_";
-         result = result + add;
-         sep = false;
-      }
-   }
-   return result;
-}
-
-/* sablony v AST: typ argumentu volani funkcni sablony (text, bez const nahore; jako prvni
-   pruchod textoveho rozvinuti) a jeho uzel */
-string tpl_ast_expr_type (CmmExpr * e, CmmType * & type)
-{
-   type = nullptr;
-   if (e == nullptr) return "";
-   if (e->kind == stringValue) return "const char *";
-   // true, false (qt_stroke_side (& fwit, this, false, & t) of qstroker.cpp: an argument of
-   // an unknown type left the call as an ordinary call - tpl_exact_plain)
-   if (e->kind == simpleName && e->toSimpleName () != nullptr &&
-       (e->toSimpleName ()->id == "true" || e->toSimpleName ()->id == "false"))
-      return "bool";
-   type = exc_expr_type (e);
-   return tpl_type_text (type, true);
-}
-
-/* sablony v AST: tela nepouzitych metod instanci se zahodi (jako v C++ a v textovem
-   rozvinuti - telo nemusi jit prelozit pro kazdy argument, Box <Point *>::twice) */
-void tpl_ast_drop_unused (CmmItemSect * list, Sequence <string> & classes)
-{
-   if (classes.size () == 0) return;
-   Sequence <string> used_list;
-   tpl_used_methods (list, classes, used_list);
-   Dictionary <string, bool> used;
-   for (int k = 0; k < used_list.size (); k ++) used.store (used_list.get (k), true);
-   Dictionary <string, bool> inst;
-   for (int k = 0; k < classes.size (); k ++) inst.store (classes.get (k), true);
-   for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
-   {
-      CmmClass * cls = item->toClass ();
-      if (cls == nullptr || ! inst.contains (cls->item_name) || cls->members == nullptr) continue;
-      if (cm_explicit_decls.contains (cls)) continue;   // explicitni instance: vsechny metody
-      for (CmmItem * m = cls->members->first; m != nullptr; m = m->next)
-         if (CmmSimpleDecl * d = m->toSimpleDecl ())
-            if (d->body != nullptr && ! used.contains (cls->item_name + "::" + d->item_name) && ! cm_explicit_decls.contains (d))
-            {
-               // vzdy: konstruktor, destruktor, virtualni metoda, operator (TplUsed::always)
-               if (d->is_constructor || d->is_destructor || is_ctor_decl (d) || is_dtor_decl (d)) continue;
-               if (d->virtual_method || d->is_virtual || d->item_name == "") continue;
-               if (d->item_name.substr (0, 8) == "operator" || d->toConstructorDecl () != nullptr) continue;
-               // a body of a header read on demand: something asked for it (detach () of
-               // QList <T> in its operator [] defined outside of the class - not in this list)
-               if (cmm_lib_lazy_read.contains (d)) continue;
-               d->body = nullptr;
-            }
-   }
-}
-
-/* sablony v AST (CMM_AST_TEMPLATES, comp.cc tpl_instantiate_class): jmeno instance jako
-   textove rozvinuti (Box <int> => Box_int) a text argumentu sablony */
-string tpl_ast_mangle (string name, Sequence <string> & args)
-{
-   string mangled = name;
-   for (int k = 0; k < args.size (); k ++)
-      mangled = mangled + "_" + tpl_mangle (args.get (k));
-   return mangled;
-}
-
-string tpl_ast_arg_text (CmmType * t)
-{
-   return tpl_type_text (t, false);
-}
-
-
-/* ======================================================================
-
-   Vyjimky (2026-11-15) - try / catch / throw prepsane v textu programu (za sablonami)
-   na setjmp / longjmp z behove knihovny (../cminirt/cminirt.c, oddil VYJIMKY):
-
-      try { A } catch (E & e) { B } catch (...) { C }
-      =>  { if (_setjmp (cm_try_push ("|E|...|")) == 0) { A cm_try_pop (); }
-            else if (cm_catch ("E")) { int cm_h1 = cm_exc_begin (); { E & e = * (E *) cm_exc_data ();
-                 if (_setjmp (cm_try_push ("")) == 0) { { B } cm_try_pop (); } else cm_h1 = 1; }
-                 cm_exc_end (cm_h1); }
-            else if (cm_catch ("...")) { ... { C } ... }
-            else cm_exc_resume (); }
-      throw x;  =>  { T cm_exc_v = x; cm_throw ("|T|Baze|", & cm_exc_v, sizeof (T), drop); }
-      throw;    =>  cm_rethrow ();
-      return, break, continue z bloku try => nejdriv cm_try_pop () (z obsluhy i cm_exc_end)
-
-   Uklid (2026-11-15, README kap. 94): lokalni promenna s destruktorem (trida, retezec)
-   primo v bloku { } - zbytek bloku je blok uklidu (cm_try_push (""));
-   vyjimka v nem skoci na konec bloku, ten normalne skonci (generator zavola destruktory)
-   a vyjimka se siri dal:
-
-      R a; zbytek  =>  { int cm_u1 = 0; { R a; if (_setjmp (cm_try_push ("")) == 0)
-                           { zbytek cm_try_pop (); } else cm_u1 = 1; } if (cm_u1) cm_exc_resume (); }
-
-   Neobslouzenou vyjimku pozna cm_throw predem (seznamy typu obsluh v cm_try_push) =>
-   terminate bez uklidu jako g++.  Kopii vyhozeneho objektu s destruktorem rusi pomocna
-   funkce static void cm_exc_drop_N (void * p) { delete (T *) p; } (pred deklaraci s throw;
-   retezec: prirazeni prazdneho retezce, delete).
-
-   Typ vyrazu za throw a promenne k uklidu urci prvni pruchod (parser a resolve_types).
-
-   ====================================================================== */
-
-/* jmeno typu pro porovnani throw / catch: bez const, "unsigned" => "unsigned int" ... */
-static string exc_norm (string t)
-{
-   Sequence <TplTok *> toks;
-   tpl_lex (t, toks, false);
-   string result = "";
-   for (int i = 0; i < toks.size (); i ++)
-   {
-      string w = toks.get (i)->text;
-      if (w == "const" || w == "volatile" || w == "&" || w == "&&" || w == "struct" || w == "class") continue;
-      if (w == "std" && i + 1 < toks.size () && toks.get (i + 1)->text == "::") { i ++; continue; }
-      if (result != "") result = result + " ";
-      result = result + w;
-   }
-   if (result == "unsigned") return "unsigned int";
-   if (result == "signed" || result == "signed int") return "int";
-   if (result == "long int" || result == "signed long") return "long";
-   if (result == "unsigned long int") return "unsigned long";
-   if (result == "short int") return "short";
-   if (result == "unsigned short int") return "unsigned short";
-   if (result == "long long int") return "long long";
-   return result;
-}
-
-/* typ vyrazu za throw - i kdyz ho parser neurcil (i + 1, -x, (x)) */
-static CmmType * exc_expr_type (CmmExpr * e)
-{
-   for (int guard = 0; e != nullptr && guard < 100; guard ++)
-   {
-      if (e->item_type != nullptr) return e->item_type;
-      // sizeof (T), alignof (T): unsigned long, not the type T (qMax (sizeof (void *),
-      // __alignof__ (Node)) of QMap of Qt 4 was an instance of qMax for the class Node)
-      if (e->kind == sizeofExpr) return int_literal_type ("0ul");
-      if (CmmCallExpr * ac = e->toCallExpr ())
-         if (ac->left != nullptr && ac->left->kind == simpleName && ac->left->item_decl == nullptr &&
-             (get_simple_name (ac->left) == "alignof" || get_simple_name (ac->left) == "__alignof__"))
-            return int_literal_type ("0ul");
-      if (CmmBinaryExpr * b = e->toBinaryExpr ())
-      {
-         CmmType * lt = exc_expr_type (b->left);
-         CmmType * rt = exc_expr_type (b->right);
-         if (rt != nullptr && ov_real (ov_code (rt, false))) return rt;
-         return lt;
-      }
-      if (CmmSubexprExpr * se = e->toSubexprExpr ()) e = se->param;
-      else if (CmmUnaryExpr * u = e->toUnaryExpr ()) e = u->param;
-      else return nullptr;
-   }
-   return nullptr;
-}
-
-/* pruchod deklaracemi a telem funkci (prvni pruchod vyjimek) */
-class ExcVisitor : public TreeIfc
-{
-public:
-   string main_file;
-   Sequence <string> * keys;
-   Sequence <string> * values;
-   CmmSimpleDecl * func;   // funkce, v jejimz tele je uzel
-   ExcVisitor () : keys (nullptr), values (nullptr), func (nullptr) { }
-   void add (string name, CmmBasic * value) override { visit (value); }
-   virtual void node (CmmBasic * b) { }
-   void visit (CmmBasic * b)
-   {
-      if (b == nullptr) return;
-      b->subitems (this);
-      if (CmmSimpleDecl * d = b->toSimpleDecl ())
-         if (d->body != nullptr)
-         {
-            CmmSimpleDecl * outer = func;
-            func = d;
-            visit (d->body);
-            func = outer;
-         }
-      if (CmmClass * cls = b->toClass ())
-         if (cls->members != nullptr)
-            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-               visit (item);
-      node (b);
-   }
-   void run (CmmItemSect * list)
-   {
-      for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
-         visit (item);
-   }
-};
-
-/* throw x: "radek:sloupec" => typ \t |jmena typu a bazi| \t 1 (kopie potrebuje destruktor) */
-class ExcThrows : public ExcVisitor
-{
-public:
-   void node (CmmBasic * b) override
-   {
-      CmmThrowExpr * t = b->toThrowExpr ();
-      if (t == nullptr || t->inner_expr == nullptr || recallFileName (t->src_file) != main_file) return;
-      CmmExpr * e = t->inner_expr;
-      CmmType * et = exc_expr_type (e);
-      string type = e->kind == stringValue ? string ("const char *") : tpl_type_text (et, true);
-      CmmType * st = ov_strip (et);
-      CmmClass * cls = st != nullptr ? st->toClass () : nullptr;
-      /* throw T (args) - docasny objekt (typ volani konstruktoru parser neurci) */
-      CmmCallExpr * call = e->toCallExpr ();
-      if (call != nullptr && call->left != nullptr && call->left->item_decl != nullptr)
-         if (CmmClass * c = call->left->item_decl->toClass ())
-         {
-            cls = c;
-            type = c->item_name;
-         }
-      bool drop = false;
-      string names = "|";
-      if (cls != nullptr)
-      {
-         drop = needs_dtor (cls);
-         for (int guard = 0; cls != nullptr && guard < 50; guard ++)
-         {
-            names = names + cls->item_name + "|";
-            cls = base_class (cls);
-         }
-      }
-      else
-         names = names + exc_norm (type) + "|";
-      if (type != "")
-      {
-         keys->add (IntToStr (t->src_line) + ":" + IntToStr (t->src_col));
-         values->add (type + "\t" + names + "\t" + (drop ? "1" : "0"));
-      }
-   }
-};
-
-void exc_throw_types (CmmItemSect * list, string main_file, Sequence <string> & keys, Sequence <string> & values)
-{
-   ExcThrows t;
-   t.main_file = main_file;
-   t.keys = &keys;
-   t.values = &values;
-   t.run (list);
-}
-
-/* lokalni promenna, kterou je pri vyjimce treba uklidit (destruktor) */
-static bool exc_needs_cleanup (CmmSimpleDecl * d)
-{
-   if (d == nullptr || d->body != nullptr || is_func_decl (d) || is_static_decl (d)) return false;
-   if (is_ref_decl (d) || decl_has_pointer (d)) return false;
-   CmmType * t = d->item_type;
-   if (t == nullptr) return false;
-   CmmExpr * lim = nullptr;
-   CmmClass * cls = class_of_type (t);
-   if (cls == nullptr) cls = class_of_array (t, lim);
-   return cls != nullptr && needs_dtor (cls);
-}
-
-/* typ vysledku funkce pro docasnou promennou return (skalar, ukazatel, reference,
-   retezec; "" => bez docasne promenne - objekt tridy by se kopiroval navic) */
-static string exc_return_type (CmmSimpleDecl * func)
-{
-   CmmType * t = decl_result_type (func);
-   if (t == nullptr) return "";
-   bool ref = false;
-   CmmType * base = t;
-   if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) { ref = true; base = r->type_from; }
-   if (! ref && class_of_type (base) != nullptr) return "";
-   string text = tpl_type_text (base, ! ref);
-   if (text == "" || text == "void" || text.find ('(') != string::npos) return "";
-   return ref ? text + " &" : text;
-}
-
-/* deklarace v bloku { } s promennou k uklidu: "radek:sloupec" (typ) => "";
-   return s hodnotou: "R radek:sloupec" => typ vysledku funkce */
-class ExcCleanup : public ExcVisitor
-{
-public:
-   void node (CmmBasic * b) override
-   {
-      if (CmmReturnStat * r = b->toReturnStat ())
-      {
-         if (r->return_expr != nullptr && func != nullptr && recallFileName (r->src_file) == main_file)
-         {
-            string type = exc_return_type (func);
-            if (type != "")
-            {
-               keys->add ("R " + IntToStr (r->src_line) + ":" + IntToStr (r->src_col));
-               values->add (type);
-            }
-         }
-         return;
-      }
-      CmmCompoundStat * c = b->toCompoundStat ();
-      if (c == nullptr || c->body == nullptr) return;
-      for (CmmItem * item = c->body->first; item != nullptr; item = item->next)
-      {
-         CmmSimpleDecl * d = item->toSimpleDecl ();
-         if (d == nullptr || recallFileName (d->src_file) != main_file) continue;
-         bool need = false;
-         for (CmmSimpleDecl * v = d; v != nullptr; )
-         {
-            if (exc_needs_cleanup (v)) need = true;
-            /* int a, b; - dalsi deklaratory */
-            CmmItem * next = nullptr;
-            if (v == d && d->continue_block != nullptr) next = d->continue_block->first;
-            else if (v != d) next = v->next;
-            v = next != nullptr ? next->toSimpleDecl () : nullptr;
-         }
-         if (! need) continue;
-         CmmBasic * at = d->type_spec != nullptr ? (CmmBasic *) d->type_spec : (CmmBasic *) d;
-         keys->add (IntToStr (at->src_line) + ":" + IntToStr (at->src_col));
-         values->add ("");   // drive jmena retezcu (cm_exc_keep)
-      }
-   }
-};
-
-void exc_cleanup_decls (CmmItemSect * list, string main_file, Sequence <string> & keys, Sequence <string> & values)
-{
-   ExcCleanup t;
-   t.main_file = main_file;
-   t.keys = &keys;
-   t.values = &values;
-   t.run (list);
-}
-
-static const int EXC_AFTER = -1000000000;   // poradi vlozeni na stejne pozici: za predchozim tokenem
-
-#include "exc-lower.h"   // class ExcLower
-
-/* ---- methods of ExcLower ---- */
-
-ExcLower::ExcLower ()
-: err_line (0), err_col (0), serial (0), cur (0), structure (true), throw_stat (false)
-{ }
-
-void ExcLower::fail (TplTok * t, string msg)
-{
-   if (err != "") return;
-   err = msg;
-   if (t != nullptr) { err_line = t->line; err_col = t->col; }
-}
-
-bool ExcLower::is (int i, string s)
-{
-   return i >= 0 && i < toks.size () && toks.get (i)->text == s && toks.get (i)->kind != 2;
-}
-
-int ExcLower::match (int i, string open, string close)
-{
-   int depth = 0;
-   for (int k = i; k < toks.size (); k ++)
-   {
-      TplTok * t = toks.get (k);
-      if (t->kind != 3) continue;
-      if (t->text == open) depth ++;
-      else if (t->text == close) { depth --; if (depth == 0) return k; }
-   }
-   return toks.size () - 1;
-}
-
-/* oblast (blok try, cyklus ...) od aktualniho tokenu do tokenu end */
-void ExcLower::region (int kind, int end)
-{
-   r_kind.push (kind);
-   r_end.push (end);
-   r_start.push (cur);
-}
-
-/* goto do navesti mimo vnitrni blok try / obsluhu / uklid */
-bool ExcLower::goto_leaves (int i)
-{
-   for (int k = r_kind.size () - 1; k >= 0; k --)
-   {
-      int kind = r_kind.get (k);
-      if (kind == 4) return false;
-      if (kind == 0 || kind == 3)
-      {
-         for (int m = r_start.get (k); m + 1 <= r_end.get (k); m ++)
-            if (toks.get (m)->kind == 0 && toks.get (m)->text == toks.get (i + 1)->text && is (m + 1, ":") &&
-                (is (m - 1, ";") || is (m - 1, "{") || is (m - 1, "}")))
-               return false;
-         return true;
-      }
-   }
-   return false;
-}
-
-/* posledni token prikazu zacinajiciho tokenem k */
-int ExcLower::stmt_end (int k)
-{
-   int n = toks.size ();
-   if (k >= n) return n - 1;
-   if (is (k, "{")) return match (k, "{", "}");
-   if (is (k, "if"))
-   {
-      int e = stmt_end (match (k + 1, "(", ")") + 1);
-      if (is (e + 1, "else")) e = stmt_end (e + 2);
-      return e;
-   }
-   if (is (k, "for") || is (k, "while") || is (k, "switch")) return stmt_end (match (k + 1, "(", ")") + 1);
-   if (is (k, "do"))
-   {
-      int e = stmt_end (k + 1);
-      if (is (e + 1, "while")) return match (e + 2, "(", ")") + 1;
-      return e;
-   }
-   if (is (k, "try"))
-   {
-      int e = match (k + 1, "{", "}");
-      while (is (e + 1, "catch")) e = match (match (e + 2, "(", ")") + 1, "{", "}");
-      return e;
-   }
-   int depth = 0;
-   for (int m = k; m < n; m ++)
-   {
-      TplTok * t = toks.get (m);
-      if (t->kind != 3) continue;
-      if (t->text == "(" || t->text == "{" || t->text == "[") depth ++;
-      else if (t->text == ")" || t->text == "}" || t->text == "]") depth --;
-      else if (t->text == ";" && depth <= 0) return m;
-   }
-   return n - 1;
-}
-
-void ExcLower::edit (int pos, int end, string value, int rank)
-{
-   e_pos.add (pos);
-   e_end.add (end);
-   e_rank.add (rank);
-   e_text.add (value);
-}
-
-void ExcLower::replace (int i, string value)
-{
-   edit (toks.get (i)->pos, toks.get (i)->end, value);
-}
-
-/* kod pred return (value - s hodnotou), break, continue: konec bloku try a obsluh od
-   vnitrni oblasti az po cyklus (loops) / switch (switches) / telo funkce */
-string ExcLower::leave_code (bool loops, bool switches, bool value)
-{
-   string result = "";
-   for (int k = r_kind.size () - 1; k >= 0; k --)
-   {
-      int kind = r_kind.get (k);
-      if (kind == 0) result = result + "cm_try_pop ( ) ; ";
-      else if (kind == 3) result = result + "cm_try_pop ( ) ; cm_exc_end ( " + (value ? "2" : "0") + " ) ; ";
-      else if (kind == 1 && loops) return result;
-      else if (kind == 2 && switches) return result;
-      else if (kind == 4) return result;
-   }
-   return result;
-}
-
-/* return, break, continue z bloku try (obsluhy) */
-void ExcLower::leave (int i, string code)
-{
-   if (code == "") return;
-   int end = stmt_end (i);
-   TplTok * t = toks.get (i);
-   string at = "R " + IntToStr (t->line) + ":" + IntToStr (t->col);
-   if (t->text == "return" && rets.contains (at))
-   {
-      /* hodnota pred uklidem: { T cm_r1 = x; uklid return cm_r1; } (vyjimka z x patri
-         jeste do bloku try, obsluha muze cist ze zachycene vyjimky) */
-      string r = "cm_r" + IntToStr (++ serial);
-      replace (i, "{ " + rets.get (at) + " " + r + " =");
-      replace (end, "; " + leave_code (false, false, false) + "return " + r + " ; }");
-      return;
-   }
-   replace (i, "{ " + code + toks.get (i)->text);
-   replace (end, "; }");
-}
-
-void ExcLower::handler (int c, int & last, string & catches)
-{
-   int p = match (c + 1, "(", ")");
-   int hb = p + 1;
-   if (! is (hb, "{")) { fail (toks.get (c), "{ expected after catch (...)"); return; }
-   int he = match (hb, "{", "}");
-   Sequence <string> dt;
-   for (int k = c + 2; k < p; k ++) dt.add (toks.get (k)->text);
-   string type = "...";
-   string init = "";
-   if (! (dt.size () == 1 && dt.get (0) == "..."))
-   {
-      int cnt = dt.size ();
-      string name = "";
-      if (cnt >= 2 && toks.get (p - 1)->kind == 0)
-      {
-         string w = dt.get (cnt - 1);
-         bool rest = false;
-         for (int k = 0; k < cnt - 1; k ++)
-            if (dt.get (k) != "const" && dt.get (k) != "volatile") rest = true;
-         if (rest && w != "int" && w != "char" && w != "long" && w != "short" && w != "double" &&
-             w != "float" && w != "unsigned" && w != "signed" && w != "bool")
-            name = w;
-      }
-      if (name != "") cnt --;
-      string decl = "";
-      string cast = "";
-      for (int k = 0; k < cnt; k ++)
-      {
-         string w = dt.get (k);
-         decl = decl + (decl != "" ? " " : "") + w;
-         if (w != "&" && w != "&&") cast = cast + (cast != "" ? " " : "") + w;
-      }
-      type = exc_norm (decl);
-      if (name != "") init = decl + " " + name + " = * ( " + cast + " * ) cm_exc_data ( ) ; ";
-   }
-   catches = catches + type + "|";
-   string h = "cm_h" + IntToStr (++ serial);
-   edit (toks.get (c)->pos, toks.get (hb)->end,
-         "else if ( cm_catch ( \"" + type + "\" ) ) { int " + h + " = cm_exc_begin ( ) ; { " + init +
-         "if ( _setjmp ( cm_try_push ( \"\" ) ) == 0 ) { {");
-   replace (he, "} cm_try_pop ( ) ; } else " + h + " = 1 ; } cm_exc_end ( " + h + " ) ; }");
-   skip.store (IntToStr (c), hb);
-   hnd_body.store (IntToStr (hb + 1), he);
-   last = he;
-}
-
-/* deklarace promenne k uklidu (prvni token typu na indexu i) - zbytek bloku do bloku uklidu */
-void ExcLower::pad (int i)
-{
-   int s = i;
-   while (s > 0 && ! is (s - 1, ";") && ! is (s - 1, "{") && ! is (s - 1, "}") && ! is (s - 1, ":") &&
-          toks.get (s - 1)->kind != 4)
-      s --;
-   int e = stmt_end (s);
-   int depth = 0;
-   int b = -1;
-   for (int k = e + 1; k < toks.size () && b < 0; k ++)
-   {
-      TplTok * t = toks.get (k);
-      if (t->kind != 3) continue;
-      if (t->text == "{") depth ++;
-      else if (t->text == "}") { if (depth == 0) b = k; else depth --; }
-   }
-   if (b <= e + 1) return;   // posledni prikaz bloku
-   for (int k = e + 1; k < b; k ++)
-      if (is (k, "goto"))
-      {
-         /* skok z bloku uklidu ven by porusil zasobnik try (navesti uvnitr nevadi) */
-         bool inside = false;
-         for (int m = e + 1; m + 1 < b && ! inside; m ++)
-            if (toks.get (m)->kind == 0 && toks.get (m)->text == toks.get (k + 1)->text && is (m + 1, ":") &&
-                (is (m - 1, ";") || is (m - 1, "{") || is (m - 1, "}")))
-               inside = true;
-         if (! inside) return;
-      }
-   string u = "cm_u" + IntToStr (++ serial);
-   edit (toks.get (s)->pos, toks.get (s)->pos, "{ int " + u + " = 0 ; { ");
-   edit (toks.get (e)->end, toks.get (e)->end, " if ( _setjmp ( cm_try_push ( \"\" ) ) == 0 ) {", EXC_AFTER);
-   edit (toks.get (b)->pos, toks.get (b)->pos,
-         "cm_try_pop ( ) ; } else " + u + " = 1 ; } if ( " + u + " ) cm_exc_resume ( ) ; } ", - serial);
-   region (0, b - 1);
-}
-
-/* [ zachyceni ] (parametry) { telo } - return v tele nepatri k okolni funkci */
-int ExcLower::lambda_body (int i)
-{
-   if (! is (i, "[")) return -1;
-   if (i > 0)
-   {
-      TplTok * p = toks.get (i - 1);
-      if ((p->kind == 0 && p->text != "return") || p->kind == 1 || p->kind == 2 || is (i - 1, ")") || is (i - 1, "]"))
-         return -1;   // indexovani
-   }
-   int k = match (i, "[", "]") + 1;
-   if (is (k, "(")) k = match (k, "(", ")") + 1;
-   while (k < toks.size () && ! is (k, "{") && ! is (k, ";") && ! is (k, ")") && ! is (k, ",")) k ++;
-   if (! is (k, "{")) return -1;
-   return match (k, "{", "}");
-}
-
-void ExcLower::run ()
-{
-   int n = toks.size ();
-   for (int i = 0; i < n && err == ""; i ++)
-   {
-      while (r_end.size () > 0 && r_end.last () < i)
-      {
-         r_end.pop ();
-         r_kind.pop ();
-         r_start.pop ();
-      }
-      string key = IntToStr (i);
-      if (skip.contains (key)) { i = skip.get (key); continue; }
-      cur = i;
-      TplTok * t = toks.get (i);
-      if (! structure)
-      {
-         if (t->kind == 0 && t->text == "throw" && throw_stat) lower_throw (i);
-         continue;
-      }
-      if (hnd_body.contains (key))
-      {
-         region (3, hnd_body.get (key) - 1);
-      }
-      string at = IntToStr (t->line) + ":" + IntToStr (t->col);
-      if (pads.contains (at)) pad (i);
-      if (t->kind == 3 && t->text == "[")
-      {
-         int lb = lambda_body (i);
-         if (lb >= 0) { region (4, lb); }
-      }
-      if (t->kind != 0) continue;
-      string w = t->text;
-      if (w == "try" && is (i + 1, "{"))
-      {
-         int body_end = match (i + 1, "{", "}");
-         replace (body_end, "cm_try_pop ( ) ; }");
-         int last = body_end;
-         if (! is (last + 1, "catch")) { fail (t, "catch expected after try block"); return; }
-         string catches = "|";
-         while (is (last + 1, "catch") && err == "") handler (last + 1, last, catches);
-         replace (i, "{ if ( _setjmp ( cm_try_push ( \"" + catches + "\" ) ) == 0 )");
-         TplTok * lt = toks.get (last);
-         edit (lt->end, lt->end, " else cm_exc_resume ( ) ; }", EXC_AFTER);
-         region (0, body_end);
-      }
-      else if ((w == "for" || w == "while" || w == "switch") && is (i + 1, "(") && ! do_while.contains (key))
-      {
-         region (w == "switch" ? 2 : 1, stmt_end (match (i + 1, "(", ")") + 1));
-      }
-      else if (w == "do")
-      {
-         int e = stmt_end (i + 1);
-         if (is (e + 1, "while")) do_while.store (IntToStr (e + 1), true);
-         region (1, e);
-      }
-      else if (w == "return") leave (i, leave_code (false, false, ! is (i + 1, ";")));
-      else if (w == "break") leave (i, leave_code (true, true, false));
-      else if (w == "continue") leave (i, leave_code (true, false, false));
-      else if (w == "goto" && goto_leaves (i)) { fail (t, "goto inside try block or catch handler is not supported"); return; }
-   }
-}
-
-/* zacatek deklarace (na urovni souboru nebo prostoru jmen), v niz je token i */
-int ExcLower::item_start (int i)
-{
-   Sequence <bool> ns;   // otevrene { : prostor jmen / extern "C"
-   int inner = 0;        // otevrene jine { (trida, funkce)
-   int start = 0;
-   for (int k = 0; k < i; k ++)
-   {
-      TplTok * t = toks.get (k);
-      if (t->kind == 4) { if (inner == 0) start = k + 1; continue; }
-      if (t->kind != 3) continue;
-      if (t->text == "{")
-      {
-         bool is_ns = is (k - 1, "namespace") || is (k - 2, "namespace") ||
-                      (k >= 2 && toks.get (k - 1)->kind == 2 && is (k - 2, "extern"));
-         if (inner > 0) is_ns = false;
-         ns.push (is_ns);
-         if (! is_ns) inner ++;
-         else start = k + 1;
-      }
-      else if (t->text == "}")
-      {
-         if (ns.size () > 0) { if (! ns.last ()) inner --; ns.pop (); }
-         if (inner == 0) start = k + 1;
-      }
-      else if (t->text == ";" && inner == 0) start = k + 1;
-   }
-   return start;
-}
-
-/* static void cm_exc_drop_N (void * p) { delete (T *) p; } pred deklaraci s throw */
-string ExcLower::drop_func (int i, string type)
-{
-   if (drops.contains (type)) return drops.get (type);
-   int s = item_start (i);
-   if (s >= i) return "0";
-   /* throw ve tride, ktera je typem vyjimky (metoda ve tride) - bez ruseni kopie */
-   for (int k = s; k < i; k ++)
-      if ((is (k, "class") || is (k, "struct")) && is (k + 1, type)) return "0";
-   string name = "cm_exc_drop_" + IntToStr (++ serial);
-   /* retezec: delete (string *) p retezec neuvolni - prirazeni prazdneho (bez alokace) */
-   string body = exc_norm (type) == "string" ? "string * q = ( string * ) p ; string e ; * q = e ; delete q ;" :
-                 "delete ( " + type + " * ) p ;";
-   edit (toks.get (s)->pos, toks.get (s)->pos, "static void " + name + " ( void * p ) { " + body + " } ");
-   drops.store (type, name);
-   return name;
-}
-
-void ExcLower::lower_throw (int i)
-{
-   TplTok * t = toks.get (i);
-   if (is (i + 1, ";")) { replace (i, "cm_rethrow ( )"); return; }
-   TplTok * prev = i > 0 ? toks.get (i - 1) : nullptr;
-   if (prev != nullptr && ! (is (i - 1, ";") || is (i - 1, "{") || is (i - 1, "}") || is (i - 1, ")") ||
-                             is (i - 1, "else") || is (i - 1, ":") || is (i - 1, "do")))
-   {
-      fail (t, "throw is supported only as a statement (throw x;)");
-      return;
-   }
-   string k = IntToStr (t->line) + ":" + IntToStr (t->col);
-   // --lib-headers: a throw in a part left out by the preprocessor (#ifndef QT_NO_QFUTURE of
-   // qtconcurrentexception.cpp - this pass reads the text before the preprocessor): the parsed
-   // program has no throw there, the text stays as it is
-   if (! throws.contains (k) && cmm_lib_main != "") return;
-   if (! throws.contains (k)) { fail (t, "cannot determine type of thrown expression"); return; }
-   string rec = throws.get (k);
-   int tab = rec.find ('\t');
-   string type = rec.substr (0, tab);
-   string names = rec.substr (tab + 1);
-   string drop = "0";
-   int tab2 = names.find ('\t');
-   if (tab2 >= 0)
-   {
-      if (names.substr (tab2 + 1) == "1") drop = drop_func (i, type);
-      names = names.substr (0, tab2);
-   }
-   int end = stmt_end (i);
-   replace (i, "{ " + type + " cm_exc_v =");
-   replace (end, "; cm_throw ( \"" + names + "\" , & cm_exc_v , sizeof ( " + type + " ) , " + drop + " ) ; }");
-}
-
-string ExcLower::result ()
-{
-   int cnt = e_pos.size ();
-   Sequence <int> order;
-   for (int k = 0; k < cnt; k ++)
-   {
-      order.add (k);
-      int m = order.size () - 1;
-      while (m > 0)
-      {
-         int a = order.get (m - 1);
-         int b = order.get (m);
-         if (e_pos.get (a) < e_pos.get (b) || (e_pos.get (a) == e_pos.get (b) && e_rank.get (a) <= e_rank.get (b))) break;
-         order.change (m - 1, b);
-         order.change (m, a);
-         m --;
-      }
-   }
-   string out = "";
-   int cur = 0;
-   for (int k = 0; k < cnt; k ++)
-   {
-      int e = order.get (k);
-      int pos = e_pos.get (e);
-      if (pos > cur) out = out + text.substr (cur, pos - cur);
-      out = out + e_text.get (e);
-      if (e_end.get (e) > cur) cur = e_end.get (e);
-   }
-   if (cur < (int) text.length ()) out = out + text.substr (cur);
-   return out;
-}
-
-
-/* ======================================================================
-
-   Range-for nad tridou se size () a operator [] (2026-11-15, README kap. 99 - napr.
-   Sequence <T> z lib/cmm-containers.h pri --plain-containers):
-
-      for (DECL : EXPR) BODY
-      =>  { T & cm_r1 = EXPR; for (int cm_i1 = 0; cm_i1 < cm_r1 . size (); cm_i1 ++)
-            { DECL = cm_r1 [cm_i1]; BODY } }
-
-   Typ EXPR urci prvni pruchod (range_fors - parser a resolve_types).
-
-   ====================================================================== */
-
-bool range_class_ok (CmmClass * cls)
-{
-   if (cls == nullptr || cls->members == nullptr || is_cpp_class (cls)) return false;
-   bool size = false;
-   bool index = false;
-   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-      if (CmmSimpleDecl * d = item->toSimpleDecl ())
-      {
-         if (d->item_name == "size") size = true;
-         if (d->item_name == "operator_index") index = true;   // prejmenovany uz v parseru (bod 7.3)
-         for (CmmDeclarator * dd = d->declarator; dd != nullptr; dd = dd->inner_declarator)   // operator [] (jmeno je prazdne)
-            if (CmmBasicDeclarator * bd = dd->toBasicDeclarator ())
-               if (bd->qual_name != nullptr)
-                  if (CmmSpecialFuction * sf = bd->qual_name->toSpecialFuction ())
-                     if (sf->spec_index) index = true;
-      }
-   return size && index;
-}
-
-class RangeFors : public ExcVisitor
-{
-public:
-   void node (CmmBasic * b) override
-   {
-      CmmForStat * f = b->toForStat ();
-      if (f == nullptr || f->iter_expr == nullptr || recallFileName (f->src_file) != main_file) return;
-      CmmClass * cls = class_of_type (exc_expr_type (f->iter_expr));
-      if (! range_class_ok (cls)) return;
-      keys->add (IntToStr (f->src_line) + ":" + IntToStr (f->src_col));
-      values->add (cls->item_name);
-   }
-};
-
-void range_for_list (CmmItemSect * list, string main_file, Sequence <string> & keys, Sequence <string> & values)
-{
-   RangeFors t;
-   t.main_file = main_file;
-   t.keys = &keys;
-   t.values = &values;
-   t.run (list);
-}
-
-/* true => text obsahuje for (... : ...) */
-bool range_check (string text)
-{
-   if (text.find ("for") == string::npos && text.find ("Q_FOREACH") == string::npos && text.find ("extern") == string::npos &&
-       text.find ("struct") == string::npos && text.find ("union") == string::npos && text.find ("enum") == string::npos &&
-       text.find ("namespace") == string::npos) return false;
-   Sequence <TplTok *> toks;
-   tpl_lex (text, toks, true);
-   // --lib-headers: foreach (T x, container) of Qt, for (int a = 0, b = 0; ...), namespace { },
-   // extern declarations in functions (range_lower)
-   if (cmm_lib_main != "")
-      for (int i = 0; i + 1 < toks.size (); i ++)
-         if (toks.get (i)->kind == 0 && (toks.get (i)->text == "foreach" || toks.get (i)->text == "Q_FOREACH" ||
-                                         toks.get (i)->text == "for" || toks.get (i)->text == "extern" ||
-                                         toks.get (i)->text == "struct" || toks.get (i)->text == "union" || toks.get (i)->text == "enum" ||
-                                         toks.get (i)->text == "namespace"))
-            return true;
-   for (int i = 0; i + 1 < toks.size (); i ++)
-      if (toks.get (i)->kind == 0 && toks.get (i)->text == "for" && toks.get (i + 1)->text == "(")
-      {
-         int depth = 0;
-         for (int k = i + 1; k < toks.size (); k ++)
-         {
-            TplTok * t = toks.get (k);
-            if (t->kind != 3) continue;
-            if (t->text == "(") depth ++;
-            else if (t->text == ")") { depth --; if (depth == 0) break; }
-            else if (t->text == ":" && depth == 1) return true;
-         }
-      }
-   return false;
-}
-
-string range_lower (string text, TplParser * parser, string & err, int & err_line, int & err_col)
-{
-   // trida kolekce: parser podle typu inicializace (__cm_auto, comp.cc on_simple_item) - bez
-   // pomocneho parsovani celeho programu (drive parser->range_fors)
-   ExcLower x;   // tokeny, stmt_end, upravy textu
-   x.text = text;
-   tpl_lex (text, x.toks, true);
-   int serial = 0;
-   int line_base = 0;   // #line N (cmm_main.cc preprocess_unit): radky jako v parseru prvniho pruchodu
-   int line_raw = 0;
-   for (int i = 0; i < x.toks.size (); i ++)
-   {
-      TplTok * t = x.toks.get (i);
-      if (t->kind == 4 && t->text.substr (0, 6) == "#line ")
-      {
-         line_base = atoi (t->text.substr (6).c_str ());
-         line_raw = t->line;
-         continue;
-      }
-      int line = line_raw > 0 ? line_base + (t->line - line_raw - 1) : t->line;
-      if (cmm_lib_main != "" && t->kind == 0 && (t->text == "foreach" || t->text == "Q_FOREACH") && x.is (i + 1, "("))
-      {
-         // foreach (T x, container) body  =>  a loop over a copy of the container (as the macro
-         // of Qt: the container is evaluated once), elements by at (i):
-         //    { const __cm_auto cm_rN = container ; for (__cm_auto cm_iN = cm_rN.begin (); cm_iN != cm_rN.end (); ++ cm_iN) { T x = * cm_iN; body } }
-         int fclose = x.match (i + 1, "(", ")");
-         int comma = -1;
-         int fdepth = 0;
-         for (int k = i + 1; k < fclose; k ++)
-         {
-            TplTok * u = x.toks.get (k);
-            if (u->kind != 3) continue;
-            if (u->text == "(" || u->text == "[" || u->text == "{") fdepth ++;
-            else if (u->text == ")" || u->text == "]" || u->text == "}") fdepth --;
-            else if (u->text == "," && fdepth == 1) comma = k;   // the last one: QMap <K, V> x, container
-         }
-         if (comma < 0) continue;
-         // (foreach (item, list) of kernel/list.h of ToaruOS: one name, no type - a macro of the
-         // source, left to the preprocessor)
-         // (only in a source of C: foreach (indexPair, list) of Qt with a variable declared
-         //  before - qstandarditemmodel.cpp - is the loop of Qt)
-         if (comma == i + 3 && x.toks.get (i + 2)->kind == 0 &&
-             cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c") continue;
-         int fbody_end = x.stmt_end (fclose + 1);
-         serial ++;
-         string fr = "cm_r" + IntToStr (serial);
-         string fn = "cm_i" + IntToStr (serial);
-         string fdecl = text.substr (x.toks.get (i + 2)->pos, x.toks.get (comma - 1)->end - x.toks.get (i + 2)->pos);
-         string fexpr = text.substr (x.toks.get (comma + 1)->pos, x.toks.get (fclose - 1)->end - x.toks.get (comma + 1)->pos);
-         // (with the const iterators of the copy, as the macro of Qt: the functions it calls are in
-         // the object that g++ makes of the same source; any container with begin () and end ())
-         x.edit (t->pos, x.toks.get (fclose)->end,
-                 "{ const __cm_auto " + fr + " = " + fexpr + " ; for ( __cm_auto " + fn + " = " + fr + " . begin ( ) ; " +
-                 fn + " != " + fr + " . end ( ) ; ++ " + fn + " ) { " + fdecl + " = * " + fn + " ;");
-         TplTok * fbe = x.toks.get (fbody_end);
-         x.edit (fbe->end, fbe->end, " } }");
-         continue;
-      }
-      if (cmm_lib_main != "" && t->kind == 0 && t->text == "struct" && i > 0 &&
-          (x.toks.get (i - 1)->text == "static" || x.toks.get (i - 1)->text == "const"))
-      {
-         // static const struct [X] { ... } table [] = { ... };
-         //    =>  struct X { ... } ; static const X table [] = { ... };
-         // (a class and its variable in one declaration: the parser reads the variable as a statement)
-         int open = x.is (i + 1, "{") ? i + 1 : (i + 2 < x.toks.size () && x.toks.get (i + 1)->kind == 0 && x.is (i + 2, "{")) ? i + 2 : -1;
-         int first = i;
-         while (first > 0 && x.toks.get (first - 1)->kind == 0 &&
-                (x.toks.get (first - 1)->text == "static" || x.toks.get (first - 1)->text == "const")) first --;
-         int sclose = open >= 0 ? x.match (open, "{", "}") : -1;
-         bool has_var = sclose > 0 && sclose + 1 < x.toks.size () &&
-                        (x.toks.get (sclose + 1)->kind == 0 || x.is (sclose + 1, "*"));
-         if (has_var && ! (first > 0 && x.toks.get (first - 1)->text == "typedef"))
-         {
-            string sname = open == i + 2 ? x.toks.get (i + 1)->text : string ("");
-            string prefix = text.substr (x.toks.get (first)->pos, t->pos - x.toks.get (first)->pos);
-            x.edit (x.toks.get (first)->pos, t->pos, "");
-            if (sname == "")
-            {
-               serial ++;
-               sname = "__cm_table_" + IntToStr (serial);
-               x.edit (t->end, t->end, " " + sname);
-            }
-            x.edit (x.toks.get (sclose)->end, x.toks.get (sclose)->end, " ; " + prefix + " " + sname + " ");
-         }
-         continue;
-      }
-      if (cmm_lib_main != "" && t->kind == 0 && t->text == "namespace" && x.is (i + 1, "{"))
-      {
-         // namespace { ... } of a source: its declarations (they are not made local to the file)
-         int nclose = x.match (i + 1, "{", "}");
-         x.edit (t->pos, x.toks.get (i + 1)->end, "");
-         x.edit (x.toks.get (nclose)->pos, x.toks.get (nclose)->end, "");
-         continue;
-      }
-      if (t->kind != 0 || t->text != "for" || ! x.is (i + 1, "(")) continue;
-      int close = x.match (i + 1, "(", ")");
-      if (cmm_lib_main != "")
-      {
-         // for (int i = 0, n = f (); c; s) body  =>  { int i = 0, n = f () ; for ( ; c; s) body }
-         int semi = -1, assign = -1, sep = -1;
-         int hdepth = 0;
-         for (int k = i + 1; k < close && semi < 0; k ++)
-         {
-            TplTok * u = x.toks.get (k);
-            if (u->kind != 3) continue;
-            if (u->text == "(" || u->text == "[" || u->text == "{") hdepth ++;
-            else if (u->text == ")" || u->text == "]" || u->text == "}") hdepth --;
-            else if (hdepth != 1) continue;
-            else if (u->text == ";") semi = k;
-            else if (u->text == "=" && assign < 0) assign = k;
-            else if (u->text == "," && assign >= 0) sep = k;
-         }
-         if (semi > i + 2 && sep >= 0)
-         {
-            int hbody_end = x.stmt_end (close + 1);
-            string init = text.substr (x.toks.get (i + 2)->pos, x.toks.get (semi - 1)->end - x.toks.get (i + 2)->pos);
-            x.edit (t->pos, x.toks.get (semi)->end, "{ " + init + " ; for ( ;");
-            TplTok * hbe = x.toks.get (hbody_end);
-            x.edit (hbe->end, hbe->end, " }");
-            continue;
-         }
-      }
-      int colon = -1;
-      int depth = 0;
-      for (int k = i + 1; k < close && colon < 0; k ++)
-      {
-         TplTok * u = x.toks.get (k);
-         if (u->kind != 3) continue;
-         if (u->text == "(" || u->text == "[" || u->text == "{") depth ++;
-         else if (u->text == ")" || u->text == "]" || u->text == "}") depth --;
-         else if (u->text == ":" && depth == 1) colon = k;
-      }
-      // for (p = c ? a : b; ...) - dvojtecka z ?: (range-for nema v zavorkach strednik)
-      for (int k = i + 1; k < close && colon >= 0; k ++)
-         if (x.toks.get (k)->kind == 3 && x.toks.get (k)->text == ";") colon = -1;
-      if (colon < 0) continue;
-      int body_end = x.stmt_end (close + 1);
-      serial ++;
-      string r = "cm_r" + IntToStr (serial);
-      string n = "cm_i" + IntToStr (serial);
-      string decl = text.substr (x.toks.get (i + 2)->pos, x.toks.get (colon - 1)->end - x.toks.get (i + 2)->pos);
-      string expr = text.substr (x.toks.get (colon + 1)->pos, x.toks.get (close - 1)->end - x.toks.get (colon + 1)->pos);
-      x.edit (t->pos, x.toks.get (close)->end,
-              "{ __cm_auto & " + r + " = " + expr + " ; for ( int " + n + " = 0 ; " + n + " < " + r +
-              " . size ( ) ; " + n + " ++ ) { " + decl + " = " + r + " [ " + n + " ] ;");
-      TplTok * be = x.toks.get (body_end);
-      x.edit (be->end, be->end, " } }");
-   }
-   if (cmm_lib_main != "")
-   {
-      // extern T f (...); extern T v; in a function: the declaration is moved before the function
-      // (a declaration of the file)
-      Sequence <bool> braces;      // true: the brace opens a function body or a statement
-      int in_code = 0;
-      int top_pos = x.toks.size () > 0 ? x.toks.get (0)->pos : 0;
-      for (int i = 0; i < x.toks.size (); i ++)
-      {
-         TplTok * t = x.toks.get (i);
-         if (t->kind == 3 && t->text == "{")
-         {
-            bool code = in_code > 0;
-            if (i > 0)
-            {
-               TplTok * prev = x.toks.get (i - 1);
-               if (prev->text == ")" || prev->text == "const" || prev->text == "else" || prev->text == "do" || prev->text == "try") code = true;
-            }
-            braces.add (code);
-            if (code) in_code ++;
-         }
-         else if (t->kind == 3 && t->text == "}")
-         {
-            if (braces.size () > 0)
-            {
-               if (braces.get (braces.size () - 1)) in_code --;
-               braces.pop ();
-            }
-            if (braces.size () == 0 && i + 1 < x.toks.size ()) top_pos = x.toks.get (i + 1)->pos;
-         }
-         else if (t->kind == 3 && t->text == ";" && braces.size () == 0)
-         {
-            if (i + 1 < x.toks.size ()) top_pos = x.toks.get (i + 1)->pos;
-         }
-         else if (t->kind == 0 && (t->text == "struct" || t->text == "union" || t->text == "enum") && in_code > 0 && i > 0 &&
-                  (x.toks.get (i - 1)->text == ";" || x.toks.get (i - 1)->text == "{" || x.toks.get (i - 1)->text == "}"))
-         {
-            // union { ... } u;  enum { A, B } mode = A;  struct X { ... } x; in a function:
-            //    =>  union N { ... } ; N u;   (the type, then its variable)
-            int open = x.is (i + 1, "{") ? i + 1 : (i + 2 < x.toks.size () && x.toks.get (i + 1)->kind == 0 && x.is (i + 2, "{")) ? i + 2 : -1;
-            int sclose = open >= 0 ? x.match (open, "{", "}") : -1;
-            bool has_var = sclose > 0 && sclose + 1 < x.toks.size () &&
-                           (x.toks.get (sclose + 1)->kind == 0 || x.is (sclose + 1, "*"));
-            if (has_var)
-            {
-               string sname = open == i + 2 ? x.toks.get (i + 1)->text : string ("");
-               if (sname == "")
-               {
-                  serial ++;
-                  sname = "__cm_local_" + IntToStr (serial);
-                  x.edit (t->end, t->end, " " + sname);
-               }
-               x.edit (x.toks.get (sclose)->end, x.toks.get (sclose)->end, " ; " + sname + " ");
-            }
-            // union { ... } ; u ; - the same in the text of an instance (printed from the tree of
-            // the parser, where the variable is a statement after the type)
-            else if (open == i + 1 && sclose > 0 && sclose + 3 < x.toks.size () && x.is (sclose + 1, ";") &&
-                     x.toks.get (sclose + 2)->kind == 0 && x.is (sclose + 3, ";"))
-            {
-               serial ++;
-               string sname = "__cm_local_" + IntToStr (serial);
-               x.edit (t->end, t->end, " " + sname);
-               x.edit (x.toks.get (sclose + 2)->pos, x.toks.get (sclose + 2)->pos, sname + " ");
-            }
-         }
-         // (extern T f (); in a function: read by the parser in the global scope - comp.cc
-         // parse_stat. It was moved in the text before the function, also into a part of the
-         // source left out by #if ... #endif: the function was then called by its plain name.)
-      }
-   }
-   err = "";
-   err_line = 0;
-   err_col = 0;
-   return x.result ();
-}
-
-/* true => text obsahuje try nebo throw */
-bool exc_check (string text)
-{
-   if (text.find ("try") == string::npos && text.find ("throw") == string::npos) return false;
-   Sequence <TplTok *> toks;
-   tpl_lex (text, toks, true);
-   for (int i = 0; i < toks.size (); i ++)
-      if (toks.get (i)->kind == 0 && (toks.get (i)->text == "try" || toks.get (i)->text == "throw")) return true;
-   return false;
-}
-
-/* --lib-headers (a source of a library compiled together with objects of g++): exceptions of
-   C++ cannot pass through the code of cmm, and its own exceptions (setjmp / longjmp of
-   cminirt) are not the exceptions of the library. The source is compiled as with
-   g++ -fno-exceptions would be: try { A } catch (...) { B } is the block { A }, the handlers
-   are left out (blanked - the lines keep their numbers). A throw outside of a handler stays
-   and is lowered as before. */
-string exc_strip (string text)
-{
-   Sequence <TplTok *> toks;
-   tpl_lex (text, toks, true);
-   string out = text;
-   bool changed = false;
-   int n = toks.size ();
-   for (int i = 0; i + 1 < n; i ++)
-   {
-      TplTok * t = toks.get (i);
-      if (t->kind != 0) continue;
-      int from = -1;
-      int to = -1;
-      // (directives between try and its block: try / #endif / { - the try that stayed sent the
-      // whole source with its headers through two more parsers of exc_lower, 2026-12-14)
-      int after_try = i + 1;
-      while (after_try + 1 < n && toks.get (after_try)->kind == 4) after_try ++;
-      if (t->text == "try" && toks.get (after_try)->text == "{")
-      {
-         from = t->pos;
-         to = t->end;
-      }
-      else if (t->text == "catch" && toks.get (i + 1)->text == "(")
-      {
-         int k = i + 1;
-         int depth = 0;
-         for ( ; k < n; k ++)   // ( ... )
-         {
-            if (toks.get (k)->text == "(") depth ++;
-            else if (toks.get (k)->text == ")") { depth --; if (depth == 0) break; }
-         }
-         if (k + 1 >= n || toks.get (k + 1)->text != "{") continue;
-         k ++;
-         depth = 0;
-         for ( ; k < n; k ++)   // { ... }
-         {
-            if (toks.get (k)->kind != 3) continue;
-            if (toks.get (k)->text == "{") depth ++;
-            else if (toks.get (k)->text == "}") { depth --; if (depth == 0) break; }
-         }
-         if (k >= n) continue;
-         from = t->pos;
-         to = toks.get (k)->end;
-         i = k;
-      }
-      if (from < 0) continue;
-      string blank = "";
-      for (int p = from; p < to; p ++)
-         blank = blank + (text [p] == '\n' ? "\n" : " ");
-      out = out.substr (0, from) + blank + out.substr (to);
-      changed = true;
-   }
-   return changed ? out : text;
-}
-
-string exc_lower (string text, TplParser * parser, string & err, int & err_line, int & err_col)
-{
-   /* 1. try / catch, bloky uklidu (obsluhy jsou pak obycejne deklarace - prvni pruchod
-      zna catch (int i)) */
-   ExcLower x;
-   x.text = text;
-   tpl_lex (text, x.toks, true);
-   {
-      Sequence <string> keys;
-      Sequence <string> values;
-      parser->cleanup_decls (text, keys, values);
-      for (int k = 0; k < keys.size (); k ++)
-         if (keys.get (k).substr (0, 2) == "R ") x.rets.store (keys.get (k), values.get (k));
-         else x.pads.store (keys.get (k), values.get (k));
-   }
-   x.run ();
-   string out = text;
-   if (x.err == "")
-   {
-      out = x.result ();
-      /* 2. throw x; podle typu z prvniho pruchodu */
-      ExcLower y;
-      y.structure = false;
-      y.throw_stat = true;
-      y.serial = x.serial;
-      y.text = out;
-      tpl_lex (out, y.toks, true);
-      Sequence <string> keys;
-      Sequence <string> values;
-      // (the types of the thrown values: the program is parsed once more - only when it has a throw)
-      bool any_throw = false;
-      for (int k = 0; k < y.toks.size () && ! any_throw; k ++)
-         any_throw = y.toks.get (k)->kind == 0 && y.toks.get (k)->text == "throw";
-      if (any_throw) parser->throw_types (out, keys, values);
-      for (int k = 0; k < keys.size (); k ++)
-         y.throws.store (keys.get (k), values.get (k));
-      y.run ();
-      if (y.err != "") x.err = y.err;
-      if (y.err != "") { x.err_line = y.err_line; x.err_col = y.err_col; }
-      else out = y.result ();
-   }
-   err = x.err;
-   err_line = x.err_line;
-   err_col = x.err_col;
-   if (err != "") return text;
-   return out;
-}
-
-/* ======================================================================
-
-   Tridy jako struktury a obycejne funkce (2026-11-16, README kap. 100) - prepinac
-   --plain-classes (CMM_PLAIN_CLASSES=1).  Pruchod textu hlavniho souboru za sablonami
-   a vyjimkami (typy a vazby jmen z prvniho pruchodu - TplParser::tree); generatory
-   pak dostanou jen struktury a funkce:
-
-      class D : public B { int y; D () : B (5), y (2) { } int f (int a) override; ... };
-      =>  struct D_vtab;
-          struct D { D_vtab * cm_vptr; <polozky B> int y; };          baze na zacatku
-          struct D_vtab { int (* f) (B * cm_this, int cm_a1); ... };  tabulka virt. metod
-          D * D_ctor (D * cm_this);  int D_f (B * cm_this0, int a);   prototypy
-          D_vtab D_vtab_inst = { D_f, ... };
-          D * D_ctor (D * cm_this) { B_ctor ((B *) cm_this, 5); cm_this->cm_vptr = & D_vtab_inst;
-                                     cm_this->y = 2; { } return cm_this; }
-
-   - metoda T::f => T_f (T * cm_this, ...), polozka x v tele => cm_this -> x, this => cm_this;
-     o.f (a) => T_f (& (o), a), p->f (a) => T_f ((p), a); staticka metoda T::s => T_s
-   - virtualni metoda: slot ve struktuře T_vtab (self je trida, ktera metodu zavedla),
-     volani pres T_f_virt (p, a) (jedno vyhodnoceni p); B::f (a) - prime volani B_f
-   - konstruktor T_ctor (vraci cm_this): baze, vptr, polozky (seznam inicializace nebo
-     T_ctor polozky), telo; destruktor T_dtor: vptr, telo, polozky pozpatku, baze
-   - lokalni objekt: T x (a); => T x; T_ctor (& x, a); destruktor na konci bloku a pred
-     return / break / continue (return x: { R cm_rvN = x; ...; return cm_rvN; })
-   - new T (a) => T_ctor (new T, a); delete p => T_delete (p) (virtualni destruktor: slot
-     cm_delete, ten zavola destruktor skutecne tridy a uvolni pamet)
-   - globalni objekty: konstrukce v cm_globals_ctor () na zacatku main, staticke lokalni
-     pri prvnim pruchodu; destruktory pres registr cm_dtor_reg / cm_dtor_run (konec main)
-   - prevod ukazatele / reference na odvozenou tridu do baze: (B *) (d), * (B *) & (d)
-
-   Trida, kterou pruchod neumi (operatory, kopirovaci konstruktor, staticke polozky,
-   vice bazi, vnorene typy, docasne objekty T (a) ve vyrazu, objekty s destruktorem
-   predavane hodnotou, dynamic_cast ...), zustane tridou pro generator - i s celou
-   hierarchii a tridami, ktere ji obsahuji jako polozku.  CMM_PLAIN_CLASSES_REPORT=1
-   vypise na stderr, ktere tridy se prevedly a proc ne.
-
-   ====================================================================== */
-
-bool cmm_plain_classes = false;
-
-class ClsInfo
-{
-public:
-   CmmClass * cls;
-   string name;
-   bool ok;
-   string why;
-   ClsInfo * base;
-   int first;        // token class / struct
-   int lbrace;
-   int rbrace;
-   int last;         // ';' za '}'
-   bool vptr;
-   int dtor_slot;    // slot virtualniho destruktoru (-1 = neni)
-   bool needc;       // potrebuje konstruktor (vlastni, vptr, baze, polozky)
-   bool needd;       // potrebuje destruktor (vlastni, baze, polozky)
-   bool has_ctor;    // uzivatelsky konstruktor
-   bool has_finit;   // inicializace polozky ve tride (int x = 5;)
-   bool need_make;   // docasny objekt T (a) => T_cm_make (a)
-   bool need_dyn;    // dynamic_cast <T *> => T_cm_dyncast
-   bool need_dyn_ref;   // dynamic_cast <T &> => T_cm_dyncast_ref
-   Sequence <CmmSimpleDecl *> statics;      // staticke polozky => globalni T_n
-   Sequence <CmmSimpleDecl *> static_defs;  // jejich definice mimo tridu (int T::n = 0;) nebo nullptr
-   int kind;         // druh v registru destruktoru
-   Sequence <CmmSimpleDecl *> fields;   // deklarace polozek (prvni deklarator - text)
-   Sequence <CmmSimpleDecl *> vars;     // vsechny polozky (int a, b; => a, b)
-   Sequence <CmmSimpleDecl *> methods;  // metody, konstruktory, destruktor ve tride
-   ClsInfo () : cls (nullptr), ok (true), base (nullptr), first (-1), lbrace (-1), rbrace (-1), last (-1),
-                vptr (false), dtor_slot (-1), needc (false), needd (false), has_ctor (false), has_finit (false), need_make (false), need_dyn (false), need_dyn_ref (false), kind (0) { }
-};
-
-class ClsLower;
-
-/* deti uzlu (TreeIfc) */
-class ClsKids : public TreeIfc
-{
-public:
-   Sequence <string> names;
-   Sequence <CmmBasic *> items;
-   void add (string name, CmmBasic * value) override
-   {
-      if (value != nullptr) { names.add (name); items.add (value); }
-   }
-};
-
-/* nejmensi pozice v podstromu (prvni token vyrazu nebo deklarace) */
-class ClsMinPos : public TreeIfc
-{
-public:
-   int file;
-   int line;
-   int col;
-   ClsMinPos () : file (-1), line (0), col (0) { }
-   void take (CmmBasic * b)
-   {
-      if (b == nullptr) return;
-      if (b->src_file == file && b->src_line > 0)
-         if (line == 0 || b->src_line < line || (b->src_line == line && b->src_col < col))
-         {
-            line = b->src_line;
-            col = b->src_col;
-         }
-      b->subitems (this);
-   }
-   void add (string name, CmmBasic * value) override { take (value); }
-};
-
-#include "cls-lower.h"   // class ClsLower
-
-/* ---- methods of ClsLower ---- */
-
-ClsLower::ClsLower ()
-: tree (nullptr), emit (false), serial (0), err_line (0), err_col (0), e_dirty (true),
-              cur_cls (nullptr), cur_func (nullptr), cur_mdecl (nullptr), cur_body (nullptr), cur_main (false),
-              lambda_depth (0), callee (nullptr), skip_call (nullptr), reg_count (0), reg_size ("0"), has_main (false)
-{ main_idx = -1; }
-
-bool ClsLower::is (int i, string s)
-{
-   return i >= 0 && i < toks.size () && toks.get (i)->text == s && toks.get (i)->kind != 2;
-}
-
-int ClsLower::match (int i)
-{
-   string open = toks.get (i)->text;
-   string close = open == "(" ? string (")") : open == "[" ? string ("]") : string ("}");
-   int depth = 0;
-   for (int k = i; k < toks.size (); k ++)
-   {
-      TplTok * t = toks.get (k);
-      if (t->kind != 3) continue;
-      if (t->text == open) depth ++;
-      else if (t->text == close) { depth --; if (depth == 0) return k; }
-   }
-   return toks.size () - 1;
-}
-
-bool ClsLower::in_main (CmmBasic * b)
-{
-   return b != nullptr && b->src_line > 0 && recallFileName (b->src_file) == main_file;
-}
-
-int ClsLower::tok (CmmBasic * b)
-{
-   if (! in_main (b)) return -1;
-   string key = IntToStr (b->src_line) + ":" + IntToStr (b->src_col);
-   if (! tok_at.contains (key)) return -1;
-   return tok_at.get (key);
-}
-
-int ClsLower::first_tok (CmmBasic * b)
-{
-   if (b == nullptr || main_idx < 0) return -1;
-   ClsMinPos m;
-   m.file = main_idx;   // uzel bez pozice (CmmCastExpr) - pozice z podstromu
-   m.take (b);
-   string key = IntToStr (m.line) + ":" + IntToStr (m.col);
-   if (! tok_at.contains (key)) return -1;
-   return tok_at.get (key);
-}
-
-/* posledni token vyrazu od tokenu k (konci , ; ) ] } na nulte urovni) */
-int ClsLower::expr_end (int k)
-{
-   int depth = 0;
-   for (int m = k; m < toks.size (); m ++)
-   {
-      TplTok * t = toks.get (m);
-      if (t->kind != 3) continue;
-      if (t->text == "(" || t->text == "[" || t->text == "{") depth ++;
-      else if (t->text == ")" || t->text == "]" || t->text == "}")
-      {
-         if (depth == 0) return m - 1;
-         depth --;
-      }
-      else if ((t->text == "," || t->text == ";") && depth == 0) return m - 1;
-   }
-   return toks.size () - 1;
-}
-
-/* ';' deklarace od tokenu k */
-int ClsLower::semi_after (int k)
-{
-   int depth = 0;
-   for (int m = k; m < toks.size (); m ++)
-   {
-      TplTok * t = toks.get (m);
-      if (t->kind != 3) continue;
-      if (t->text == "(" || t->text == "[" || t->text == "{") depth ++;
-      else if (t->text == ")" || t->text == "]" || t->text == "}") depth --;
-      else if (t->text == ";" && depth == 0) return m;
-   }
-   return toks.size () - 1;
-}
-
-string ClsLower::tok_text (int a, int b)   // tokeny [a, b] oddelene mezerou
-{
-   string result = "";
-   for (int k = a; k <= b && k < toks.size (); k ++)
-      result = result + (result != "" ? " " : "") + toks.get (k)->text;
-   return result;
-}
-
-void ClsLower::edit (int pos, int end, string value, int rank)
-{
-   e_pos.add (pos);
-   e_end.add (end);
-   e_rank.add (rank);
-   e_text.add (value);
-   e_dirty = true;
-}
-
-void ClsLower::before (int t, string s, int depth)
-{ if (emit) edit (toks.get (t)->pos, toks.get (t)->pos, s, -100000 + depth); }
-
-void ClsLower::after (int t, string s, int depth)
-{ if (emit) edit (toks.get (t)->end, toks.get (t)->end, s, -1000000 - depth); }
-
-void ClsLower::repl (int a, int b, string s)
-{ if (emit) edit (toks.get (a)->pos, toks.get (b)->end, s, 0); }
-
-bool ClsLower::e_less (int a, int b)
-{
-   return e_pos.get (a) < e_pos.get (b) || (e_pos.get (a) == e_pos.get (b) && e_rank.get (a) < e_rank.get (b)) ||
-          (e_pos.get (a) == e_pos.get (b) && e_rank.get (a) == e_rank.get (b) && a < b);
-}
-
-void ClsLower::sort_edits ()
-{
-   if (! e_dirty) return;
-   int n = e_pos.size ();
-   Sequence <int> a;
-   Sequence <int> tmp;
-   for (int k = 0; k < n; k ++) { a.add (k); tmp.add (k); }
-   for (int width = 1; width < n; width = width * 2)   // razeni slevanim
-   {
-      for (int lo = 0; lo < n; lo += 2 * width)
-      {
-         int mid = lo + width < n ? lo + width : n;
-         int hi = lo + 2 * width < n ? lo + 2 * width : n;
-         int i = lo;
-         int j = mid;
-         int k = lo;
-         while (i < mid && j < hi)
-         {
-            if (! e_less (a.get (j), a.get (i))) { tmp.change (k, a.get (i)); i ++; }
-            else { tmp.change (k, a.get (j)); j ++; }
-            k ++;
-         }
-         while (i < mid) { tmp.change (k, a.get (i)); i ++; k ++; }
-         while (j < hi) { tmp.change (k, a.get (j)); j ++; k ++; }
-      }
-      for (int k = 0; k < n; k ++) a.change (k, tmp.get (k));
-   }
-   e_order.clear ();
-   for (int k = 0; k < n; k ++) e_order.add (a.get (k));
-   e_dirty = false;
-}
-
-/* text [a, b) (znaky) s upravami uvnitr */
-string ClsLower::render (int a, int b)
-{
-   sort_edits ();
-   string out = "";
-   int cur = a;
-   for (int k = 0; k < e_order.size (); k ++)
-   {
-      int e = e_order.get (k);
-      int pos = e_pos.get (e);
-      int end = e_end.get (e);
-      if (pos < cur || end > b || pos < a) continue;
-      if (pos > cur) out = out + text.substr (cur, pos - cur);
-      out = out + e_text.get (e);
-      cur = end;
-   }
-   if (cur < b) out = out + text.substr (cur, b - cur);
-   return out;
-}
-
-string ClsLower::render_toks (int a, int b)   // tokeny [a, b] vcetne
-{
-   if (a > b) return "";
-   return render (toks.get (a)->pos, toks.get (b)->end);
-}
-
-ClsInfo * ClsLower::info_of (CmmClass * cls)
-{
-   if (cls == nullptr) return nullptr;
-   for (int k = 0; k < infos.size (); k ++)
-      if (infos.get (k)->cls == cls) return infos.get (k);
-   return nullptr;
-}
-
-ClsInfo * ClsLower::low (CmmClass * cls)   // prevadena trida
-{
-   ClsInfo * i = info_of (cls);
-   return i != nullptr && i->ok ? i : nullptr;
-}
-
-void ClsLower::reject (ClsInfo * i, string why)
-{
-   if (i == nullptr || ! i->ok) return;
-   i->ok = false;
-   i->why = why;
-}
-
-void ClsLower::reject_cls (CmmClass * cls, string why)
-{ reject (info_of (cls), why); }
-
-bool ClsLower::derived_from (ClsInfo * d, ClsInfo * b)
-{
-   for (ClsInfo * k = d; k != nullptr; k = k->base)
-      if (k == b) return true;
-   return false;
-}
-
-CmmSimpleDecl * ClsLower::def_of (CmmSimpleDecl * decl)
-{
-   for (int k = 0; k < m_decl.size (); k ++)
-      if (m_decl.get (k) == decl) return m_def.get (k);
-   return nullptr;
-}
-
-int ClsLower::def_index (CmmSimpleDecl * def)
-{
-   for (int k = 0; k < m_def.size (); k ++)
-      if (m_def.get (k) == def) return k;
-   return -1;
-}
-
-bool ClsLower::is_operator_decl (CmmSimpleDecl * d)
-{
-   if (d->item_name.length () >= 8 && d->item_name.substr (0, 8) == "operator") return true;
-   for (CmmDeclarator * dd = d->declarator; dd != nullptr; dd = dd->inner_declarator)
-      if (CmmBasicDeclarator * bd = dd->toBasicDeclarator ())
-         if (bd->qual_name != nullptr && bd->qual_name->toSpecialFuction () != nullptr) return true;
-   return false;
-}
-
-CmmBasicDeclarator * ClsLower::basic_decl (CmmSimpleDecl * d)
-{
-   for (CmmDeclarator * dd = d->declarator; dd != nullptr; dd = dd->inner_declarator)
-      if (CmmBasicDeclarator * bd = dd->toBasicDeclarator ()) return bd;
-   return nullptr;
-}
-
-/* trida, ktera zavedla virtualni metodu (self parametru funkce), jinak trida metody */
-ClsInfo * ClsLower::self_of (CmmSimpleDecl * m, ClsInfo * k)
-{
-   if (m != nullptr && m->virtual_method && m->virtual_index >= 0 && ! is_dtor_decl (m) && ! is_ctor_decl (m))
-   {
-      ClsInfo * r = info_of (intro_class (k->cls, m->virtual_index));
-      if (r != nullptr) return r;
-   }
-   return k;
-}
-
-string ClsLower::cast_to (ClsInfo * s, ClsInfo * x)
-{
-   if (s == nullptr || s == x) return "";
-   return "( " + s->name + " * ) ";
-}
-
-string ClsLower::method_name (CmmSimpleDecl * m, ClsInfo * k)
-{
-   if (is_dtor_decl (m)) return k->name + "_cm_dtor";
-   if (is_ctor_decl (m)) return k->name + "_cm_ctor";
-   return k->name + "_" + m->item_name;
-}
-
-/* deklarace ve tride: tokeny jmena, '(' a ')' parametru */
-bool ClsLower::decl_parts (CmmSimpleDecl * d, int & start, int & name, int & lp, int & rp)
-{
-   start = first_tok (d);
-   name = -1;
-   if (start < 0) return false;
-   if (is_ctor_decl (d) || is_dtor_decl (d))
-   {
-      for (int k = start; k < toks.size (); k ++)
-         if (is (k, "(")) { lp = k; break; }
-      name = lp - 1;
-   }
-   else
-   {
-      CmmBasicDeclarator * bd = basic_decl (d);
-      if (bd == nullptr || bd->qual_name == nullptr) return false;
-      if (CmmCompoundName * cn = bd->qual_name->toCompoundName ())
-         name = tok (cn->right);
-      else
-         name = tok (bd->qual_name);
-      if (name < 0) return false;
-      lp = name + 1;
-      if (CmmCompoundName * cn2 = bd->qual_name->toCompoundName ()) { name = first_tok (cn2); lp = tok (cn2->right) + 1; }
-   }
-   if (lp < 0 || ! is (lp, "(")) return false;
-   rp = match (lp);
-   return true;
-}
-
-/* parametry jako text: defaults - s implicitnimi hodnotami, named - jmena cm_aN
-   (args: seznam cm_a1, cm_a2 ...) */
-string ClsLower::params_text (int lp, int rp, bool defaults, bool named, string & args)
-{
-   args = "";
-   if (rp == lp + 1 || (rp == lp + 2 && is (lp + 1, "void"))) return "";
-   string result = "";
-   int depth = 0;
-   int start = lp + 1;
-   int cnt = 0;
-   for (int k = lp + 1; k <= rp; k ++)
-   {
-      TplTok * t = toks.get (k);
-      bool end = k == rp;
-      if (! end && t->kind == 3)
-      {
-         if (t->text == "(" || t->text == "[" || t->text == "{" || t->text == "<") depth ++;
-         else if (t->text == ")" || t->text == "]" || t->text == "}" || t->text == ">") depth --;
-      }
-      if (end || (is (k, ",") && depth == 0))
-      {
-         int stop = k - 1;
-         int eq = -1;
-         int d2 = 0;
-         for (int m = start; m <= stop; m ++)
-         {
-            if (is (m, "(") || is (m, "[") || is (m, "<")) d2 ++;
-            else if (is (m, ")") || is (m, "]") || is (m, ">")) d2 --;
-            else if (is (m, "=") && d2 == 0 && eq < 0) eq = m;
-         }
-         int to = (! defaults && eq >= 0) ? eq - 1 : stop;
-         cnt ++;
-         string p = "";
-         if (named)
-         {
-            /* jmeno parametru: posledni jmeno pred = / [ / ) mimo zavorky typu */
-            int nm = -1;
-            int lim = eq >= 0 ? eq - 1 : stop;
-            int d3 = 0;
-            for (int m = start; m <= lim; m ++)
-            {
-               if (is (m, "(") || is (m, "[")) d3 ++;
-               else if (is (m, ")") || is (m, "]")) d3 --;
-               if (toks.get (m)->kind == 0 && (d3 == 0 || is (m - 1, "*")) && m > start) nm = m;
-            }
-            string a = "cm_a" + IntToStr (cnt);
-            if (nm >= 0 && ! is (nm, "const") && ! is (nm, "int") && ! is (nm, "char") && ! is (nm, "long") &&
-                ! is (nm, "short") && ! is (nm, "unsigned") && ! is (nm, "double") && ! is (nm, "float") &&
-                ! is (nm, "bool") && ! is (nm, "signed") && ! is (nm, "void"))
-               p = tok_text (start, nm - 1) + " " + a + " " + tok_text (nm + 1, lim);
-            else
-               p = tok_text (start, lim) + " " + a;
-            if (defaults && eq >= 0) p = p + " " + tok_text (eq, stop);
-            args = args + (args != "" ? " , " : "") + a;
-         }
-         else p = tok_text (start, to);
-         result = result + (result != "" ? " , " : "") + p;
-         start = k + 1;
-      }
-   }
-   return result;
-}
-
-/* typ vysledku: tokeny [start, name) bez virtual, static, inline, explicit */
-string ClsLower::result_text (int start, int name)
-{
-   string result = "";
-   for (int k = start; k < name; k ++)
-   {
-      if (is (k, "virtual") || is (k, "static") || is (k, "inline") || is (k, "explicit") || is (k, "constexpr"))
-         continue;
-      result = result + (result != "" ? " " : "") + toks.get (k)->text;
-   }
-   return result;
-}
-
-void ClsLower::collect ()
-{
-   main_idx = -1;
-   for (CmmItem * item = tree->first; item != nullptr && main_idx < 0; item = item->next)
-      if (in_main (item)) main_idx = item->src_file;
-   for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-   {
-      CmmClass * cls = item->toClass ();
-      if (cls == nullptr || cls->members == nullptr || ! in_main (cls)) continue;
-      ClsInfo * i = new ClsInfo;
-      i->cls = cls;
-      i->name = cls->item_name;
-      infos.add (i);
-      i->first = tok (cls);
-      if (i->first < 0 || ! (is (i->first, "class") || is (i->first, "struct")))
-      {
-         reject (i, "class keyword not found");
-         continue;
-      }
-      for (int k = i->first; k < toks.size (); k ++)
-         if (is (k, "{")) { i->lbrace = k; break; }
-         else if (is (k, ";")) break;
-      if (i->lbrace < 0) { reject (i, "no class body"); continue; }
-      i->rbrace = match (i->lbrace);
-      i->last = i->rbrace + 1;
-      if (! is (i->last, ";")) { reject (i, "declarators after class body"); continue; }
-   }
-   for (int k = 0; k < infos.size (); k ++) check_class (infos.get (k));
-}
-
-void ClsLower::check_class (ClsInfo * i)
-{
-   CmmClass * cls = i->cls;
-   if (is_cpp_class (cls)) reject (i, "C++ class");
-   if (cls->style == unionStyle) reject (i, "union");
-   if (cls->template_params != nullptr) reject (i, "template");
-   int bases = 0;
-   if (cls->base_list != nullptr)
-      for (CmmBaseItem * b = cls->base_list->first; b != nullptr; b = b->next)
-      {
-         bases ++;
-         if (b->a_virtual) reject (i, "virtual base");
-      }
-   if (bases > 1) reject (i, "multiple bases");
-   if (bases == 1)
-   {
-      i->base = info_of (base_class (cls));
-      if (i->base == nullptr) reject (i, "base is not a plain class");
-   }
-   i->vptr = has_vptr (cls);
-   i->dtor_slot = virtual_dtor_index (cls);
-   Sequence <string> virt_names;
-   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-   {
-      if (item->toMemberVisibility () != nullptr) continue;
-      CmmSimpleDecl * d = item->toSimpleDecl ();
-      if (d == nullptr) { reject (i, "member is not a field or method"); continue; }
-      if (is_conversion_decl (d) || is_operator_decl (d)) { reject (i, "operator"); continue; }
-      if (is_func_decl (d))
-      {
-         i->methods.add (d);
-         if (CmmConstructorDecl * cd = d->toConstructorDecl ())
-            if (cd->a_delete || cd->a_default) reject (i, "= default / = delete");
-         if (is_ctor_decl (d)) i->has_ctor = true;
-         if (ov_has_dots (d)) reject (i, "variadic method");
-         CmmSimpleDecl * def = d->body != nullptr ? d : definition (cls, d);
-         if (def != nullptr && ! in_main (def)) reject (i, "method defined in another file");
-         if (def == nullptr && ! is_pure (d) && (is_ctor_decl (d) || is_dtor_decl (d))) reject (i, "constructor without body");
-         if (def != nullptr) { m_decl.add (d); m_def.add (def); m_cls.add (i); }
-         if (d->virtual_method && ! is_dtor_decl (d))
-         {
-            for (int k = 0; k < virt_names.size (); k ++)
-               if (virt_names.get (k) == d->item_name) reject (i, "overloaded virtual method");
-            virt_names.add (d->item_name);
-         }
-         continue;
-      }
-      /* polozka (dalsi deklarator int a, b; je ve tride samostatne - continue_item) */
-      if (is_static_decl (d))   // staticka polozka => globalni promenna T_n
-      {
-         CmmExpr * lim;
-         CmmClass * sc = field_class (d, lim);
-         if (sc != nullptr && (needs_ctor (sc) || needs_dtor (sc))) reject (i, "static field of class type");
-         if (is_ref_decl (d) || d->continue_item || (d->continue_block != nullptr && d->continue_block->first != nullptr))
-            reject (i, "static field");
-         i->statics.add (d);
-         i->static_defs.add (static_def (cls, d));
-         continue;
-      }
-      if (d->init != nullptr)   // int x = 5; - v konstruktoru (jen skalar, ukazatel, retezec)
-      {
-         CmmExpr * lim;
-         CmmInitSimple * isim = d->init->value != nullptr ? d->init->value->toInitSimple () : nullptr;
-         if (isim == nullptr || isim->inner_expr == nullptr || field_class (d, lim) != nullptr)
-            reject (i, "field initializer");
-         else if (lim != nullptr) reject (i, "field initializer");
-         else
-         {
-            int t = basic_decl (d) != nullptr ? tok (basic_decl (d)->qual_name) : -1;
-            if (t < 0 || ! is (t + 1, "=")) reject (i, "field initializer");
-            i->has_finit = true;
-         }
-      }
-      if (is_ref_decl (d)) reject (i, "reference field");
-      i->vars.add (d);
-      if (d->continue_item) continue;
-      i->fields.add (d);
-   }
-   if (user_copy_ctor (cls) != nullptr) reject (i, "copy constructor");
-   /* polozka se jmenem polozky baze (struktura ma polozky baze primo) */
-   for (ClsInfo * b = i->base; b != nullptr; b = b->base)
-      for (int k = 0; k < i->vars.size (); k ++)
-         for (int m = 0; m < b->vars.size (); m ++)
-            if (i->vars.get (k)->item_name == b->vars.get (m)->item_name) reject (i, "field hides field of base");
-   /* virtualni metoda se stejnym jmenem jako jina metoda (pretizeni) */
-   for (int k = 0; k < i->methods.size (); k ++)
-      for (int m = 0; m < i->methods.size (); m ++)
-         if (k != m && i->methods.get (k)->item_name == i->methods.get (m)->item_name &&
-             (i->methods.get (k)->virtual_method || i->methods.get (m)->virtual_method) &&
-             ! is_ctor_decl (i->methods.get (k)) && ! is_dtor_decl (i->methods.get (k)))
-            reject (i, "overloaded virtual method");
-}
-
-bool ClsLower::ptr_decl (CmmSimpleDecl * d)   // ukazatel (pole ne)
-{
-   for (CmmDeclarator * dd = d->declarator; dd != nullptr; dd = dd->inner_declarator)
-      if (dd->toPointerDeclarator () != nullptr) return true;
-   return false;
-}
-
-/* definice staticke polozky mimo tridu: int T::n = 0; */
-CmmSimpleDecl * ClsLower::static_def (CmmClass * cls, CmmSimpleDecl * d)
-{
-   for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-      if (CmmSimpleDecl * g = item->toSimpleDecl ())
-         if (g != d && g->body == nullptr && ! is_func_decl (g))
-            if (CmmBasicDeclarator * bd = basic_decl (g))
-               if (bd->qual_name != nullptr)
-                  if (CmmCompoundName * cn = bd->qual_name->toCompoundName ())
-                     if (cn->left != nullptr && cn->left->item_decl == cls && cn->right != nullptr &&
-                         cn->right->toSimpleName () != nullptr && cn->right->toSimpleName ()->id == d->item_name)
-                     {
-                        if (! in_main (g)) return nullptr;
-                        return g;
-                     }
-   return nullptr;
-}
-
-ClsInfo * ClsLower::static_owner (CmmSimpleDecl * g)   // definice staticke polozky prevadene tridy
-{
-   for (int k = 0; k < infos.size (); k ++)
-      for (int m = 0; m < infos.get (k)->static_defs.size (); m ++)
-         if (infos.get (k)->static_defs.get (m) == g) return infos.get (k)->ok ? infos.get (k) : nullptr;
-   return nullptr;
-}
-
-/* staticka polozka prevadene tridy (jinak nullptr) */
-ClsInfo * ClsLower::static_field (CmmSimpleDecl * sd)
-{
-   if (sd == nullptr || is_func_decl (sd)) return nullptr;
-   if (! is_static_decl (sd) && ! sd->method_implementation) return nullptr;
-   ClsInfo * k = low (member_class (sd));
-   if (k == nullptr) return nullptr;
-   for (int m = 0; m < k->statics.size (); m ++)
-      if (k->statics.get (m) == sd || k->static_defs.get (m) == sd) return k;
-   return nullptr;
-}
-
-/* polozky: trida polozky (i pole) */
-CmmClass * ClsLower::field_class (CmmSimpleDecl * f, CmmExpr * & lim)
-{
-   lim = nullptr;
-   if (ptr_decl (f) || is_ref_decl (f)) return nullptr;
-   CmmClass * c = class_of_type (f->item_type);
-   if (c == nullptr) c = class_of_array (f->item_type, lim);
-   return c;
-}
-
-void ClsLower::compute_needs ()
-{
-   for (int round = 0; round < 50; round ++)
-   {
-      bool changed = false;
-      for (int k = 0; k < infos.size (); k ++)
-      {
-         ClsInfo * i = infos.get (k);
-         bool c = i->has_ctor || i->has_finit || i->vptr || (i->base != nullptr && i->base->needc);
-         bool d = user_destructor (i->cls) != nullptr || (i->base != nullptr && i->base->needd);
-         for (int f = 0; f < i->vars.size (); f ++)
-         {
-            CmmExpr * lim;
-            ClsInfo * t = info_of (field_class (i->vars.get (f), lim));
-            if (t != nullptr) { if (t->needc) c = true; if (t->needd) d = true; }
-         }
-         if (c != i->needc || d != i->needd) changed = true;
-         i->needc = c;
-         i->needd = d;
-      }
-      if (! changed) break;
-   }
-}
-
-/* deklaratory deklarace (int a, b;) */
-void ClsLower::declarators (CmmSimpleDecl * d, Sequence <CmmSimpleDecl *> & result)
-{
-   for (CmmSimpleDecl * v = d; v != nullptr; )
-   {
-      result.add (v);
-      CmmItem * next = nullptr;
-      if (v == d && d->continue_block != nullptr) next = d->continue_block->first;
-      else if (v != d) next = v->next;
-      v = next != nullptr ? next->toSimpleDecl () : nullptr;
-   }
-}
-
-/* trida, ktera neni prevedena (i mimo hlavni soubor): polozky prevedenych trid
-   s konstruktorem / destruktorem => ani ty se neprevedou */
-void ClsLower::scan_holders (CmmItemSect * list)
-{
-   for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
-   {
-      CmmClass * cls = item->toClass ();
-      if (cls == nullptr || cls->members == nullptr) continue;
-      ClsInfo * self = low (cls);
-      for (CmmItem * m = cls->members->first; m != nullptr; m = m->next)
-      {
-         if (m->toClass () != nullptr) continue;
-         CmmSimpleDecl * d = m->toSimpleDecl ();
-         if (d == nullptr || is_func_decl (d)) continue;
-         Sequence <CmmSimpleDecl *> vs;
-         declarators (d, vs);
-         for (int k = 0; k < vs.size (); k ++)
-         {
-            CmmExpr * lim;
-            CmmClass * fc = field_class (vs.get (k), lim);
-            ClsInfo * t = info_of (fc);
-            if (self == nullptr)
-            {
-               if (t != nullptr && t->ok && (t->needc || t->needd)) reject (t, "field of class " + cls->item_name + " that stays a class");
-            }
-            else
-            {
-               if (t == nullptr && fc != nullptr && (needs_ctor (fc) || needs_dtor (fc))) reject (self, "field of class type " + fc->item_name);
-               if (t != nullptr && ! t->ok && (t->needc || t->needd)) reject (self, "field of class " + t->name + " that stays a class");
-               if (lim != nullptr && t != nullptr && ! simple_lim (lim)) reject (self, "array field size");
-            }
-         }
-      }
-   }
-}
-
-bool ClsLower::simple_lim (CmmExpr * lim)
-{ return lim != nullptr && first_tok (lim) >= 0; }
-
-/* uzavreni: odmitnuta trida => baze, odvozene tridy */
-bool ClsLower::propagate ()
-{
-   bool any = false;
-   for (int round = 0; round < 100; round ++)
-   {
-      bool changed = false;
-      for (int k = 0; k < infos.size (); k ++)
-      {
-         ClsInfo * i = infos.get (k);
-         if (! i->ok) continue;
-         if (i->base != nullptr && ! i->base->ok) { reject (i, "base " + i->base->name + " stays a class"); changed = true; }
-         for (int m = 0; m < infos.size () && i->ok; m ++)
-         {
-            ClsInfo * d = infos.get (m);
-            if (! d->ok && d->base == i) { reject (i, "derived class " + d->name + " stays a class"); changed = true; }
-         }
-      }
-      int before_cnt = 0;
-      for (int k = 0; k < infos.size (); k ++) if (infos.get (k)->ok) before_cnt ++;
-      scan_holders (tree);
-      int after_cnt = 0;
-      for (int k = 0; k < infos.size (); k ++) if (infos.get (k)->ok) after_cnt ++;
-      if (after_cnt != before_cnt) changed = true;
-      if (! changed) break;
-      any = true;
-   }
-   return any;
-}
-
-/* kontejnery a sablony s prevedenou tridou hodnotou (Sequence <T>): destruktor by
-   se nezavolal */
-void ClsLower::scan_template_args ()
-{
-   for (int k = 0; k < infos.size (); k ++)
-   {
-      ClsInfo * i = infos.get (k);
-      if (! i->needd && ! i->needc) continue;
-      for (int t = 1; t + 1 < toks.size (); t ++)
-         if (toks.get (t)->kind == 0 && toks.get (t)->text == i->name && (is (t - 1, "<") || is (t - 1, ",")) &&
-             (is (t + 1, ">") || is (t + 1, ",")))
-            reject (i, "used as template argument by value");
-   }
-   bool rtti = false;
-   for (int t = 0; t < toks.size (); t ++)
-      if (toks.get (t)->kind == 0 && toks.get (t)->text == "typeid") rtti = true;
-   if (rtti)
-      for (int k = 0; k < infos.size (); k ++)
-         if (infos.get (k)->vptr) reject (infos.get (k), "typeid in the program");
-}
-
-void ClsLower::kids (CmmBasic * b, ClsKids & k)
-{ b->subitems (&k); }
-
-void ClsLower::visit_list (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      visit (item, "item", 0);
-}
-
-void ClsLower::visit_kids (CmmBasic * b, int depth)
-{
-   ClsKids k;
-   kids (b, k);
-   for (int n = 0; n < k.items.size (); n ++)
-      visit (k.items.get (n), k.names.get (n), depth + 1);
-}
-
-void ClsLower::run ()
-{
-   cur_cls = nullptr;
-   main_decl = nullptr;
-   for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-      if (CmmSimpleDecl * d = item->toSimpleDecl ())
-         if (d->item_name == "main" && d->body != nullptr && in_main (d)) main_decl = d;
-   for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-   {
-      if (! in_main (item)) continue;
-      if (CmmClass * cls = item->toClass ())
-      {
-         visit_class (cls);
-         continue;
-      }
-      CmmSimpleDecl * d = item->toSimpleDecl ();
-      if (d == nullptr) { visit (item, "item", 0); continue; }
-      if (d->body != nullptr) { visit_function (d); continue; }
-      if (is_func_decl (d)) continue;   // prototyp
-      if (ClsInfo * so = static_owner (d))
-      {
-         /* int T::n = 0; - presune se za strukturu (text tridy), inicializace v kontextu tridy */
-         ClsInfo * save = cur_cls;
-         cur_cls = nullptr;
-         decl_inits (d, 1);
-         cur_cls = save;
-         int a = first_tok (d);
-         int e = a >= 0 ? semi_after (a) : -1;
-         if (a < 0 || ! is (e, ";")) reject (so, "cannot locate static field definition");
-         else repl (a, e, "");
-         continue;
-      }
-      global_decl (d);
-   }
-}
-
-void ClsLower::visit_class (CmmClass * cls)
-{
-   if (cls->members == nullptr) return;
-   if (ClsInfo * c = low (cls))
-   {
-      ClsInfo * save = cur_cls;
-      cur_cls = c;
-      for (int k = 0; k < c->vars.size (); k ++)
-      {
-         CmmSimpleDecl * v = c->vars.get (k);
-         if (v->init != nullptr && v->init->value != nullptr)
-            if (CmmInitSimple * isim = v->init->value->toInitSimple ())
-               if (isim->inner_expr != nullptr) visit (isim->inner_expr, "inner_expr", 1);
-      }
-      cur_cls = save;
-   }
-   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
-   {
-      if (CmmClass * inner = item->toClass ()) { visit_class (inner); continue; }
-      CmmSimpleDecl * d = item->toSimpleDecl ();
-      if (d != nullptr && d->body != nullptr) visit_function (d);
-   }
-}
-
-/* parametr nebo vysledek hodnotou prevedene tridy s destruktorem */
-void ClsLower::check_value_type (CmmType * t, string what)
-{
-   if (t == nullptr || t->toReferenceDeclarator () != nullptr) return;
-   ClsInfo * c = low (class_of_type (t));
-   if (c != nullptr && c->needd) reject (c, what + " by value (destructor)");
-}
-
-void ClsLower::visit_function (CmmSimpleDecl * f)
-{
-   ClsInfo * save_cls = cur_cls;
-   CmmSimpleDecl * save_func = cur_func;
-   CmmSimpleDecl * save_mdecl = cur_mdecl;
-   CmmCompoundStat * save_body = cur_body;
-   bool save_main = cur_main;
-   int ix = def_index (f);
-   cur_cls = ix >= 0 ? low (m_cls.get (ix)->cls) : nullptr;
-   cur_mdecl = ix >= 0 ? m_decl.get (ix) : nullptr;
-   if (cur_cls != nullptr && is_static_decl (cur_mdecl)) cur_cls = nullptr;
-   cur_func = f;
-   cur_body = f->body;
-   cur_main = f == main_decl;
-   if (cur_main) has_main = true;
-   if (ix >= 0 && ! is_ctor_decl (f) && ! is_dtor_decl (f)) check_value_type (decl_result_type (f), "result");
-   /* parametr hodnotou: destruktor na konci funkce (rusi volany, jako generatory),
-      kopie polymorfniho objektu (i odvozeneho) dostane vptr sve tridy */
-   param_dtors = "";
-   param_prologue = "";
-   CmmItemSect * params = params_of (f);
-   if (params != nullptr)
-      for (CmmItem * p = params->first; p != nullptr; p = p->next)
-         if (CmmSimpleDecl * s = p->toSimpleDecl ())
-         {
-            if (s->item_type == nullptr || s->item_type->toReferenceDeclarator () != nullptr || ptr_decl (s)) continue;
-            ClsInfo * c = low (class_of_type (s->item_type));
-            if (c == nullptr || s->item_name == "") continue;
-            if (c->needd) param_dtors = " " + c->name + "_cm_dtor ( & " + s->item_name + " ) ;" + param_dtors;
-            if (c->vptr) param_prologue = param_prologue + " " + s->item_name + " . cm_vptr = & " + c->name + "_vtab_inst ;";
-         }
-   if (ix >= 0 && cur_cls == nullptr && low (m_cls.get (ix)->cls) != nullptr && is_static_decl (cur_mdecl))
-      static_header (f, low (m_cls.get (ix)->cls));
-   else if (cur_cls != nullptr) method_header (f, cur_cls);
-   /* seznam inicializace konstruktoru */
-   if (CmmConstructorDecl * cd = f->toConstructorDecl ())
-      if (cd->ctor_init != nullptr)
-         for (CmmMemberInitializer * mi = cd->ctor_init->first; mi != nullptr; mi = mi->next)
-            if (mi->params != nullptr)
-               for (CmmItem * e = mi->params->first; e != nullptr; e = e->next)
-                  visit (e, "item", 1);
-   sc_kind.push (3);
-   sc_code.push ("");
-   sc_cls.push ("");
-   visit (f->body, "body", 0);
-   sc_kind.pop ();
-   sc_code.pop ();
-   sc_cls.pop ();
-   cur_cls = save_cls;
-   cur_func = save_func;
-   cur_mdecl = save_mdecl;
-   cur_body = save_body;
-   cur_main = save_main;
-}
-
-void ClsLower::visit (CmmBasic * b, string role, int depth)
-{
-   if (b == nullptr) return;
-   if (CmmCompoundStat * cs = b->toCompoundStat ()) { compound (cs); return; }
-   if (CmmSimpleDecl * d = b->toSimpleDecl ())
-   {
-      if (d->body != nullptr) { visit_function (d); return; }   // lokalni funkce (lambda ne)
-      other_decl (d, role);
-      return;
-   }
-   if (b->toClass () != nullptr) { visit_class (b->toClass ()); return; }
-   if (CmmLambdaExpr * le = b->toLambdaExpr ())
-   {
-      if (cur_cls != nullptr) reject (cur_cls, "lambda in method");
-      lambda_depth ++;
-      ClsInfo * save = cur_cls;
-      CmmSimpleDecl * save_func = cur_func;
-      cur_cls = nullptr;
-      cur_func = nullptr;
-      visit_kids (b, depth);
-      sc_kind.push (3);
-      sc_code.push ("");
-      sc_cls.push ("");
-      if (le->body != nullptr) visit (le->body, "body", depth + 1);
-      sc_kind.pop ();
-      sc_code.pop ();
-      sc_cls.pop ();
-      cur_cls = save;
-      cur_func = save_func;
-      lambda_depth --;
-      return;
-   }
-   if (b->toForStat () != nullptr || b->toWhileStat () != nullptr || b->toDoStat () != nullptr ||
-       b->toSwitchStat () != nullptr)
-   {
-      sc_kind.push (b->toSwitchStat () != nullptr ? 2 : 1);
-      sc_code.push ("");
-      sc_cls.push ("");
-      visit_kids (b, depth);
-      sc_kind.pop ();
-      sc_code.pop ();
-      sc_cls.pop ();
-      return;
-   }
-   if (CmmReturnStat * r = b->toReturnStat ())
-   {
-      jump (b, 0, r->return_expr);
-      if (r->return_expr != nullptr)
-      {
-         if (cur_func != nullptr && ! is_ctor_decl (cur_func) && ! is_dtor_decl (cur_func))
-            convert (decl_result_type (cur_func), r->return_expr, depth);
-         visit (r->return_expr, "return_expr", depth + 1);
-      }
-      return;
-   }
-   if (b->toBreakStat () != nullptr) { jump (b, 1, nullptr); return; }
-   if (b->toContinueStat () != nullptr) { jump (b, 2, nullptr); return; }
-   if (b->toGotoStat () != nullptr)
-   {
-      for (int k = 0; k < sc_cls.size (); k ++) reject_names (sc_cls.get (k), "goto");
-      return;
-   }
-   if (CmmCallExpr * c = b->toCallExpr ()) { call (c, depth); return; }
-   if (CmmModernCastExpr * mc = b->toModernCastExpr ())
-      if (mc->cast_kind == dynamicCast) dyn_cast (mc, depth);
-   if (CmmNewExpr * n = b->toNewExpr ()) { new_expr (n, depth); visit_kids (b, depth); return; }
-   if (CmmDeleteExpr * de = b->toDeleteExpr ()) { delete_expr (de); visit_kids (b, depth); return; }
-   if (b->toThisExpr () != nullptr)
-   {
-      if (cur_cls != nullptr)
-      {
-         int t = tok (b);
-         if (t >= 0) repl (t, t, "cm_this");
-      }
-      return;
-   }
-   if (CmmAccessExpr * a = b->toAccessExpr ())
-   {
-      if (b != callee)
-      {
-         CmmDecl * fd = a->field_name != nullptr ? a->field_name->item_decl : nullptr;
-         if (fd == nullptr) fd = a->item_decl;
-         CmmSimpleDecl * sd = convSimpleDecl (fd);
-         if (sd != nullptr && is_func_decl (sd)) reject (low (member_class (sd)), "method used as value");
-         if (ClsInfo * sk = static_field (sd))
-         {
-            /* o.n => T_n (objekt se nevyhodnoti) */
-            int ot = first_tok (a->left);
-            int nt = a->field_name != nullptr ? tok (a->field_name) : -1;
-            if (a->field_name != nullptr && a->field_name->toCompoundName () != nullptr) nt = tok (a->field_name->toCompoundName ()->right);
-            if (ot < 0 || nt < 0) reject (sk, "cannot locate static field");
-            else repl (ot, nt, sk->name + "_" + sd->item_name);
-            return;
-         }
-      }
-      visit (a->left, "left", depth + 1);   // field_name se nevypisuje
-      return;
-   }
-   if (CmmCompoundName * cn = b->toCompoundName ())
-   {
-      CmmSimpleDecl * sd = convSimpleDecl (cn->item_decl != nullptr ? cn->item_decl : cn->right->item_decl);
-      if (b != callee && sd != nullptr && is_func_decl (sd)) reject (low (member_class (sd)), "method used as value");
-      if (ClsInfo * sk = static_field (sd))
-      {
-         int a = first_tok (cn);
-         int e = tok (cn->right);
-         if (a < 0 || e < 0) reject (sk, "cannot locate static field");
-         else repl (a, e, sk->name + "_" + sd->item_name);
-         return;
-      }
-      if (b != callee && sd != nullptr && ! is_func_decl (sd) && low (member_class (sd)) != nullptr)
-         reject (low (member_class (sd)), "qualified field name");
-      return;
-   }
-   if (CmmSimpleName * sn = b->toSimpleName ())
-   {
-      simple_name (sn, role);
-      return;
-   }
-   if (CmmSimpleStat * ss = b->toSimpleStat ())
-      if (ss->inner_expr != nullptr && ss->inner_expr->kind == assignExpr)
-      {
-         assign_stat (ss, depth);
-         return;
-      }
-   if (CmmBinaryExpr * be = b->toBinaryExpr ())
-      if (be->kind == assignExpr && be->left != nullptr)
-      {
-         bool ptr;
-         ClsInfo * lc = expr_class (be->left, ptr);
-         if (lc != nullptr && ! ptr && lc->vptr) reject (lc, "assignment of polymorphic object in expression");
-         convert (exc_expr_type (be->left), be->right, depth, lc != nullptr && ! ptr && lc->vptr);
-      }
-   visit_kids (b, depth);
-}
-
-/* x = y; - polymorfni objekt: vptr cile zustava (operator = ho nekopiruje) */
-void ClsLower::assign_stat (CmmSimpleStat * ss, int depth)
-{
-   CmmBinaryExpr * be = ss->inner_expr->toBinaryExpr ();
-   bool ptr;
-   ClsInfo * lc = be != nullptr ? expr_class (be->left, ptr) : nullptr;
-   if (lc == nullptr || ptr || ! lc->vptr)
-   {
-      visit_kids (ss, depth);   // prevod v BinaryExpr
-      return;
-   }
-   convert (exc_expr_type (be->left), be->right, depth + 1, true);
-   visit (be->left, "left", depth + 2);
-   visit (be->right, "right", depth + 2);
-   CmmExpr * l = be->left;
-   bool simple = true;
-   for (CmmExpr * e = l; e != nullptr; )
-   {
-      if (e->toSimpleName () != nullptr || e->toThisExpr () != nullptr) break;
-      if (CmmAccessExpr * a = e->toAccessExpr ()) { e = a->left; continue; }
-      if (CmmUnaryExpr * u = e->toUnaryExpr ()) { if (e->kind == derefExpr) { e = u->param; continue; } }
-      simple = false;
-      break;
-   }
-   int a = first_tok (l);
-   int st = first_tok (ss);
-   int semi = st >= 0 ? semi_after (st) : -1;
-   int eq = -1;
-   for (int k = a; k >= 0 && k <= semi; k ++)
-      if (is (k, "=")) { eq = k; break; }
-   if (! simple || a < 0 || st != a || ! is (semi, ";") || eq < 0)
-   {
-      reject (lc, "assignment of polymorphic object");
-      return;
-   }
-   string left = render_toks (a, eq - 1);
-   string v = "cm_v" + IntToStr (++ serial);
-   before (a, "{ " + lc->name + "_vtab * " + v + " = ( " + left + " ) . cm_vptr ; ", 0);
-   after (semi, " ( " + left + " ) . cm_vptr = " + v + " ; }", 0);
-}
-
-void ClsLower::reject_names (string names, string why)   // |A|B|
-{
-   for (int k = 0; k < infos.size (); k ++)
-      if (names.find ("|" + infos.get (k)->name + "|") != string::npos) reject (infos.get (k), why);
-}
-
-void ClsLower::simple_name (CmmSimpleName * n, string role)
-{
-   if (role == "qual_name" || role == "type_spec" || role == "simp_name" || role == "from_cls") return;
-   CmmDecl * d = n->item_decl;
-   if (d == nullptr || d->toClass () != nullptr) return;
-   CmmSimpleDecl * sd = convSimpleDecl (d);
-   if (sd == nullptr) return;
-   ClsInfo * k = low (member_class (sd));
-   if (k == nullptr || ! in_members (sd)) return;
-   if (ClsInfo * sk = static_field (sd))
-   {
-      int t = tok (n);
-      if (t >= 0) repl (t, t, sk->name + "_" + n->id);
-      return;
-   }
-   if (is_func_decl (sd))
-   {
-      if (n != callee) reject (k, "method used as value");
-      return;
-   }
-   if (! is_field (sd)) return;
-   if (cur_cls == nullptr || ! derived_from (cur_cls, k)) { reject (k, "field outside method"); return; }
-   int t = tok (n);
-   if (t >= 0) repl (t, t, "cm_this -> " + n->id);
-}
-
-void ClsLower::call (CmmCallExpr * c, int depth)
-{
-   CmmExpr * left = c->left;
-   CmmBasic * save = callee;
-   /* docasny objekt T (a) */
-   if (left != nullptr && left->item_decl != nullptr && (left->toSimpleName () != nullptr || left->toCompoundName () != nullptr))
-      if (CmmClass * tc = left->item_decl->toClass ())
-         if (low (tc) != nullptr && c != skip_call) temporary (c, low (tc), depth);
-   CmmSimpleDecl * m = called_decl (c);
-   ClsInfo * k = m != nullptr && in_members (m) ? low (member_class (m)) : nullptr;
-   if (k != nullptr && is_func_decl (m)) method_call (c, m, k, depth);
-   if (m != nullptr && c->param_list != nullptr) convert_args (m, c->param_list, depth);
-   callee = left;
-   visit (left, "left", depth + 1);
-   callee = save;
-   if (c->param_list != nullptr)
-      for (CmmItem * e = c->param_list->first; e != nullptr; e = e->next)
-         visit (e, "item", depth + 1);
-}
-
-/* dynamic_cast <T *> (p) => T_cm_dyncast ((R *) (p)), <T &> (x) => * T_cm_dyncast_ref ((R *) & (x))
-   (R - trida, ktera zavedla vptr; retez tabulek pres cm_parent) */
-void ClsLower::dyn_cast (CmmModernCastExpr * mc, int depth)
-{
-   bool ptr;
-   ClsInfo * src = expr_class (mc->param, ptr);
-   int a = first_tok (mc);
-   int t = a + 2;
-   if (is (t, "const")) t ++;
-   bool tptr = is (t + 1, "*");
-   bool tref = is (t + 1, "&");
-   ClsInfo * target = nullptr;
-   for (int k = 0; k < infos.size (); k ++)
-      if (infos.get (k)->ok && t < toks.size () && infos.get (k)->name == toks.get (t)->text) target = infos.get (k);
-   if (src == nullptr && target == nullptr) return;   // trida pro generator
-   bool ok = a >= 0 && is (a, "dynamic_cast") && is (a + 1, "<") && toks.get (t)->kind == 0 && (tptr || tref) &&
-             is (t + 2, ">") && is (t + 3, "(");
-   if (! ok || src == nullptr || target == nullptr)
-   {
-      reject (src, "dynamic_cast");
-      reject (target, "dynamic_cast");
-      return;
-   }
-   int lp = t + 3;
-   int rp = match (lp);
-   if (derived_from (src, target))   // k bazi - staticky prevod
-   {
-      if (tptr) { repl (a, lp, "( ( " + target->name + " * ) ("); after (rp, " )", depth * 2); }
-      else { repl (a, lp, "( * ( " + target->name + " * ) & ("); after (rp, " )", depth * 2); }
-      return;
-   }
-   ClsInfo * root = info_of (vptr_root (target->cls));
-   if (tptr && src->vptr && ! derived_from (target, src) && (root == nullptr || info_of (vptr_root (src->cls)) != root))
-   {
-      /* nepribuzna trida (jednoducha dedicnost): vysledek je vzdy nullptr */
-      repl (a, rp, "( ( " + target->name + " * ) 0 )");
-      return;
-   }
-   if (! target->vptr || root == nullptr || info_of (vptr_root (src->cls)) != root)
-   {
-      reject (src, "dynamic_cast");
-      reject (target, "dynamic_cast");
-      return;
-   }
-   if (tptr)
-   {
-      target->need_dyn = true;
-      repl (a, lp, target->name + "_cm_dyncast ( ( " + root->name + " * ) (");
-      after (rp, " )", depth * 2);
-   }
-   else
-   {
-      target->need_dyn = true;
-      target->need_dyn_ref = true;
-      repl (a, lp, "( * " + target->name + "_cm_dyncast_ref ( ( " + root->name + " * ) & (");
-      after (rp, " ) )", depth * 2);
-   }
-}
-
-/* docasny objekt T (a) => T_cm_make (a) (jen trida s konstruktorem a bez destruktoru) */
-void ClsLower::temporary (CmmCallExpr * c, ClsInfo * t, int depth)
-{
-   if (t->needd || ! t->needc) { reject (t, "temporary object"); return; }
-   Sequence <CmmExpr *> values;
-   if (c->param_list != nullptr)
-      for (CmmItem * e = c->param_list->first; e != nullptr; e = e->next)
-         if (e->toExpr () != nullptr) values.add (e->toExpr ());
-   if (t->has_ctor)
-   {
-      int inx = find_ctor (t->cls, values.size (), &values);
-      Sequence <CmmSimpleDecl *> list;
-      constructors (t->cls, list);
-      if (inx < 0 || inx >= list.size ()) { reject (t, "temporary object"); return; }
-      if (c->param_list != nullptr) convert_args (list.get (inx), c->param_list, depth);
-   }
-   else if (values.size () > 0) { reject (t, "temporary object"); return; }
-   int nt = c->left->toCompoundName () != nullptr ? tok (c->left->toCompoundName ()->right) : tok (c->left);
-   int st = first_tok (c->left);
-   if (nt < 0 || st < 0 || ! is (nt + 1, "(")) { reject (t, "cannot locate temporary object"); return; }
-   t->need_make = true;
-   repl (st, nt, t->name + "_cm_make");
-}
-
-void ClsLower::method_call (CmmCallExpr * c, CmmSimpleDecl * m, ClsInfo * k, int depth)
-{
-   CmmExpr * left = c->left;
-   bool stat = is_static_decl (m);
-   bool qualified = false;
-   int name_first = -1;   // prvni token jmena (T :: f nebo f)
-   int name_last = -1;
-   CmmAccessExpr * acc = left->toAccessExpr ();
-   if (acc != nullptr)
-   {
-      CmmName * fn = acc->field_name;
-      if (fn != nullptr && fn->toCompoundName () != nullptr) qualified = true;
-      name_first = first_tok (fn);
-      name_last = fn != nullptr && fn->toCompoundName () != nullptr ? tok (fn->toCompoundName ()->right) : tok (fn);
-   }
-   else if (CmmCompoundName * cn = left->toCompoundName ())
-   {
-      qualified = true;
-      name_first = first_tok (cn);
-      name_last = tok (cn->right);
-   }
-   else
-   {
-      name_first = tok (left);
-      name_last = name_first;
-   }
-   if (name_first < 0 || name_last < 0 || ! is (name_last + 1, "("))
-   {
-      reject (k, "cannot locate method call");
-      return;
-   }
-   int lp = name_last + 1;
-   int rp = match (lp);
-   bool args = rp > lp + 1;
-   ClsInfo * s = self_of (m, k);
-   string fn = method_name (m, k);
-   bool virt = m->virtual_method && ! qualified;
-   if (virt) fn = s->name + "_" + m->item_name + "_virt";
-   if (acc == nullptr)
-   {
-      if (stat) { repl (name_first, name_last, fn); return; }
-      if (cur_cls == nullptr || ! derived_from (cur_cls, k)) { reject (k, "method call outside method"); return; }
-      repl (name_first, lp, fn + " ( " + cast_to (s, cur_cls) + "cm_this" + (args ? " ," : ""));
-      return;
-   }
-   /* o.f (...), p->f (...) */
-   CmmExpr * obj = acc->left;
-   int ot = first_tok (obj);
-   int dot = name_first - 1;
-   bool arrow = is (dot, "->");
-   if (ot < 0 || ! (is (dot, ".") || arrow)) { reject (k, "cannot locate object of method call"); return; }
-   if (stat) { repl (ot, lp, fn + " ("); return; }
-   CmmType * otype = exc_expr_type (obj);
-   ClsInfo * x = nullptr;
-   if (obj->toThisExpr () != nullptr) x = cur_cls;
-   else x = low (arrow ? class_of_ptr (otype) : class_of_type (otype));
-   if (x == nullptr) { reject (k, "unknown object class in method call"); return; }
-   if (! arrow)
-   {
-      if (CmmCallExpr * oc = obj->toCallExpr ())
-         if (! returns_ref (called_decl (oc))) { reject (k, "method call on temporary object"); return; }
-   }
-   before (ot, fn + " ( " + cast_to (s, x) + (arrow ? "( " : "& ( "), depth * 2);
-   repl (dot, lp, ")" + string (args ? " ," : ""));
-}
-
-/* argumenty volani: prevod ukazatele / reference na odvozenou tridu */
-void ClsLower::convert_args (CmmSimpleDecl * m, CmmItemSect * args, int depth)
-{
-   CmmItemSect * params = params_of (m);
-   if (params == nullptr) return;
-   CmmItem * p = params->first;
-   for (CmmItem * a = args->first; a != nullptr && p != nullptr; a = a->next)
-   {
-      CmmSimpleDecl * ps = p->toSimpleDecl ();
-      if (ps == nullptr) break;
-      if (CmmExpr * e = a->toExpr ()) convert (ps->item_type, e, depth, true);
-      p = p->next;
-   }
-}
-
-/* typ vyrazu: trida (ptr - ukazatel na tridu) */
-ClsInfo * ClsLower::expr_class (CmmExpr * e, bool & ptr)
-{
-   ptr = false;
-   if (e == nullptr) return nullptr;
-   if (CmmNewExpr * n = e->toNewExpr ())
-   {
-      ptr = true;
-      if (n->type1 != nullptr && n->type1->type_spec != nullptr && n->type1->type_spec->toExpr () != nullptr)
-         return low (convClass (n->type1->type_spec->toExpr ()->item_decl));
-      return nullptr;
-   }
-   if (e->toThisExpr () != nullptr && cur_cls != nullptr) { ptr = true; return cur_cls; }
-   CmmType * t = exc_expr_type (e);
-   if (t == nullptr) return nullptr;
-   ClsInfo * c = low (class_of_ptr (t));
-   if (c != nullptr && strip_ref (t) != nullptr && strip_ref (t)->toPointerDeclarator () != nullptr) { ptr = true; return c; }
-   return low (class_of_type (t));
-}
-
-void ClsLower::convert (CmmType * target, CmmExpr * e, int depth, bool slice)
-{
-   if (target == nullptr || e == nullptr) return;
-   bool ptr;
-   ClsInfo * from = expr_class (e, ptr);
-   if (from == nullptr) return;
-   CmmType * t = strip_cv (target);
-   bool ref = false;
-   if (CmmReferenceDeclarator * r = t->toReferenceDeclarator ()) { ref = true; t = strip_cv (r->type_from); }
-   ClsInfo * to = nullptr;
-   bool tptr = false;
-   if (! ref)
-      if (CmmPointerDeclarator * pd = t->toPointerDeclarator ())
-      {
-         tptr = true;
-         to = low (class_of_type (pd->type_from));
-      }
-   if (to == nullptr && ! tptr) to = low (class_of_type (t));
-   if (to == nullptr || to == from || ptr != tptr) return;
-   if (! derived_from (from, to)) return;
-   int a = first_tok (e);
-   if (a < 0) { reject (from, "cannot locate converted expression"); return; }
-   int b = expr_end (a);
-   if (ptr)
-   {
-      before (a, "( " + to->name + " * ) ( ", depth * 2 - 1);
-      after (b, " )", depth * 2 - 1);
-   }
-   else
-   {
-      if (! ref && to->vptr && ! slice) { reject (to, "slicing of polymorphic object"); return; }
-      before (a, "( * ( " + to->name + " * ) & ( ", depth * 2 - 1);
-      after (b, " ) )", depth * 2 - 1);
-   }
-}
-
-void ClsLower::new_expr (CmmNewExpr * n, int depth)
-{
-   if (n->type1 == nullptr || n->type1->type_spec == nullptr || n->type1->type_spec->toExpr () == nullptr) return;
-   ClsInfo * c = low (convClass (n->type1->type_spec->toExpr ()->item_decl));
-   if (c == nullptr) return;
-   if (n->type1->first != nullptr)
-   {
-      if (c->needc || c->needd || c->vptr) reject (c, "new T [n]");
-      return;
-   }
-   int nt = tok (n);
-   int tt = tok (n->type1->type_spec);
-   if (nt < 0 || tt < 0 || ! is (nt, "new") || tt != nt + 1)
-   {
-      if (c->needc) reject (c, "cannot locate new");
-      return;
-   }
-   if (is (tt + 1, "["))
-   {
-      if (c->needc || c->needd || c->vptr) reject (c, "new T [n]");
-      return;
-   }
-   /* argumenty: vyber konstruktoru podle typu (prevody na bazi) */
-   if (n->init_list != nullptr && c->has_ctor)
-   {
-      Sequence <CmmExpr *> values;
-      for (CmmItem * e = n->init_list->first; e != nullptr; e = e->next)
-         if (e->toExpr () != nullptr) values.add (e->toExpr ());
-      int inx = find_ctor (c->cls, values.size (), &values);
-      Sequence <CmmSimpleDecl *> list;
-      constructors (c->cls, list);
-      if (inx >= 0 && inx < list.size ()) convert_args (list.get (inx), n->init_list, depth);
-   }
-   if (! c->needc) return;
-   string fn = c->name + "_cm_ctor";
-   if (is (tt + 1, "("))
-   {
-      int rp = match (tt + 1);
-      if (rp == tt + 2) repl (nt, rp, fn + " ( new " + c->name + " )");
-      else repl (nt, tt + 1, fn + " ( new " + c->name + " ,");
-   }
-   else if (is (tt + 1, "{")) reject (c, "new T { }");
-   else repl (nt, tt, fn + " ( new " + c->name + " )");
-}
-
-void ClsLower::delete_expr (CmmDeleteExpr * d)
-{
-   bool ptr;
-   ClsInfo * c = expr_class (d->param, ptr);
-   if (c == nullptr || ! ptr) return;
-   bool vd = c->dtor_slot >= 0;
-   if (d->a_array)
-   {
-      if (c->needd || vd) reject (c, "delete [] of objects with destructor");
-      return;
-   }
-   if (! c->needd && ! vd) return;
-   int dt = tok (d);
-   int a = first_tok (d->param);
-   if (dt < 0 || a < 0 || ! is (dt, "delete")) { reject (c, "cannot locate delete"); return; }
-   int b = expr_end (a);
-   repl (dt, dt, c->name + "_cm_free (");
-   after (b, " )", 0);
-}
-
-void ClsLower::compound (CmmCompoundStat * cs)
-{
-   bool fbody = cs == cur_body;
-   cur_body = nullptr;
-   sc_kind.push (0);
-   sc_code.push (fbody ? param_dtors : string (""));
-   sc_cls.push ("");
-   int open = tok (cs);
-   if (fbody && cur_main && open >= 0 && is (open, "{") && emit)
-      after (open, " cm_globals_init ( ) ;", 0);
-   if (fbody && param_prologue != "" && open >= 0 && is (open, "{")) after (open, param_prologue, 1);
-   if (fbody) { param_dtors = ""; param_prologue = ""; }
-   if (cs->body != nullptr)
-      for (CmmItem * item = cs->body->first; item != nullptr; item = item->next)
-      {
-         CmmSimpleDecl * d = item->toSimpleDecl ();
-         if (d != nullptr && d->body == nullptr && ! is_func_decl (d)) local_decl (d);
-         else visit (item, "item", 1);
-      }
-   string code = sc_code.last ();
-   if (fbody) code = code + func_tail ();
-   if (code != "" && open >= 0 && is (open, "{")) before (match (open), code, 0);
-   sc_kind.pop ();
-   sc_code.pop ();
-   sc_cls.pop ();
-}
-
-/* konec funkce: destruktor (polozky, baze), main (registr destruktoru) */
-string ClsLower::func_tail ()
-{
-   string code = "";
-   if (cur_cls != nullptr && cur_func != nullptr && is_dtor_decl (cur_func)) code = code + dtor_tail (cur_cls);
-   if (cur_cls != nullptr && cur_func != nullptr && is_ctor_decl (cur_func)) code = code + " return cm_this ;";
-   if (cur_main) code = code + " cm_dtor_run ( ) ;";
-   return code;
-}
-
-/* kod pred skokem: destruktory bloku az po cil */
-void ClsLower::jump (CmmBasic * b, int kind, CmmExpr * value)
-{
-   string code = "";
-   string names = "";
-   for (int k = sc_kind.size () - 1; k >= 0; k --)
-   {
-      int sk = sc_kind.get (k);
-      if (kind == 1 && (sk == 1 || sk == 2)) break;
-      if (kind == 2 && sk == 1) break;
-      if (sk == 3) break;
-      code = code + sc_code.get (k);
-      names = names + sc_cls.get (k);
-   }
-   bool ctor = cur_cls != nullptr && cur_func != nullptr && is_ctor_decl (cur_func);
-   if (kind == 0)
-   {
-      if (cur_cls != nullptr && cur_func != nullptr && is_dtor_decl (cur_func)) code = code + dtor_tail (cur_cls);
-      if (cur_main) code = code + " cm_dtor_run ( ) ;";
-   }
-   if (code == "" && ! (kind == 0 && ctor)) return;
-   int t = tok (b);
-   if (t < 0) { reject_names (names, "cannot locate jump statement"); return; }
-   string w = toks.get (t)->text;
-   if (kind != 0 || value == nullptr)
-   {
-      int semi = t + 1;
-      if (! is (semi, ";")) { reject_names (names, "cannot locate jump statement"); return; }
-      repl (t, semi, "{" + code + " " + w + (ctor ? " cm_this" : "") + " ; }");
-      return;
-   }
-   /* return x; => { R cm_rvN = x; kod return cm_rvN; } */
-   int a = first_tok (value);
-   if (a < 0) { reject_names (names, "cannot locate return value"); return; }
-   int e = expr_end (a);
-   if (! is (e + 1, ";")) { reject_names (names, "cannot locate return value"); return; }
-   CmmType * rt = cur_func != nullptr ? decl_result_type (cur_func) : nullptr;
-   if (rt != nullptr && is_void_type (rt))
-   {
-      repl (t, t, "{");
-      repl (e + 1, e + 1, " ;" + code + " return ; }");
-      return;
-   }
-   string type = "";
-   if (rt != nullptr)
-   {
-      CmmType * base = rt;
-      bool ref = false;
-      if (CmmReferenceDeclarator * r = rt->toReferenceDeclarator ()) { ref = true; base = r->type_from; }
-      ClsInfo * rc = low (class_of_type (base));
-      if (! ref && class_of_type (base) != nullptr && rc == nullptr) type = "";
-      else
-      {
-         type = tpl_type_text (base, ! ref);
-         if (type.find ('(') != string::npos) type = "";
-         if (type != "" && ref) type = type + " &";
-      }
-   }
-   if (type == "") { reject_names (names, "return value type for destructor call"); return; }
-   string r = "cm_rv" + IntToStr (++ serial);
-   repl (t, t, "{ " + type + " " + r + " =");
-   repl (e + 1, e + 1, " ;" + code + " return " + r + " ; }");
-}
-
-string ClsLower::dtor_call (ClsInfo * c, string place, CmmExpr * lim)   // place: vyraz objektu (bez &)
-{
-   if (lim == nullptr) return " " + c->name + "_cm_dtor ( & " + place + " ) ;";
-   string k = "cm_k" + IntToStr (++ serial);
-   string n = render_toks (first_tok (lim), expr_end (first_tok (lim)));
-   return " for ( int " + k + " = ( " + n + " ) - 1 ; " + k + " >= 0 ; " + k + " -- ) " + c->name + "_cm_dtor ( & " +
-          place + " [ " + k + " ] ) ;";
-}
-
-string ClsLower::ctor_call (ClsInfo * c, string place, CmmExpr * lim, string args)
-{
-   if (lim == nullptr) return " " + c->name + "_cm_ctor ( & " + place + (args != "" ? " , " + args : string ("")) + " ) ;";
-   string k = "cm_k" + IntToStr (++ serial);
-   string n = render_toks (first_tok (lim), expr_end (first_tok (lim)));
-   return " for ( int " + k + " = 0 ; " + k + " < ( " + n + " ) ; " + k + " ++ ) " + c->name + "_cm_ctor ( & " +
-          place + " [ " + k + " ] ) ;";
-}
-
-string ClsLower::reg_call (ClsInfo * c, string place, CmmExpr * lim)
-{
-   if (c->kind == 0) c->kind = ++ reg_count;
-   if (lim == nullptr)
-   {
-      reg_size = reg_size + " + 1";
-      return " cm_dtor_reg ( " + IntToStr (c->kind) + " , & " + place + " ) ;";
-   }
-   string k = "cm_k" + IntToStr (++ serial);
-   string n = render_toks (first_tok (lim), expr_end (first_tok (lim)));
-   reg_size = reg_size + " + ( " + n + " )";
-   return " for ( int " + k + " = 0 ; " + k + " < ( " + n + " ) ; " + k + " ++ ) cm_dtor_reg ( " + IntToStr (c->kind) +
-          " , & " + place + " [ " + k + " ] ) ;";
-}
-
-/* objekt prevedene tridy v deklaraci: trida, pole (lim) */
-ClsInfo * ClsLower::object_class (CmmSimpleDecl * v, CmmExpr * & lim)
-{
-   lim = nullptr;
-   if (is_ref_decl (v) || ptr_decl (v) || is_func_decl (v)) return nullptr;
-   CmmClass * c = class_of_type (v->item_type);
-   if (c == nullptr && v->item_type != nullptr && v->item_type->toFunctionDeclarator () != nullptr &&
-       v->item_type->toFunctionDeclarator ()->all_values)
-      c = class_of_type (v->item_type->toFunctionDeclarator ()->type_from);   // T x (a, b)
-   if (c == nullptr) c = class_of_array (v->item_type, lim);
-   return low (c);
-}
-
-void ClsLower::other_decl (CmmSimpleDecl * d, string role)
-{
-   Sequence <CmmSimpleDecl *> vs;
-   declarators (d, vs);
-   for (int k = 0; k < vs.size (); k ++)
-   {
-      CmmExpr * lim;
-      ClsInfo * c = object_class (vs.get (k), lim);
-      if (c != nullptr && (c->needc || c->needd)) reject (c, "object declared in " + role);
-      decl_inits (vs.get (k), 1);
-   }
-}
-
-/* inicializace deklaratoru: prevody, vyrazy */
-void ClsLower::decl_inits (CmmSimpleDecl * v, int depth)
-{
-   if (v->init != nullptr && v->init->value != nullptr)
-      if (CmmInitSimple * isim = v->init->value->toInitSimple ())
-         if (isim->inner_expr != nullptr)
-         {
-            convert (v->item_type, isim->inner_expr, depth, true);
-            visit (isim->inner_expr, "inner_expr", depth + 1);
-            return;
-         }
-   if (v->init != nullptr) visit (v->init, "init", depth + 1);
-   visit_declarator (v->declarator, depth);
-}
-
-/* meze poli, argumenty T x (a, b) (parametry s typem = vyraz) */
-void ClsLower::visit_declarator (CmmDeclarator * dd, int depth)
-{
-   for (; dd != nullptr; dd = dd->inner_declarator)
-   {
-      if (CmmArrayDeclarator * ad = dd->toArrayDeclarator ())
-         if (ad->lim != nullptr) visit (ad->lim, "lim", depth + 1);
-      if (CmmFunctionDeclarator * fd = dd->toFunctionDeclarator ())
-         if (fd->all_values && fd->parameters != nullptr)
-            for (CmmItem * p = fd->parameters->first; p != nullptr; p = p->next)
-               if (CmmSimpleDecl * s = p->toSimpleDecl ())
-                  if (s->type_spec != nullptr) visit (s->type_spec, "value", depth + 1);
-   }
-}
-
-/* inicializace objektu: args - argumenty konstruktoru (text), copy - kopie (= x) */
-bool ClsLower::object_init (CmmSimpleDecl * v, ClsInfo * c, int name_tok, string & args, bool & copy, bool & ctor_args)
-{
-   args = "";
-   copy = false;
-   ctor_args = false;
-   int t = name_tok + 1;
-   while (is (t, "[")) t = match (t) + 1;
-   if (is (t, "("))
-   {
-      int rp = match (t);
-      args = render_toks (t + 1, rp - 1);
-      ctor_args = true;
-      return true;
-   }
-   if (is (t, "="))
-   {
-      CmmExpr * e = nullptr;
-      if (v->init != nullptr && v->init->value != nullptr)
-         if (CmmInitSimple * isim = v->init->value->toInitSimple ()) e = isim->inner_expr;
-      if (e == nullptr) { reject (c, "aggregate initialization of object"); return false; }
-      if (CmmCallExpr * ce = e->toCallExpr ())
-         if (ce->left != nullptr && ce->left->item_decl != nullptr && ce->left->item_decl->toClass () == c->cls)
-         {
-            int ct = first_tok (ce);
-            if (ct == t + 1 && is (ct + 1, "("))
-            {
-               int rp = match (ct + 1);
-               args = render_toks (ct + 2, rp - 1);
-               ctor_args = true;
-               skip_call = ce;
-               return true;
-            }
-         }
-      bool ptr;
-      ClsInfo * ec = expr_class (e, ptr);
-      if (ec != nullptr && ! ptr && derived_from (ec, c)) { copy = true; return true; }
-      args = render_toks (t + 1, expr_end (t + 1));   // prevodni konstruktor T x = 5;
-      ctor_args = true;
-      return true;
-   }
-   return true;
-}
-
-/* deklarace v bloku */
-void ClsLower::local_decl (CmmSimpleDecl * d)
-{
-   Sequence <CmmSimpleDecl *> vs;
-   declarators (d, vs);
-   bool stat = is_static_decl (d);
-   bool any = false;
-   for (int k = 0; k < vs.size (); k ++)
-   {
-      CmmExpr * lim;
-      ClsInfo * c = object_class (vs.get (k), lim);
-      if (c != nullptr && (c->needc || c->needd || stat)) any = true;
-      if (c != nullptr && lim != nullptr && ! simple_lim (lim) && (c->needc || c->needd)) reject (c, "array size");
-   }
-   if (! any)
-   {
-      for (int k = 0; k < vs.size (); k ++) decl_inits (vs.get (k), 1);
-      return;
-   }
-   decl_rewrite (d, vs, stat ? 1 : 0);
-}
-
-void ClsLower::global_decl (CmmSimpleDecl * d)
-{
-   Sequence <CmmSimpleDecl *> vs;
-   declarators (d, vs);
-   bool any = false;
-   for (int k = 0; k < vs.size (); k ++)
-   {
-      CmmExpr * lim;
-      ClsInfo * c = object_class (vs.get (k), lim);
-      if (c != nullptr && (c->needc || c->needd)) any = true;
-   }
-   if (! any)
-   {
-      for (int k = 0; k < vs.size (); k ++) decl_inits (vs.get (k), 1);
-      return;
-   }
-   decl_rewrite (d, vs, 2);
-}
-
-/* mode: 0 lokalni, 1 staticka lokalni, 2 globalni */
-void ClsLower::decl_rewrite (CmmSimpleDecl * d, Sequence <CmmSimpleDecl *> & vs, int mode)
-{
-   int start = first_tok (d);
-   int semi = start >= 0 ? semi_after (start) : -1;
-   Sequence <int> from;
-   Sequence <int> name;
-   bool bad = start < 0 || ! is (semi, ";");
-   for (int k = 0; k < vs.size () && ! bad; k ++)
-   {
-      CmmSimpleDecl * v = vs.get (k);
-      int f = v->declarator != nullptr ? first_tok (v->declarator) : -1;
-      CmmBasicDeclarator * bd = basic_decl (v);
-      int n = bd != nullptr ? tok (bd->qual_name) : -1;
-      if (f < 0 || n < 0) bad = true;
-      from.add (f);
-      name.add (n);
-   }
-   if (bad)
-   {
-      for (int k = 0; k < vs.size (); k ++)
-      {
-         CmmExpr * lim;
-         reject (object_class (vs.get (k), lim), "cannot locate declaration");
-      }
-      return;
-   }
-   bool needs_reg = mode == 2;
-   for (int k = 0; k < vs.size (); k ++)
-   {
-      CmmExpr * lim;
-      ClsInfo * c = object_class (vs.get (k), lim);
-      if (c != nullptr && c->needd) needs_reg = true;
-   }
-   if (needs_reg && ! has_main_func ())
-   {
-      for (int k = 0; k < vs.size (); k ++)
-      {
-         CmmExpr * lim;
-         reject (object_class (vs.get (k), lim), "global object without main in the file");
-      }
-      return;
-   }
-   /* typ: tokeny pred prvnim deklaratorem bez const (objekt se konstruuje T_ctor) */
-   string prefix = "";
-   for (int k = start; k < from.get (0); k ++)
-      if (! is (k, "const")) prefix = prefix + (prefix != "" ? " " : "") + toks.get (k)->text;
-   /* inicializace se navstivi pred vytvorenim textu (vnitrni upravy) */
-   Sequence <string> pieces;
-   for (int k = 0; k < vs.size (); k ++)
-   {
-      CmmSimpleDecl * v = vs.get (k);
-      int to = k + 1 < vs.size () ? from.get (k + 1) - 2 : semi - 1;   // pred ','
-      CmmExpr * lim;
-      ClsInfo * c = object_class (v, lim);
-      skip_call = nullptr;
-      if (c == nullptr)
-      {
-         decl_inits (v, 1);
-         pieces.add (prefix + " " + render_toks (from.get (k), to) + " ;");
-         continue;
-      }
-      string args;
-      bool copy;
-      bool cargs;
-      if (! object_init (v, c, name.get (k), args, copy, cargs)) { pieces.add (""); continue; }
-      if (lim != nullptr && cargs) { reject (c, "array with constructor arguments"); pieces.add (""); continue; }
-      /* argumenty konstruktoru: vyber podle typu, prevody */
-      decl_inits (v, 1);
-      skip_call = nullptr;
-      string nm = toks.get (name.get (k))->text;
-      int dim_end = name.get (k);
-      while (is (dim_end + 1, "[")) dim_end = match (dim_end + 1);
-      string dtext = prefix + " " + render_toks (from.get (k), dim_end);
-      if (copy) dtext = prefix + " " + render_toks (from.get (k), to);
-      string code = "";
-      if (! copy && c->needc) code = ctor_call (c, nm, lim, args);
-      else if (! copy && cargs) { reject (c, "constructor arguments for class without constructor"); pieces.add (""); continue; }
-      /* kopie polymorfniho objektu (i odvozeneho - orezani) ma vptr sve tridy */
-      if (copy && c->vptr)
-      {
-         if (mode == 2) { reject (c, "global copy of polymorphic object"); pieces.add (""); continue; }
-         code = " " + nm + " . cm_vptr = & " + c->name + "_vtab_inst ;";
-      }
-      if (mode == 0)
-      {
-         pieces.add (dtext + " ;" + code);
-         if (c->needd)
-         {
-            string dc = dtor_call (c, nm, lim);
-            sc_code.change (sc_code.size () - 1, dc + sc_code.last ());
-            sc_cls.change (sc_cls.size () - 1, sc_cls.last () + "|" + c->name + "|");
-         }
-      }
-      else if (mode == 1)
-      {
-         string once = "cm_once" + IntToStr (++ serial);
-         string reg = c->needd ? reg_call (c, nm, lim) : string ("");
-         pieces.add (dtext + " ; static int " + once + " = 0 ; if ( " + once + " == 0 ) { " + once + " = 1 ;" + code + reg + " }");
-      }
-      else
-      {
-         string reg = c->needd ? reg_call (c, nm, lim) : string ("");
-         if (emit) g_init = g_init + code + reg;
-         pieces.add (dtext + " ;");
-      }
-   }
-   if (! emit) return;
-   string out = "";
-   for (int k = 0; k < pieces.size (); k ++) out = out + pieces.get (k) + " ";
-   deferred_decl (start, semi, out);
-}
-
-bool ClsLower::has_main_func ()
-{
-   for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-      if (CmmSimpleDecl * d = item->toSimpleDecl ())
-         if (d->item_name == "main" && d->body != nullptr && in_main (d)) return true;
-   return false;
-}
-
-void ClsLower::deferred_decl (int start, int semi, string out)
-{
-   dd_start.add (start);
-   dd_end.add (semi);
-   dd_text.add (out);
-}
-
-void ClsLower::method_header (CmmSimpleDecl * f, ClsInfo * c)
-{
-   if (! emit) return;
-   hd_func.add (f);
-   hd_cls.add (c);
-   hd_start.add (0);
-   hd_end.add (0);
-}
-
-void ClsLower::static_header (CmmSimpleDecl * f, ClsInfo * c)
-{
-   if (! emit) return;
-   hd_func.add (f);
-   hd_cls.add (c);
-   hd_start.add (1);
-   hd_end.add (0);
-}
-
-/* text hlavicky definice f (vcetne '{' a prologu) */
-string ClsLower::header_text (CmmSimpleDecl * f, ClsInfo * c, int & start, int & lbrace)
-{
-   int ix = def_index (f);
-   CmmSimpleDecl * m = ix >= 0 ? m_decl.get (ix) : f;
-   int name, lp, rp;
-   start = -1;
-   lbrace = tok (f->body);
-   if (! decl_parts (f, start, name, lp, rp) || lbrace < 0) return "";
-   string args;
-   string params = params_text (lp, rp, false, false, args);   // implicitni hodnoty jen v prototypu
-   string fn = method_name (m, c);
-   if (is_static_decl (m))
-      return result_text (start, name) + " " + fn + " ( " + params + " ) {";
-   ClsInfo * s = self_of (m, c);
-   string self = s != c ? s->name + " * cm_this0" : c->name + " * cm_this";
-   string head = "";
-   if (is_ctor_decl (m)) head = c->name + " * " + fn;
-   else if (is_dtor_decl (m)) head = "void " + fn;
-   else head = result_text (start, name) + " " + fn;
-   string text = head + " ( " + self + (params != "" ? " , " + params : string ("")) + " ) {";
-   if (s != c) text = text + " " + c->name + " * cm_this = ( " + c->name + " * ) cm_this0 ;";
-   if (is_ctor_decl (m)) text = text + ctor_prologue (f, c);
-   if (is_dtor_decl (m) && c->vptr) text = text + " cm_this -> cm_vptr = & " + c->name + "_vtab_inst ;";
-   return text;
-}
-
-/* argumenty polozky v seznamu inicializace (tokeny uvnitr zavorek) */
-bool ClsLower::init_args (CmmMemberInitializer * mi, string & args)
-{
-   args = "";
-   int t = tok (mi->simp_name);
-   if (t < 0 || ! is (t + 1, "(")) return false;
-   int rp = match (t + 1);
-   args = render_toks (t + 2, rp - 1);
-   return true;
-}
-
-CmmMemberInitializer * ClsLower::init_for (CmmSimpleDecl * f, CmmDecl * target)
-{
-   if (CmmConstructorDecl * cd = f->toConstructorDecl ())
-      if (cd->ctor_init != nullptr)
-         for (CmmMemberInitializer * mi = cd->ctor_init->first; mi != nullptr; mi = mi->next)
-            if (mi->simp_name != nullptr)
-            {
-               if (mi->simp_name->item_decl == target) return mi;
-               /* int a, b; - dalsi deklarator je ve tride i samostatne (continue_item) */
-               if (target->toClass () == nullptr && mi->simp_name->item_decl != nullptr &&
-                   mi->simp_name->item_decl->toClass () == nullptr && mi->simp_name->id == target->item_name)
-                  return mi;
-            }
-   return nullptr;
-}
-
-/* baze, vptr, polozky (f == nullptr: implicitni konstruktor) */
-string ClsLower::ctor_prologue (CmmSimpleDecl * f, ClsInfo * c)
-{
-   string code = "";
-   /* kazda polozka seznamu inicializace patri bazi nebo polozce (ne T () : T (1) ...) */
-   if (f != nullptr)
-      if (CmmConstructorDecl * cd = f->toConstructorDecl ())
-         if (cd->ctor_init != nullptr)
-            for (CmmMemberInitializer * mi = cd->ctor_init->first; mi != nullptr; mi = mi->next)
-            {
-               bool found = c->base != nullptr && init_for (f, c->base->cls) == mi;
-               for (int k = 0; k < c->vars.size () && ! found; k ++)
-                  if (init_for (f, c->vars.get (k)) == mi) found = true;
-               if (! found) reject (c, "constructor initializer of unknown member");
-            }
-   if (c->base != nullptr)
-   {
-      CmmMemberInitializer * mi = f != nullptr ? init_for (f, c->base->cls) : nullptr;
-      string args = "";
-      if (mi != nullptr && ! init_args (mi, args)) reject (c, "base initializer");
-      if (c->base->needc)
-         code = code + " " + c->base->name + "_cm_ctor ( ( " + c->base->name + " * ) cm_this" + (args != "" ? " , " + args : string ("")) + " ) ;";
-      else if (args != "") reject (c, "base initializer for class without constructor");
-   }
-   if (c->vptr) code = code + " cm_this -> cm_vptr = & " + c->name + "_vtab_inst ;";
-   {
-      for (int m = 0; m < c->vars.size (); m ++)
-      {
-         CmmSimpleDecl * v = c->vars.get (m);
-         CmmMemberInitializer * mi = f != nullptr ? init_for (f, v) : nullptr;
-         string args = "";
-         bool has = mi != nullptr;
-         if (has && ! init_args (mi, args)) { reject (c, "field initializer"); continue; }
-         CmmExpr * lim;
-         CmmClass * fc = field_class (v, lim);
-         ClsInfo * t = low (fc);
-         string place = "cm_this -> " + v->item_name;
-         /* a (x) - kopie objektu (i odvozeneho) */
-         ClsInfo * src = nullptr;
-         if (t != nullptr && has && mi->params != nullptr && mi->params->first != nullptr &&
-             mi->params->first->next == nullptr && mi->params->first->toExpr () != nullptr)
-         {
-            bool ptr;
-            ClsInfo * ec = expr_class (mi->params->first->toExpr (), ptr);
-            if (ec != nullptr && ! ptr && derived_from (ec, t)) src = ec;
-         }
-         if (src != nullptr && lim == nullptr)
-         {
-            string val = src == t ? args : "* ( " + t->name + " * ) & ( " + args + " )";
-            code = code + " " + place + " = " + val + " ;";
-            if (t->vptr) code = code + " " + place + " . cm_vptr = & " + t->name + "_vtab_inst ;";
-         }
-         else if (t != nullptr && t->needc)
-         {
-            if (lim != nullptr && has) { reject (c, "array field initializer"); continue; }
-            code = code + ctor_call (t, place, lim, args);
-         }
-         else if (has)
-         {
-            if (lim != nullptr || (fc != nullptr && t == nullptr)) { reject (c, "field initializer"); continue; }
-            if (args == "") continue;
-            code = code + " " + place + " = " + args + " ;";
-         }
-         else if (v->init != nullptr)   // int x = 5; ve tride
-         {
-            int nt = basic_decl (v) != nullptr ? tok (basic_decl (v)->qual_name) : -1;
-            if (nt < 0 || ! is (nt + 1, "=")) { reject (c, "field initializer"); continue; }
-            code = code + " " + place + " = " + render_toks (nt + 2, expr_end (nt + 2)) + " ;";
-         }
-      }
-   }
-   return code;
-}
-
-/* konec destruktoru: polozky pozpatku, baze */
-string ClsLower::dtor_tail (ClsInfo * c)
-{
-   string code = "";
-   {
-      for (int m = c->vars.size () - 1; m >= 0; m --)
-      {
-         CmmSimpleDecl * v = c->vars.get (m);
-         CmmExpr * lim;
-         ClsInfo * t = low (field_class (v, lim));
-         if (t != nullptr && t->needd) code = code + dtor_call (t, "cm_this -> " + v->item_name, lim);
-      }
-   }
-   if (c->base != nullptr && c->base->needd) code = code + " " + c->base->name + "_cm_dtor ( ( " + c->base->name + " * ) cm_this ) ;";
-   return code;
-}
-
-CmmSimpleDecl * ClsLower::slot_decl (ClsInfo * c, int i)
-{
-   if (i < 0 || i >= c->cls->virtual_methods.size ()) return nullptr;
-   return c->cls->virtual_methods.get (i);
-}
-
-string ClsLower::fields_text (ClsInfo * c, ClsInfo * top)
-{
-   string result = "";
-   if (c->base != nullptr) result = fields_text (c->base, top);
-   if (c->vptr && (c->base == nullptr || ! c->base->vptr)) result = result + " " + top->name + "_vtab * cm_vptr ;";
-   for (int k = 0; k < c->fields.size (); k ++)
-   {
-      CmmSimpleDecl * f = c->fields.get (k);
-      int a = first_tok (f);
-      if (a < 0) { reject (c, "cannot locate field"); continue; }
-      int b = semi_after (a);
-      string t = "";
-      for (int m = a; m <= b; m ++)
-      {
-         if (is (m, "="))   // int x = 5; - inicializace v konstruktoru
-         {
-            m = expr_end (m + 1);
-            continue;
-         }
-         if (! is (m, "mutable")) t = t + " " + toks.get (m)->text;
-      }
-      result = result + t;
-   }
-   return result;
-}
-
-/* slot virtualni metody: typ ukazatele na funkci (name - jmeno promenne) */
-string ClsLower::slot_type (ClsInfo * c, int i, string name, string & args, string & result)
-{
-   ClsInfo * intro = info_of (intro_class (c->cls, i));
-   if (intro == nullptr) intro = c;
-   CmmSimpleDecl * d = slot_decl (intro, i);
-   args = "";
-   result = "void";
-   if (d == nullptr) return "";
-   if (is_dtor_decl (d)) return "void ( * " + name + " ) ( " + intro->name + " * cm_this )";
-   int start, nm, lp, rp;
-   if (! decl_parts (d, start, nm, lp, rp)) { reject (c, "cannot locate virtual method"); return ""; }
-   string params = params_text (lp, rp, false, true, args);
-   result = result_text (start, nm);
-   return result + " ( * " + name + " ) ( " + intro->name + " * cm_this" + (params != "" ? " , " + params : string ("")) + " )";
-}
-
-string ClsLower::slot_fp (ClsInfo * c, int i)   // typ slotu: Intro_jmeno_fp
-{
-   ClsInfo * intro = info_of (intro_class (c->cls, i));
-   if (intro == nullptr) intro = c;
-   return intro->name + "_" + slot_name (c, i) + "_fp";
-}
-
-string ClsLower::slot_name (ClsInfo * c, int i)
-{
-   ClsInfo * intro = info_of (intro_class (c->cls, i));
-   CmmSimpleDecl * d = slot_decl (intro != nullptr ? intro : c, i);
-   if (d == nullptr) return "cm_slot" + IntToStr (i);
-   if (is_dtor_decl (d)) return "cm_delete";
-   return d->item_name;
-}
-
-/* prototyp metody (implicitni hodnoty parametru ze tridy) */
-string ClsLower::prototype (CmmSimpleDecl * m, ClsInfo * c)
-{
-   int start, name, lp, rp;
-   if (! decl_parts (m, start, name, lp, rp)) { reject (c, "cannot locate method"); return ""; }
-   string args;
-   string params = params_text (lp, rp, true, false, args);
-   string fn = method_name (m, c);
-   if (is_static_decl (m)) return " " + result_text (start, name) + " " + fn + " ( " + params + " ) ;";
-   ClsInfo * s = self_of (m, c);
-   string self = s->name + " * cm_this";
-   string head = "";
-   if (is_ctor_decl (m)) head = c->name + " * " + fn;
-   else if (is_dtor_decl (m)) head = "void " + fn;
-   else head = result_text (start, name) + " " + fn;
-   return " " + head + " ( " + self + (params != "" ? " , " + params : string ("")) + " ) ;";
-}
-
-string ClsLower::class_text (ClsInfo * c)
-{
-   string out = "";
-   if (c->vptr) out = out + "struct " + c->name + "_vtab ; ";
-   out = out + "struct " + c->name + " {";
-   string flds = fields_text (c, c);
-   if (flds == "" && ! c->vptr) flds = " char cm_empty ;";
-   out = out + flds + " } ;\n";
-   /* tabulka virtualnich metod */
-   if (c->vptr)
-   {
-      /* typy slotu (typedef - parser nezna ukazatel na funkci vracejici tridu v polozce) */
-      for (int i = 0; i < c->cls->virtual_count; i ++)
-         if (info_of (intro_class (c->cls, i)) == c)
-         {
-            string args, result;
-            out = out + "typedef " + slot_type (c, i, slot_fp (c, i), args, result) + " ;\n";
-         }
-      out = out + "struct " + c->name + "_vtab { void * cm_parent ;";   // tabulka baze (dynamic_cast)
-      for (int i = 0; i < c->cls->virtual_count; i ++)
-         out = out + " " + slot_fp (c, i) + " " + slot_name (c, i) + " ;";
-      out = out + " } ;\n";
-   }
-   /* staticke polozky */
-   for (int k = 0; k < c->statics.size (); k ++)
-   {
-      CmmSimpleDecl * sd = c->statics.get (k);
-      CmmSimpleDecl * def = c->static_defs.get (k);
-      int a = first_tok (sd);
-      CmmBasicDeclarator * bd = basic_decl (sd);
-      int nt = bd != nullptr ? tok (bd->qual_name) : -1;
-      int e = a >= 0 ? semi_after (a) : -1;
-      if (a < 0 || nt < 0 || ! is (e, ";")) { reject (c, "cannot locate static field"); continue; }
-      string type = "";
-      for (int m = a; m < nt; m ++)
-         if (! is (m, "static") && ! is (m, "inline") && ! is (m, "mutable")) type = type + " " + toks.get (m)->text;
-      string rest = render_toks (nt + 1, e - 1);
-      if (def != nullptr)
-      {
-         CmmBasicDeclarator * db = basic_decl (def);
-         int dn = db != nullptr && db->qual_name->toCompoundName () != nullptr ? tok (db->qual_name->toCompoundName ()->right) : -1;
-         int de = first_tok (def) >= 0 ? semi_after (first_tok (def)) : -1;
-         if (dn < 0 || ! is (de, ";")) { reject (c, "cannot locate static field definition"); continue; }
-         rest = render_toks (dn + 1, de - 1);
-      }
-      out = out + type + " " + c->name + "_" + sd->item_name + " " + rest + " ;\n";
-   }
-   /* prototypy */
-   bool user_ctor = false;
-   bool user_dtor = false;
-   for (int k = 0; k < c->methods.size (); k ++)
-   {
-      CmmSimpleDecl * m = c->methods.get (k);
-      if (is_pure (m) && def_of (m) == nullptr) continue;
-      if (is_ctor_decl (m)) user_ctor = true;
-      if (is_dtor_decl (m)) user_dtor = true;
-      out = out + prototype (m, c);
-   }
-   if (c->needc && ! user_ctor) out = out + " " + c->name + " * " + c->name + "_cm_ctor ( " + c->name + " * cm_this ) ;";
-   if (c->needd && ! user_dtor) out = out + " void " + c->name + "_cm_dtor ( " + c->name + " * cm_this ) ;";
-   if (c->needd || c->dtor_slot >= 0) out = out + " void " + c->name + "_cm_free ( " + c->name + " * p ) ;";
-   ClsInfo * droot = c->dtor_slot >= 0 ? info_of (intro_class (c->cls, c->dtor_slot)) : nullptr;
-   if (droot != nullptr) out = out + " void " + c->name + "_cm_delete ( " + droot->name + " * p ) ;";
-   out = out + "\n";
-   /* docasne objekty T (a) */
-   if (c->need_make)
-   {
-      if (! user_ctor)
-         out = out + c->name + " " + c->name + "_cm_make ( ) { " + c->name + " cm_t ; " + c->name + "_cm_ctor ( & cm_t ) ; return cm_t ; }\n";
-      for (int k = 0; k < c->methods.size (); k ++)
-      {
-         CmmSimpleDecl * m = c->methods.get (k);
-         if (! is_ctor_decl (m)) continue;
-         int start, name, lp, rp;
-         if (! decl_parts (m, start, name, lp, rp)) { reject (c, "cannot locate constructor"); continue; }
-         string args;
-         string params = params_text (lp, rp, true, true, args);
-         out = out + c->name + " " + c->name + "_cm_make ( " + params + " ) { " + c->name + " cm_t ; " + c->name +
-               "_cm_ctor ( & cm_t" + (args != "" ? " , " + args : string ("")) + " ) ; return cm_t ; }\n";
-      }
-   }
-   /* volani virtualnich metod zavedenych touto tridou */
-   if (c->vptr)
-      for (int i = 0; i < c->cls->virtual_count; i ++)
-      {
-         if (info_of (intro_class (c->cls, i)) != c) continue;
-         CmmSimpleDecl * d = slot_decl (c, i);
-         if (d == nullptr || is_dtor_decl (d)) continue;
-         string args, result;
-         slot_type (c, i, "cm_f", args, result);
-         string ft = slot_fp (c, i) + " cm_f";
-         int start, nm, lp, rp;
-         decl_parts (d, start, nm, lp, rp);
-         string pargs;
-         string params = params_text (lp, rp, true, true, pargs);
-         out = out + result + " " + c->name + "_" + d->item_name + "_virt ( " + c->name + " * cm_this" +
-               (params != "" ? " , " + params : string ("")) + " ) { " + ft + " = cm_this -> cm_vptr -> " +
-               d->item_name + " ; " + (result == "void" ? "" : "return ") + "cm_f ( cm_this" +
-               (args != "" ? " , " + args : string ("")) + " ) ; }\n";
-      }
-   /* instance tabulky */
-   if (c->vptr)
-   {
-      out = out + c->name + "_vtab " + c->name + "_vtab_inst = { " +
-            (c->base != nullptr && c->base->vptr ? "& " + c->base->name + "_vtab_inst" : string ("0"));
-      for (int i = 0; i < c->cls->virtual_count; i ++)
-      {
-         CmmSimpleDecl * d = slot_decl (c, i);
-         string v = "0";
-         if (d != nullptr)
-         {
-            if (is_dtor_decl (d)) v = c->name + "_cm_delete";
-            else
-            {
-               ClsInfo * k = info_of (member_class (d));
-               CmmSimpleDecl * impl = d;
-               if (k != nullptr && ! (is_pure (impl) && def_of (impl) == nullptr)) v = k->name + "_" + d->item_name;
-            }
-         }
-         out = out + " , " + v;
-      }
-      out = out + " } ;\n";
-   }
-   /* dynamic_cast */
-   if (c->vptr && c->need_dyn)
-   {
-      ClsInfo * root = info_of (vptr_root (c->cls));
-      string r = root != nullptr ? root->name : c->name;
-      out = out + c->name + " * " + c->name + "_cm_dyncast ( " + r + " * p ) { if ( p == 0 ) return 0 ; void * v = ( void * ) p -> cm_vptr ;" +
-            " while ( v != 0 ) { if ( v == ( void * ) & " + c->name + "_vtab_inst ) return ( " + c->name + " * ) p ; v = ( ( " + r +
-            "_vtab * ) v ) -> cm_parent ; } return 0 ; }\n";
-      if (c->need_dyn_ref)
-         out = out + c->name + " * " + c->name + "_cm_dyncast_ref ( " + r + " * p ) { " + c->name + " * q = " + c->name +
-               "_cm_dyncast ( p ) ; if ( q == 0 ) cm_bad_cast ( ) ; return q ; }\n";
-   }
-   /* telo ve tride */
-   for (int k = 0; k < c->methods.size (); k ++)
-   {
-      CmmSimpleDecl * m = c->methods.get (k);
-      if (m->body == nullptr) continue;
-      int a = first_tok (m);
-      int b = tok (m->body);
-      if (a < 0 || b < 0) { reject (c, "cannot locate method body"); continue; }
-      out = out + render_toks (a, match (b)) + "\n";
-   }
-   /* implicitni konstruktor a destruktor, delete */
-   if (c->needc && ! user_ctor) out = out + c->name + " * " + c->name + "_cm_ctor ( " + c->name + " * cm_this ) {" +
-                                  ctor_prologue (nullptr, c) + " return cm_this ; }\n";
-   if (c->needd && ! user_dtor) out = out + "void " + c->name + "_cm_dtor ( " + c->name + " * cm_this ) {" +
-                                  (c->vptr ? " cm_this -> cm_vptr = & " + c->name + "_vtab_inst ;" : string ("")) +
-                                  dtor_tail (c) + " }\n";
-   if (droot != nullptr)
-   {
-      out = out + "void " + c->name + "_cm_delete ( " + droot->name + " * p ) {" +
-            (c->needd ? " " + c->name + "_cm_dtor ( ( " + c->name + " * ) p ) ;" : string ("")) +
-            " delete ( " + c->name + " * ) p ; }\n";
-      out = out + "void " + c->name + "_cm_free ( " + c->name + " * p ) { if ( p != 0 ) { " +
-            droot->name + "_cm_delete_fp cm_f = p -> cm_vptr -> cm_delete ; cm_f ( ( " + droot->name + " * ) p ) ; } }\n";
-   }
-   else if (c->needd)
-      out = out + "void " + c->name + "_cm_free ( " + c->name + " * p ) { if ( p != 0 ) { " + c->name +
-            "_cm_dtor ( p ) ; delete p ; } }\n";
-   return out;
-}
-
-string ClsLower::finish ()
-{
-   /* deklarace s konstruktory */
-   for (int k = 0; k < dd_start.size (); k ++)
-      edit (toks.get (dd_start.get (k))->pos, toks.get (dd_end.get (k))->end, dd_text.get (k), 0);
-   /* hlavicky definic metod */
-   Sequence <int> hs;
-   Sequence <int> he;
-   Sequence <string> ht;
-   for (int k = 0; k < hd_func.size (); k ++)
-   {
-      CmmSimpleDecl * f = hd_func.get (k);
-      ClsInfo * c = hd_cls.get (k);
-      int start, lbrace;
-      string h = header_text (f, c, start, lbrace);
-      if (h == "" || start < 0) { reject (c, "cannot locate method header"); continue; }
-      hs.add (start);
-      he.add (lbrace);
-      ht.add (h);
-   }
-   for (int k = 0; k < hs.size (); k ++)
-      edit (toks.get (hs.get (k))->pos, toks.get (he.get (k))->end, ht.get (k), 0);
-   /* tridy */
-   Sequence <int> cs;
-   Sequence <int> ce;
-   Sequence <string> ct;
-   int first_cls = -1;
-   for (int k = 0; k < infos.size (); k ++)
-   {
-      ClsInfo * c = infos.get (k);
-      if (! c->ok) continue;
-      if (c->methods.size () == 0 && c->base == nullptr && ! c->vptr && c->statics.size () == 0 && ! c->needc && ! c->need_make)
-      {
-         bool derived = false;
-         for (int m = 0; m < infos.size (); m ++) if (infos.get (m)->base == c) derived = true;
-         if (! derived) continue;   // obycejna struktura - text beze zmeny
-      }
-      string t = class_text (c);
-      /* puvodni pocet radku (cisla radku dalsich deklaraci) */
-      int lines = 0;
-      for (int p = toks.get (c->first)->pos; p < toks.get (c->last)->end; p ++)
-         if (text [p] == '\n') lines ++;
-      int have = 0;
-      for (int p = 0; p < (int) t.length (); p ++)
-         if (t [p] == '\n') have ++;
-      while (have > lines && t.length () > 0 && t [t.length () - 1] == '\n') { t = t.substr (0, t.length () - 1) + " "; have --; }
-      while (have < lines) { t = t + "\n"; have ++; }
-      cs.add (c->first);
-      ce.add (c->last);
-      ct.add (t);
-      if (first_cls < 0 || c->first < first_cls) first_cls = c->first;
-   }
-   for (int k = 0; k < cs.size (); k ++)
-      edit (toks.get (cs.get (k))->pos, toks.get (ce.get (k))->end, ct.get (k), 0);
-   /* registr destruktoru a konstrukce globalnich objektu */
-   for (int k = 0; k < infos.size (); k ++)
-      if (infos.get (k)->ok && (first_cls < 0 || infos.get (k)->first < first_cls)) first_cls = infos.get (k)->first;
-   if (first_cls >= 0 && has_main)
-   {
-      int at = item_start_tok (first_cls);
-      for (CmmItem * item = tree->first; item != nullptr; item = item->next)
-         if (CmmSimpleDecl * d = item->toSimpleDecl ())
-            if (d->item_name == "main" && d->body != nullptr && in_main (d) && first_tok (d) >= 0 && first_tok (d) < first_cls)
-               at = item_start_tok (first_tok (d));
-      edit (toks.get (at)->pos, toks.get (at)->pos,
-            "void cm_globals_init ( ) ; void cm_dtor_reg ( int k , void * p ) ; void cm_dtor_run ( ) ; ", -100);
-      string tail = "\n";
-      tail = tail + "void * cm_dtor_p [ " + reg_size + " + 1 ] ; int cm_dtor_k [ " + reg_size + " + 1 ] ; int cm_dtor_n = 0 ;\n";
-      tail = tail + "void cm_dtor_reg ( int k , void * p ) { cm_dtor_p [ cm_dtor_n ] = p ; cm_dtor_k [ cm_dtor_n ] = k ; cm_dtor_n ++ ; }\n";
-      tail = tail + "void cm_dtor_run ( ) { while ( cm_dtor_n > 0 ) { cm_dtor_n -- ; void * p = cm_dtor_p [ cm_dtor_n ] ; int k = cm_dtor_k [ cm_dtor_n ] ;";
-      for (int k = 0; k < infos.size (); k ++)
-      {
-         ClsInfo * c = infos.get (k);
-         if (c->ok && c->kind > 0)
-            tail = tail + " if ( k == " + IntToStr (c->kind) + " ) " + c->name + "_cm_dtor ( ( " + c->name + " * ) p ) ;";
-      }
-      tail = tail + " } }\n";
-      tail = tail + "void cm_globals_init ( ) {" + g_init + " }\n";
-      edit ((int) text.length (), (int) text.length (), tail, 0);
-   }
-   return render (0, (int) text.length ());
-}
-
-/* zacatek deklarace na nejvyssi urovni, ve ktere je token i (pred trida) */
-int ClsLower::item_start_tok (int i)
-{
-   int depth = 0;
-   int start = 0;
-   for (int k = 0; k < i; k ++)
-   {
-      TplTok * t = toks.get (k);
-      if (t->kind == 4) { if (depth == 0) start = k + 1; continue; }
-      if (t->kind != 3) continue;
-      if (t->text == "{") depth ++;
-      else if (t->text == "}") { depth --; if (depth == 0) start = k + 1; }
-      else if (t->text == ";" && depth == 0) start = k + 1;
-   }
-   return start <= i ? start : i;
-}
-
-int ClsLower::ok_count ()
-{
-   int n = 0;
-   for (int k = 0; k < infos.size (); k ++) if (infos.get (k)->ok) n ++;
-   return n;
-}
-
-void ClsLower::reset ()
-{
-   e_pos.clear ();
-   e_end.clear ();
-   e_rank.clear ();
-   e_text.clear ();
-   e_order.clear ();
-   e_dirty = true;
-   dd_start.clear ();
-   dd_end.clear ();
-   dd_text.clear ();
-   hd_start.clear ();
-   hd_end.clear ();
-   hd_func.clear ();
-   hd_cls.clear ();
-   sc_kind.clear ();
-   sc_code.clear ();
-   sc_cls.clear ();
-   g_init = "";
-   reg_size = "0";
-   serial = 0;
-   has_main = false;
-   cur_cls = nullptr;
-   cur_func = nullptr;
-   cur_mdecl = nullptr;
-   cur_body = nullptr;
-   cur_main = false;
-   lambda_depth = 0;
-   callee = nullptr;
-   skip_call = nullptr;
-}
-
-void ClsLower::report ()
-{
-   if (getenv ("CMM_PLAIN_CLASSES_REPORT") == nullptr) return;
-   for (int k = 0; k < infos.size (); k ++)
-   {
-      ClsInfo * c = infos.get (k);
-      string s = c->ok ? string ("plain") : "class (" + c->why + ")";
-      err_putln ("plain-classes: " + c->name + ": " + s);
-   }
-}
-
-
-/* true => text obsahuje class / struct */
-bool cls_check (string text)
-{
-   return text.find ("class") != string::npos || text.find ("struct") != string::npos;
-}
-
-string cls_lower (string text, TplParser * parser, string & err, int & err_line, int & err_col)
-{
-   err = "";
-   err_line = 0;
-   err_col = 0;
-   ClsLower x;
-   x.text = text;
-   tpl_lex (text, x.toks, true);
-   for (int k = 0; k < x.toks.size (); k ++)
-      x.tok_at.store (IntToStr (x.toks.get (k)->line) + ":" + IntToStr (x.toks.get (k)->col), k);
-   x.tree = parser->tree (text, x.main_file);
-   if (x.tree == nullptr) return text;
-   x.collect ();
-   x.compute_needs ();
-   x.scan_template_args ();
-   /* zjisteni: opakuje se, dokud se odmitaji dalsi tridy */
-   for (int round = 0; round < 50; round ++)
-   {
-      x.propagate ();
-      int before_cnt = x.ok_count ();
-      x.reset ();
-      x.emit = false;
-      x.run ();
-      x.propagate ();
-      if (x.ok_count () == before_cnt) break;
-   }
-   if (x.ok_count () == 0) { x.report (); return text; }
-   /* upravy; tvorba textu trid muze jeste neco odmitnout (pak znovu) */
-   for (int round = 0; round < 50; round ++)
-   {
-      int before_cnt = x.ok_count ();
-      x.reset ();
-      x.emit = true;
-      x.run ();
-      string out = x.finish ();
-      x.propagate ();
-      if (x.ok_count () == before_cnt)
-      {
-         x.report ();
-         return out;
-      }
-      if (x.ok_count () == 0) { x.report (); return text; }
-      for (int again = 0; again < 50; again ++)
-      {
-         int cnt = x.ok_count ();
-         x.reset ();
-         x.emit = false;
-         x.run ();
-         x.propagate ();
-         if (x.ok_count () == cnt) break;
-      }
-   }
-   err = "plain classes: no stable result";
-   return text;
 }
 
 CLOSE_NAMESPACE

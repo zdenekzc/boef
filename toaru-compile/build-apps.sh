@@ -29,12 +29,12 @@ ld --verbose -z noseparate-code -z norelro | sed -n '/^=====/,/^=====/p' | grep 
 CMMF="$CMM --far-externs --lib-headers -imacros $TOP/toaru-compile/predef.h -D NO_SSE -I $TOP/toaru-compile/include -I $SRC/base/usr/include -I $SRC -I $U/stock/usr/include"
 ok=0; all=0
 : > $U/apps.txt
-# calculator uses krk_currentThread of libkuroko.so, a thread-local variable (__thread): cmm has
-# none - the program of the ISO stays
+# calculator uses Kuroko: build-kuroko.sh makes it with libkuroko.so (both without the threads
+# of Kuroko - krk_currentThread of the ISO is a thread-local variable, cmm has none)
 KEEP="calculator"
 for f in $(ls $SRC/apps/*.c | sort); do
    n=$(basename $f .c)
-   case " $KEEP " in *" $n "*) echo "iso  $n: a thread-local variable of libkuroko.so" >> $U/apps.txt; continue;; esac
+   case " $KEEP " in *" $n "*) echo "krk  $n: build-kuroko.sh" >> $U/apps.txt; continue;; esac
    all=$((all+1))
    if ! { timeout 300 $CMMF --pasm $OBJ/$n.asm $f > $OBJ/$n.log 2>&1 && [ -s $OBJ/$n.o ]; }; then
       echo "FAIL $n: $(grep -a -m1 -E ' error: |^error: |Segmentation' $OBJ/$n.log | sed "s|$SRC/||g" | cut -c1-160)" >> $U/apps.txt
@@ -59,5 +59,5 @@ for f in $(ls $SRC/apps/*.c | sort); do
       echo "FAIL $n: link: $(grep -m3 -E 'undefined|error' $OBJ/$n-link.log | sed 's/.*: undefined/undefined/' | sort -u | tr '\n' ' ' | cut -c1-200)" >> $U/apps.txt
    fi
 done
-echo "apps: $ok of $all by cmm (root/bin; from the ISO: $KEEP)"
+echo "apps: $ok of $all by cmm (root/bin; $KEEP by build-kuroko.sh)"
 [ $ok = $all ] || { grep FAIL $U/apps.txt; exit 2; }

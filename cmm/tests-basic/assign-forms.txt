@@ -1,0 +1,28 @@
+assign 110
+assign 210
+1 2 210 3 p t
+assign 110
+2 110
+assign 310
+310
+4
+9
+35
+7
+assign 110
+e t 110
+assign 105
+end 5
+105
+assign 106
+assign 206
+end 6
+106 206
+1 a
+end 206
+end 106
+end 110
+end 110
+end 210
+end 310
+end 10

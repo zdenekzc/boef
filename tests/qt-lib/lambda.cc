@@ -45,6 +45,17 @@ void Window::fill (QMenu * menu)
    act->trigger ();
    act->trigger ();
    printf ("total %d\n", total);
+
+   // a lambda in a variable: called, given to connect, and captured by another lambda
+   // (qview/view.cc: auto show = [=] () { ... }; connect (proc, & QProcess::readyRead, this, show);)
+   auto note = [this, number] () { count += number; printf ("note %d\n", count); };
+   note ();
+   act = menu->addAction ("six");
+   connect (act, & QAction::triggered, this, note);
+   connect (act, & QAction::toggled, this, [this, note] (bool on) { note (); printf ("six toggled %d\n", (int) on); });
+   act->trigger ();
+   act->setCheckable (true);
+   act->toggle ();
 }
 
 int main (int argc, char * * argv)

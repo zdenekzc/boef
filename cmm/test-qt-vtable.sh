@@ -1,6 +1,6 @@
 #!/bin/sh
 # test-qt-vtable.sh (make test-qt-vtable) - virtual tables of the Qt classes computed by cmm from
-# the headers (cpp-lib.cc; CMM_LIB_VTABLES=1 cmm.bin --lib-classes, lines V) against the tables
+# the headers (cpp-lib.cc; cmm.bin --lib-vtables --lib-classes, lines V) against the tables
 # of g++ (g++ -fdump-lang-class): the primary table of every polymorphic class of <QtWidgets>
 # must have the same number of slots and the same method in every slot (a pure virtual method
 # and the destructor of an abstract class have no name in the dump of g++); the group of tables
@@ -15,7 +15,7 @@ mkdir -p ../_build/test/qt-vtable
 OUT=$(cd ../_build/test/qt-vtable && pwd)
 
 echo '#include <QtWidgets>' > $OUT/widgets.cc
-if ! CMM_LIB_VTABLES=1 $CMM $QT_ISYSTEM --lib-classes $OUT/classes.txt $OUT/widgets.cc > $OUT/widgets.log 2>&1
+if ! $CMM --lib-vtables $QT_ISYSTEM --lib-classes $OUT/classes.txt $OUT/widgets.cc > $OUT/widgets.log 2>&1
 then echo "  vtables      FAIL  cmm: $(grep -m1 'error: \|Signal' $OUT/widgets.log | cut -c1-110)"; exit 1
 fi
 if ! g++ -std=gnu++17 -fPIC -w -fsyntax-only -fdump-lang-class=$OUT/gcc.class $(pkg-config --cflags Qt5Widgets) $OUT/widgets.cc 2> $OUT/gcc.err

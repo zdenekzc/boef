@@ -1,0 +1,47 @@
+# compiler-sources.txt - the sources of the compiler cmm, the one list for all the builds
+# (not ../qt4*/cmm-sources.txt: those are the sources of Qt that cmm compiles):
+#   ../boef-makefiles.py (cmm/Makefile), cmm-self.sh, ../qview/build-cmm.sh,
+#   ../qview/build-cmm-real.sh, ../qt4-x11/build-qview.sh, ../qt4-toaru/build-qedit.sh
+#   (qview/Makefile has its own list of objects)
+# A new source of the compiler is added here only (then python3 ../boef-makefiles.py).
+# Not in the list - every build adds what it needs: cmm_main.cc (the program cmm.bin, not qview),
+# cminirt-host.cc (compiled as C by some builds).
+# boef has no backends c2c, arm64, riscv64, llvm and no c2cpp-qt.cc (/abc/compiler has them).
+# Read by sh: $(grep -v '^#' compiler-sources.txt)
+cmm_lexer.cpp
+cmm_parser.cpp
+cmm_data.cpp
+cmm_product.cpp
+cmm_decl.cc
+comp.cc
+comp-lib.cc
+comp-tpl.cc
+comp-token.cc
+comp-lambda.cc
+comp-foreign.cc
+comp-passes.cc
+comp-lower.cc
+cmm-classes.cc
+cmm-text-passes.cc
+lower-lifetime.cc
+cmm-passes.cc
+sem-types.cc
+type-rules.cc
+c2cpp.cc
+cpp-common.cc
+cpp-lib.cc
+c2py.cc
+qt-comp.cc
+c2py-qt.cc
+instr-asm.cc
+instr-asm-data.cc
+instr-asm-stat.cc
+instr-asm-class.cc
+instr-pasm.cc
+basic.cc
+basic-expr.cc
+basic-ffi.cc
+foreign-symbols.cc
+dump.cc
+cmm-front.cc
+cmm-app.cc

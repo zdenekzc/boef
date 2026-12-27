@@ -66,53 +66,73 @@ string attr_value (CmmAttrSect * sect, string name)
 /* class of a library header (cmm.bin -isystem) with a known layout (cpp-lib.cc) */
 static LibLayout * lib_class_layout (CmmClass * cls)
 {
-   if (cls == nullptr || cmm_lib_dirs.size () == 0 || ! cmm_lib_file (cls->src_file)) return nullptr;
+   if (! cpp_header_kind (cls)) return nullptr;
    if (cls->template_decl != nullptr) return nullptr;
    LibLayout * l = cpp_lib_layout (cls);
    return l != nullptr && l->state == LL_OK ? l : nullptr;
 }
 
-bool is_cpp_class (CmmClass * cls)
+/* A class of C++ is one of two kinds (docs/options-and-classes-plan.md B5):
+   - an imported class: the attribute size - its declaration was written by the gcc plugin
+     (--import-classes, the wrappers cw_...) or made from the linked symbols (comp-foreign.cc).
+     Its size, its bases and its symbols are attributes; this kind stays as it is.
+   - a class of a library header (-isystem, --lib-headers) with a layout computed from its
+     declaration (cpp-lib.cc). What is asked of it and not of a class of the compiled source
+     is to become questions about where the code of the class is and about its ABI.
+   A place that can meet only one of them asks that one; is_cpp_class asks both. The generators
+   of C and of LLVM know only the imported classes. */
+/* The class is treated as one of a library header: it is declared in one, or - the experiment
+   -fone-class, B5 - it is a class of the compiled source with --lib-headers. The places that
+   asked cmm_lib_file (cls->src_file) for the layout and for the members the compiler makes
+   itself (the implicit constructors, operator = and destructor) ask this. */
+bool cpp_header_kind (CmmClass * cls)
+{
+   if (cls == nullptr || cmm_lib_dirs.size () == 0) return false;
+   return cmm_lib_file (cls->src_file) || (cmm_sw.one_class && cmm_lib_main != "");
+}
+
+bool is_imported_class (CmmClass * cls)
 {
    cls = complete_class (cls);
-   if (cls == nullptr) return false;
-   if (find_attr (cls->attr, "size") != nullptr) return true;
-   return lib_class_layout (cls) != nullptr;
+   return cls != nullptr && find_attr (cls->attr, "size") != nullptr;
+}
+
+bool is_lib_class (CmmClass * cls)
+{
+   cls = complete_class (cls);
+   return cls != nullptr && find_attr (cls->attr, "size") == nullptr && lib_class_layout (cls) != nullptr;
+}
+
+bool is_cpp_class (CmmClass * cls)
+{
+   return is_imported_class (cls) || is_lib_class (cls);
 }
 
 /* bez --import-classes: prvni trida C++ (atribut size) nebo wrapper funkce (name = cw_...)
-   z deklaraci pluginu gcc (qt-wrap.t) je chyba prekladu - jazyk je jen C-- */
-class ImportedClasses : public TreeIfc
-{
-public:
-   void add (string name, CmmBasic * value) override { visit (value); }
-   void visit (CmmBasic * b)
-   {
-      if (b == nullptr) return;
-      if (CmmClass * cls = b->toClass ())
-         if (is_cpp_class (cls))
-            error ("Imported C++ class " + cls->item_name + " (use --import-classes)",
-                   recallFileName (cls->src_file), cls->src_line, cls->src_col);
-      if (CmmSimpleDecl * d = b->toSimpleDecl ())
-         if (attr_value (d->attr, "name").substr (0, 3) == "cw_")
-            error ("Imported C++ function " + d->item_name + " (use --import-classes)",
-                   recallFileName (d->src_file), d->src_line, d->src_col);
-      b->subitems (this);
-   }
-};
+   z deklaraci pluginu gcc (qt-wrap.t) je chyba prekladu - jazyk je jen C-- (before 2026-12-21
+   check_imported_classes, a walk over the whole tree after the parse) - in the parser: a class
+   when it is closed, a declaration when it is read; cmm_main.cc turns it on (cmm_check_imported) */
+bool cmm_check_imported = false;
 
-void check_imported_classes (CmmItemSect * list)
+void parser_check_imported (CmmBasic * b)
 {
-   ImportedClasses t;
-   for (CmmItem * item = list != nullptr ? list->first : nullptr; item != nullptr; item = item->next)
-      t.visit (item);
+   if (! cmm_check_imported || cmm_import_classes || b == nullptr) return;
+   if (CmmClass * cls = b->toClass ())
+      if (is_cpp_class (cls) && find_attr (cls->attr, "foreign") == nullptr)   // (foreign: made by comp-foreign.cc)
+         error ("Imported C++ class " + cls->item_name + " (use --import-classes)",
+                recallFileName (cls->src_file), cls->src_line, cls->src_col);
+   if (CmmSimpleDecl * d = b->toSimpleDecl ())
+      if (attr_value (d->attr, "name").substr (0, 3) == "cw_")
+         error ("Imported C++ function " + d->item_name + " (use --import-classes)",
+                recallFileName (d->src_file), d->src_line, d->src_col);
 }
 
 /* index virtualni metody ve vtable (atribut vindex z pluginu gcc), -1 = nevirtualni */
 long cpp_vindex (CmmSimpleDecl * f)
 {
    string v = f == nullptr ? "" : attr_value (f->attr, "vindex");
-   if (v == "" && f != nullptr && cmm_lib_dirs.size () > 0 && cmm_lib_file (f->src_file))
+   if (v == "" && f != nullptr && cmm_lib_dirs.size () > 0 &&
+       (cmm_lib_file (f->src_file) || (cmm_sw.one_class && cmm_lib_main != "" && member_class (f) != nullptr)))
       return cpp_lib_vindex (f);   // library header: computed virtual table (cpp-lib.cc)
    if (v == "") return -1;
    long n = -1;
@@ -137,6 +157,13 @@ string cpp_symbol (CmmDecl * decl)
       if (symbols.contains (s)) return symbols.get (s);
       name = cpp_lib_symbol (s);
       symbols.store (s, name);
+   }
+   // -fone-class: a member function of a class of the compiled source - the symbol its code
+   // gets (cm_method_symbol: without the suffix the overloads have inside the compiler)
+   else if (name == "" && cmm_sw.one_class && cmm_lib_main != "" && cmm_lib_dirs.size () > 0)
+   {
+      CmmClass * mc = member_class (s);
+      if (mc != nullptr && (s->is_function || is_ctor_decl (s) || is_dtor_decl (s))) name = cm_method_symbol (mc, s);
    }
    return name;
 }
@@ -241,6 +268,40 @@ string cpp_copy_symbol (CmmClass * cls, bool assign)
 /* x = y of a library class without a declared operator = whose members and bases are numbers,
    pointers and classes of the same kind: a copy of the bytes (QModelIndex - not trivial only
    by its copy constructor) */
+/* The class of C++ declares operator = itself, or a base or a member object of it does: its
+   assignment is not a copy of bytes even when the class is trivial for the calls (no copy
+   constructor and no destructor - struct Inner { int id; Inner & operator = (const Inner &); };
+   as a member of another class was copied as bytes by the implicit operator = of that class). */
+bool cpp_user_assign (CmmClass * cls, int depth)
+{
+   cls = complete_class (cls);
+   if (cls == nullptr || cls->members == nullptr || depth > 20 || cmm_lib_main == "") return false;
+   LibLayout * l = lib_class_layout (cls);
+   if (l == nullptr) return false;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * m = item->toSimpleDecl ())
+         if (m->is_function && cpp_decl_op (m) == "=") return true;
+   for (int i = 0; i < l->bases.size (); i ++)
+      if (cpp_user_assign (l->bases.get (i), depth + 1)) return true;
+   for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+      if (CmmSimpleDecl * f = item->toSimpleDecl ())
+         if (is_field (f) && ! is_ref_decl (f))
+         {
+            CmmType * t = strip_ref (f->item_type);
+            while (t != nullptr && t->toArrayDeclarator () != nullptr) t = strip_ref (t->toArrayDeclarator ()->type_from);
+            if (t == nullptr || is_pointer_type (t)) continue;
+            if (cpp_user_assign (class_of_type (t), depth + 1)) return true;
+         }
+   return false;
+}
+
+/* the assignment of an object of the class is a copy of its bytes */
+bool cpp_bytes_assign (CmmClass * cls)
+{
+   if (! cpp_nontrivial (cls) && ! cpp_user_assign (cls, 0)) return true;
+   return cpp_trivial_assign (cls, 0);
+}
+
 bool cpp_trivial_assign (CmmClass * cls, int depth)
 {
    cls = complete_class (cls);
@@ -267,7 +328,7 @@ bool cpp_trivial_assign (CmmClass * cls, int depth)
             CmmClass * fc = class_of_type (t);
             if (fc == nullptr) continue;
             if (cpp_lib_known_size (fc) > 0) continue;   // QFlags <E>
-            if (cpp_nontrivial (fc) && ! cpp_trivial_assign (fc, depth + 1)) return false;
+            if ((cpp_nontrivial (fc) || cpp_user_assign (fc, depth + 1)) && ! cpp_trivial_assign (fc, depth + 1)) return false;
          }
    return true;
 }
@@ -485,7 +546,7 @@ void cpp_from_type (CmmType * type, CppType & t)
       else if (CmmConstSpecifier * c = type->toConstSpecifier ()) { t.is_const = true; type = c->type_spec; }
       // (an array - jmp_buf of glibc, char buf [20]: a pointer to the first element; an array of
       // char was a number: string key = buf; called basic_string (const allocator &))
-      else if (type->toArrayDeclarator () != nullptr && cmm_lib_main != "" && getenv ("CMM_NO_ARRAY_ARG") == nullptr)
+      else if (type->toArrayDeclarator () != nullptr && cmm_lib_main != "" && ! cmm_sw.no_array_arg)
          { t.ptr ++; type = type->toArrayDeclarator ()->type_from; }
       else break;
    }
@@ -1330,6 +1391,10 @@ static bool cpp_needs_special (CmmClass * cls, bool ctor, int depth)
             CmmExpr * lim = nullptr;
             CmmClass * fc = class_of_type (f->item_type);
             if (fc == nullptr) fc = class_of_array (f->item_type, lim);
+            // (an array of more dimensions, Counted cells [2] [3]: its elements were not seen -
+            //  the implicit destructor of the class was taken for one with nothing to do)
+            long long acount = 0;
+            if (fc == nullptr && ! is_pointer_type (f->item_type)) fc = cpp_array_class (f->item_type, acount);
             if (fc != nullptr && cpp_needs_special (fc, ctor, depth + 1)) return true;
             // a member with a value in the class (int n = -1; of a header whose values are read,
             // comp.cc lib_member_value): the implicit constructor stores it
@@ -1413,6 +1478,12 @@ bool cpp_const_method (CmmSimpleDecl * f)
    return f->func_spec != nullptr && f->func_spec->a_const;
 }
 
+/* T f () && - a method for a temporary object */
+static bool cpp_rvalue_method (CmmSimpleDecl * f)
+{
+   return f != nullptr && f->func_spec != nullptr && f->func_spec->a_rvalue_this;
+}
+
 /* const under the references and one pointer of the type of an object expression */
 static int cpp_const_object (CmmExpr * obj, bool ptr)
 {
@@ -1479,8 +1550,18 @@ CmmSimpleDecl * cpp_select_score (Sequence <CmmSimpleDecl *> & cands, Sequence <
       if (! ok) continue;
       // the same arguments: T f () and T f () const differ by the object (d_func (), begin ())
       bool better = score > best_score || (score == best_score && params.size () < best_params);
-      if (! better && score == best_score && params.size () == best_params && cpp_object_const >= 0 && best != nullptr)
+      // T f () const & and T f () && (QString::toUpper, toLatin1): the one for a temporary object may
+      // take the contents of the object away, so it is the last choice - whether the object is a
+      // temporary is not looked at. (It was chosen for every object that is not const: s.toUpper ()
+      // left s empty.)
+      bool rvalue = cpp_rvalue_method (f);
+      bool best_rvalue = best != nullptr && cpp_rvalue_method (best);
+      if (! better && score == best_score && params.size () == best_params && best != nullptr && rvalue != best_rvalue)
+         better = best_rvalue;
+      else if (! better && score == best_score && params.size () == best_params && cpp_object_const >= 0 && best != nullptr)
          better = cpp_const_method (f) == (cpp_object_const == 1) && cpp_const_method (best) != (cpp_object_const == 1);
+      else if (better && rvalue && best != nullptr && ! best_rvalue && score == best_score)
+         better = false;
       if (better)
       {
          best = f;
@@ -1531,8 +1612,18 @@ CmmClass * cpp_called_object (CmmCallExpr * call)
 {
    if (call == nullptr || call->left == nullptr || cpp_classes.size () == 0) return nullptr;
    CmmExpr * left = strip_parens (call->left);
-   if (left == nullptr || left->toAccessExpr () != nullptr || left->toCompoundName () != nullptr) return nullptr;
+   if (left == nullptr || left->toCompoundName () != nullptr) return nullptr;
    if (left->kind == specialName || left->toTemplateName () != nullptr) return nullptr;
+   // a.m (x), p->m (x): a method - or a member m that is an object with operator ()
+   // (p.m_matrix (1, 1) = x; was "Not an lvalue": the call was taken for one of a method)
+   if (CmmAccessExpr * ac = left->toAccessExpr ())
+   {
+      CmmDecl * fd = ac->field_name != nullptr && ac->field_name->item_decl != nullptr ? ac->field_name->item_decl : ac->item_decl;
+      CmmSimpleDecl * f = convSimpleDecl (fd);
+      if (f == nullptr || f->is_function || is_func_decl (f) || ! is_field (f) || is_ref_decl (f) || is_pointer_type (f->item_type)) return nullptr;
+      CmmClass * fc = class_of_type (f->item_type);
+      return fc != nullptr && is_cpp_class (fc) ? complete_class (fc) : nullptr;
+   }
    CmmSimpleDecl * v = convSimpleDecl (left->item_decl);
    if (left->toName () != nullptr && (v == nullptr || v->is_function || is_func_decl (v))) return nullptr;
    if (v != nullptr && v->item_type != nullptr && v->item_type->toPointerDeclarator () != nullptr) return nullptr;
@@ -1723,10 +1814,15 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
          // (std::getline (f, line) and std::getline (f, line, delim))
          CmmScope * sc = d != nullptr ? d->item_context : nullptr;
          if (sc != nullptr && convSimpleDecl (d) != nullptr && convSimpleDecl (d)->is_function)
-            for (int k = 0; k < sc->item_list.size (); k ++)
-               if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
-                  if (o->item_name == d->item_name && o->is_function && o->template_decl == nullptr)
-                     cands.add (o);
+         {
+            Sequence <CmmSimpleDecl *> * same = scope_decls_named (sc, d->item_name, 0);
+            for (int k = 0; k < same->size (); k ++)
+            {
+               CmmSimpleDecl * o = same->get (k);
+               if (o->item_name == d->item_name && o->is_function && o->template_decl == nullptr)
+                  cands.add (o);
+            }
+         }
          if (cands.size () == 0) cands.add (convSimpleDecl (d));
       }
       else
@@ -1758,10 +1854,11 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
          CmmScope * fsc = mcls != nullptr ? mcls->item_context : nullptr;
          for (int guard = 0; fsc != nullptr && fsc->toClass () != nullptr && guard < 20; guard ++) fsc = fsc->item_context;
          Dictionary <string, bool> fseen;
-         if (fsc != nullptr)
-            for (int k = 0; k < fsc->item_list.size (); k ++)
-               if (CmmSimpleDecl * o = convSimpleDecl (fsc->item_list.get (k)))
-                  if (cpp_same_function_name (o, cpp_plain_decl_name (left->item_decl)) && o->is_function && o->template_decl == nullptr &&
+         string fname = cpp_plain_decl_name (left->item_decl);
+         Sequence <CmmSimpleDecl *> * fsame = fsc != nullptr ? scope_decls_named (fsc, fname, 2) : nullptr;
+         for (int k = 0; fsame != nullptr && k < fsame->size (); k ++)
+            if (CmmSimpleDecl * o = fsame->get (k))
+                  if (cpp_same_function_name (o, fname) && o->is_function && o->template_decl == nullptr &&
                       member_class (o) == nullptr)
                   {
                      string osym = cpp_symbol (o);
@@ -1786,10 +1883,14 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
       {
          // function of a library header: all its overloads in the scope (qIsNull (double), qIsNull (float))
          CmmScope * sc = left->item_decl->item_context;
-         for (int k = 0; k < sc->item_list.size (); k ++)
-            if (CmmSimpleDecl * o = convSimpleDecl (sc->item_list.get (k)))
-               if (cpp_same_function_name (o, cpp_plain_decl_name (left->item_decl)) && o->is_function && o->template_decl == nullptr)
-                  cands.add (o);
+         string pname = cpp_plain_decl_name (left->item_decl);
+         Sequence <CmmSimpleDecl *> * same = scope_decls_named (sc, pname, 2);
+         for (int k = 0; k < same->size (); k ++)
+         {
+            CmmSimpleDecl * o = same->get (k);
+            if (cpp_same_function_name (o, pname) && o->is_function && o->template_decl == nullptr)
+               cands.add (o);
+         }
          if (cands.size () == 0) return nullptr;   // only templates: instances are made by the parser
       }
       else if (mcls != nullptr && cmm_lib_main != "" && is_cpp_class (complete_class (mcls)) && cmm_lib_file (left->item_decl->src_file))
@@ -1825,8 +1926,7 @@ static CmmSimpleDecl * cpp_resolve_compute (CmmCallExpr * call)
    // a source of C: a function has one declaration and C converts more than C++ does (void * to
    // any pointer: read_fs (file, 0, n, (void *) p) for a uint8_t * of ToaruOS) - that function
    // (more declarations of one function - strlen of two headers: the first one)
-   if (selected == nullptr && cands.size () >= 1 && cands.get (0) != nullptr && cmm_lib_main.length () > 2 &&
-       cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c")
+   if (selected == nullptr && cands.size () >= 1 && cands.get (0) != nullptr && cmm_c_source ())
       selected = cands.get (0);
    if (selected == nullptr && cands.size () > 0 && cmm_lib_main != "" && cands.get (0) != nullptr)
       error ("No overload of " + cpp_decl_name (cands.get (0)) + " for these arguments (" + IntToStr (cands.size ()) + " candidates)",
@@ -2424,35 +2524,66 @@ void cpp_collect_common (CmmItemSect * list)
    cpp_needed.clear ();
 }
 
+/* the items first .. (the item before after) leave the list: only the links around them are
+   changed. Their own links stay as they were (nobody reads them: an item that goes to another
+   list is cleared, cpp_collect_list). A copy of cmm --dcl (a process made by fork) took every
+   declaration of the shared headers out one by one and wrote into each of them: a page of
+   memory copied for nearly every item, 80 of the 110 ms of this walk in a copy of qedit. */
+static void cpp_unlink_run (CmmItemSect * list, CmmItem * first, CmmItem * after)
+{
+   CmmItem * before = first->prev;
+   if (before == nullptr) list->first = after; else before->next = after;
+   if (after == nullptr) list->last = before; else after->prev = before;
+}
+
 void cpp_collect_list (CmmItemSect * list)
 {
    CmmItem * item = list->first;
+   CmmItem * run = nullptr;            // the first of the declarations of headers read one after another
+   Sequence <CmmItem *> kept_items;    // items of such a run that go back to the program (cpp_needed)
    while (item != nullptr)
    {
       CmmItem * next = item->next;
+      // (-fone-class, B5: a class of the compiled source is a class of C++ too; it stays in the program)
+      if (cmm_sw.one_class && cmm_lib_main != "" && item->toClass () != nullptr && ! cmm_lib_file (item->src_file))
+         cpp_collect_lib_item (item);
       if (cmm_lib_dirs.size () > 0 && cmm_lib_file (item->src_file))
       {
          // declaration of a library header: like a member of an extern "C++" block
          cpp_collect_lib_item (item);
          // (--lib-headers: a static inline function or an instance of a function template of
          // a header that the main file uses stays in the program - it is compiled here)
+         int n = cpp_needed.size ();
          cpp_needed_functions (item, cpp_needed, 0);
-         item->remove ();
+         if (cpp_needed.size () > n && item->toSimpleDecl () != nullptr) kept_items.add (item);
+         if (run == nullptr) run = item;   // (taken out with the items after it: cpp_unlink_run)
       }
-      else if (CmmExtern * ext = item->toExtern ())
+      else
       {
-         if ((ext->language == "C++" || ext->language == "\"C++\"") && ext->members != nullptr)
+         if (run != nullptr) cpp_unlink_run (list, run, item);
+         run = nullptr;
+         if (CmmExtern * ext = item->toExtern ())
          {
-            cpp_collect_items_common (ext->members);
-            item->remove ();
+            if ((ext->language == "C++" || ext->language == "\"C++\"") && ext->members != nullptr)
+            {
+               cpp_collect_items_common (ext->members);
+               item->remove ();
+            }
+         }
+         else if (CmmNamespace * ns = item->toNamespace ())
+         {
+            if (ns->members != nullptr)
+               cpp_collect_list (ns->members);
          }
       }
-      else if (CmmNamespace * ns = item->toNamespace ())
-      {
-         if (ns->members != nullptr)
-            cpp_collect_list (ns->members);
-      }
       item = next;
+   }
+   if (run != nullptr) cpp_unlink_run (list, run, nullptr);
+   for (int i = 0; i < kept_items.size (); i ++)   // (cpp_collect_common adds them to the program again)
+   {
+      kept_items.get (i)->prev = nullptr;
+      kept_items.get (i)->next = nullptr;
+      kept_items.get (i)->up = nullptr;
    }
 }
 
@@ -2462,6 +2593,8 @@ void cpp_scan_common (CmmItemSect * list)
 {
    for (CmmItem * item = list->first; item != nullptr; item = item->next)
       if (cmm_lib_dirs.size () > 0 && cmm_lib_file (item->src_file))
+         cpp_collect_lib_item (item);
+      else if (cmm_sw.one_class && cmm_lib_main != "" && item->toClass () != nullptr)
          cpp_collect_lib_item (item);
       else if (CmmExtern * ext = item->toExtern ())
       {
@@ -2491,7 +2624,12 @@ void cpp_collect_reset ()
 
 void cpp_collect_lib_item (CmmItem * item)
 {
-   if (item == nullptr || cpp_lib_collected.contains (item)) return;
+   if (item == nullptr) return;
+   // (an instance of a template in the list has nothing to collect: 20 000 of the 35 000
+   //  declarations of the headers of qedit - written down as collected they were 20 000 new
+   //  keys, and 10 000 page faults, in every copy of cmm --dcl)
+   if (item->toTemplateInstance () != nullptr) return;
+   if (cpp_lib_collected.contains (item)) return;
    if (CmmNamespace * ns = item->toNamespace ())
    {
       // (a namespace is collected again when it is reopened; its members only once)
@@ -2529,6 +2667,12 @@ void cpp_collect_lib_item (CmmItem * item)
    if (CmmSimpleDecl * f = item->toSimpleDecl ())
       if (f->is_function && f->template_decl == nullptr && cpp_decl_op (f) != "" && cpp_symbol (f) != "")
          cpp_operators.add (f);
+}
+
+/* a class made from the symbols of the linked libraries (comp-foreign.cc, cmm.bin --basic) */
+void cpp_foreign_class (CmmClass * cls)
+{
+   if (cls != nullptr && ! cpp_classes.contains (cls)) cpp_classes.add (cls);
 }
 
 void cpp_collect_items_common (CmmItemSect * list)
@@ -3091,7 +3235,7 @@ CppNode * cpp_plan_assign (CmmBinaryExpr * b)
    n->self = cpp_plan_addr (b->left);
    n->args.add (cpp_plan_arg (p, b->right));
    n->res = CR_INT;
-   if (! cpp_nontrivial (cls) || cpp_trivial_assign (cls, 0))
+   if (cpp_bytes_assign (cls))
       n->symbol = "";            // trivialni: kopie bajtu (generator)
    else
    {
@@ -3242,7 +3386,7 @@ static CmmEnumItem * typeinfo_item (CmmClass * cls, string name)
 
 static int typeinfo_unknown (int line)
 {
-   if (getenv ("CMM_TYPEINFO_DEBUG") != nullptr) fprintf (stderr, "QTypeInfo: not known at line %d of cpp-common.cc\n", line);
+   if (cmm_sw.dbg_typeinfo) fprintf (stderr, "QTypeInfo: not known at line %d of cpp-common.cc\n", line);
    return 2;
 }
 
@@ -3489,7 +3633,7 @@ int cpp_lib_typeinfo (CmmExpr * e, long long & value)
                if (any->kind == logOrExpr && any->left != nullptr && c_const_int (any->left, v) && v != 0) relocatable = true;
          declared = true;
       }
-      else if (cmm_lib_inst_name.contains (cls) && ! qt4) return typeinfo_unknown (__LINE__);
+      else if (cmm_lib_inst_name.contains (cls) && cmm_lib_file (cls->src_file) && ! qt4) return typeinfo_unknown (__LINE__);
       else
       {
          is_static = true;

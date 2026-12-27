@@ -79,6 +79,11 @@ void CmmQtCompiler::custom_stop_class (CmmClass * cls)
                   add_property (cls, arg0, arg1, arg2);
             }
 
+   // the properties read from the header of the class (Q_PROPERTY, include/cmm-qt-meta.h)
+   for (int k = 0; k < cmm_qt_prop_class.size (); k ++)
+      if (cmm_qt_prop_class.get (k) == cls)
+         add_property (cls, cmm_qt_prop_name.get (k), cmm_qt_prop_read.get (k), cmm_qt_prop_write.get (k));
+
    if (cls->item_name == "QTreeWidgetItem")
    {
       const char * names [] = { "text", "toolTip", "foreground", "background", "icon", nullptr };
@@ -469,6 +474,9 @@ void CmmQtCompiler::custom_simple_item (CmmSimpleDecl * simple_item)
 
    // method from a signals: section (gcc plugin: attribute "signal")
    if (simple_item->is_function && find_attr (simple_item->attr, "signal") != nullptr)
+      simple_item->is_signal = true;
+   // ... or from the section Q_SIGNALS: of the header of the class
+   if (simple_item->is_function && qt_signals_on && class_stack.size () > 0 && func_depth == 0)
       simple_item->is_signal = true;
 
    if (!simple_item->is_function)

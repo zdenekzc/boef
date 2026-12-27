@@ -5,10 +5,11 @@
 #      the classes and methods of the list below are in the declaration dump
 #   2. ../tests/qt/hello.cc (QApplication, QPushButton): parser and semantic passes
 # Needs the Qt 5 development files (pkg-config Qt5Widgets); without them the test is skipped.
-#   CMM_LIB_VERBOSE=1 sh test-qt-headers.sh    every skipped declaration in $OUT/widgets.log
+#   CMM_FLAGS=-v sh test-qt-headers.sh    every skipped declaration in $OUT/widgets.log
 
 cd "$(dirname "$0")" || exit 2
 CMM=${CMM:-./cmm.bin}
+CMM="$CMM ${CMM_FLAGS:-}"   # CMM_FLAGS: options added to every call of cmm
 OUT=../_build/test/qt-headers
 MAX_SKIPPED=${MAX_SKIPPED:-60}
 mkdir -p $OUT

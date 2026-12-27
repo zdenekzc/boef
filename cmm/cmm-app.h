@@ -33,6 +33,7 @@ void cmm_app_skipped (int file, int line, int col);   // a declaration of a head
 
 /* the driver (cmm_main.cc) */
 extern int cmm_app_jobs;            // --dcl-jobs N: sources compiled at the same time
+extern Sequence <string> cmm_app_shared_dirs;   // --dcl-shared DIR: the headers of the program in DIR are shared too
 extern string cmm_app_main_name;   // the name of the text of the driver (cmm_lib_main in the process with the headers)
 
 /* compiles the sources; returns only in the process of one source, with its declarations */

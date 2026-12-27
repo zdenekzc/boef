@@ -9,6 +9,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>     /* fork, _exit, dup2 (cmm --dcl) */
 #include <fcntl.h>
@@ -31,10 +32,15 @@ extern "C"
 #endif
 void * cm_host_symbol (const char * name)
 {
+#ifdef RTLD_DEFAULT
    return dlsym (RTLD_DEFAULT, name);
+#else
+   (void) name;   /* (ToaruOS: a static program) */
+   return 0;
+#endif
 }
 
-/* monotonni cas v sekundach (CMM_TIME, cmm-passes.cc cmm_time - hlavicky C-- nemaji clock_gettime) */
+/* monotonni cas v sekundach (-ftime-report, cmm-passes.cc cmm_time - hlavicky C-- nemaji clock_gettime) */
 #ifdef __cplusplus
 extern "C"
 #endif
@@ -43,6 +49,41 @@ double cm_host_now (void)
    struct timespec ts;
    clock_gettime (CLOCK_MONOTONIC, & ts);
    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* the day and the time of now for __DATE__ ("Dec 24 2026") and __TIME__ ("13:05:09"), with
+   the quotes (cmm-front.cc; here, in the file compiled by gcc: the headers of cmini have no
+   localtime - cmm compiled by cmini took its result for an int and fell in strftime) */
+#ifdef __cplusplus
+extern "C"
+#endif
+void cm_host_date (char * date_text, char * time_text, int size)
+{
+   time_t now = time (NULL);
+   struct tm * t = localtime (& now);
+   date_text [0] = 0;
+   time_text [0] = 0;
+   if (t == NULL) return;
+   strftime (date_text, size, "\"%b %e %Y\"", t);
+   strftime (time_text, size, "\"%H:%M:%S\"", t);
+}
+
+/* -ftime-report: the page faults of the process so far (a copy of cmm --dcl, made by fork, pays a
+   page fault and a copy of the page for the first write into a page of its parent); 0 where
+   the system does not count them */
+#ifdef __GLIBC__
+#include <sys/resource.h>
+#endif
+#ifdef __cplusplus
+extern "C"
+#endif
+long cm_host_faults (void)
+{
+#ifdef __GLIBC__
+   struct rusage u;
+   if (getrusage (RUSAGE_SELF, & u) == 0) return u.ru_minflt + u.ru_majflt;
+#endif
+   return 0;
 }
 
 /* beh prekladace ve vlakne s velkym zasobnikem: generatory a parser jsou rekurzivni nad
@@ -62,6 +103,15 @@ static void * cm_host_thread (void * p)
    return 0;
 }
 
+#if defined (__toaru__) && defined (__aarch64__)
+/* ToaruOS of aarch64 (toaru-compile/arm64/build-cmm-arm64.sh): no thread - the function on a stack
+   from the heap (cm_call_on_stack of toaru-compile/arm64/cmm-rt-aarch64.S) */
+#ifdef __cplusplus
+extern "C"
+#endif
+void * cm_call_on_stack (void * (* fn) (void *), void * arg, void * stack_top);
+#endif
+
 #ifdef __cplusplus
 extern "C"
 #endif
@@ -72,6 +122,15 @@ int cm_host_big_stack (int (* func) (int, char * *), int argc, char * * argv, lo
    r.argc = argc;
    r.argv = argv;
    r.result = 1;
+#if defined (__toaru__) && defined (__aarch64__)
+   {
+      char * stack = (char *) malloc ((size_t) size);
+      if (stack == 0) return func (argc, argv);
+      cm_call_on_stack (cm_host_thread, & r, stack + size - 64);
+      free (stack);
+      return r.result;
+   }
+#else
 #ifdef __GLIBC__
    /* vlakno jinak dostane vlastni arenu, ktera roste po malych krocich (mprotect, sysmalloc -
       asi 20 % casu prekladu velkeho zdroje); s jednou arenou roste hlavni halda (2026-12-09) */
@@ -85,6 +144,7 @@ int cm_host_big_stack (int (* func) (int, char * *), int argc, char * * argv, lo
    pthread_join (t, 0);
    pthread_attr_destroy (& attr);
    return r.result;
+#endif
 }
 
 /* cmm --dcl (cmm-app.cc): one process reads the headers of an application, a copy of it is made

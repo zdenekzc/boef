@@ -1,0 +1,9 @@
+f Edge 7
+f int 3
+g Elem * 9
+g long
+k double
+h double
+h text abc
+price 42
+price is set

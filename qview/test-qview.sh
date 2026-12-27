@@ -28,6 +28,30 @@ then result basic OK
 else result basic "FAIL  ($OUT/basic.txt, $OUT/basic.log)"
 fi
 
+# Basic with Qt in the process of the IDE: a window made by the program, no #include of Qt
+# (needs ../_build/qt5/libcm-qt-factory.so: make -C ../cmm qt-factory)
+if [ -f ../_build/qt5/libcm-qt-factory.so ]
+then
+   if timeout 60 $QVIEW --run-basic ../input/qt-window.cc > $OUT/basic-qt.txt 2> $OUT/basic-qt.log &&
+      grep -q '^6$' $OUT/basic-qt.txt && grep -q '^basic: main returned 3' $OUT/basic-qt.txt
+   then result basic-qt OK
+   else result basic-qt "FAIL  ($OUT/basic-qt.txt, $OUT/basic-qt.log)"
+   fi
+   # a program with its own QApplication in the process of the IDE: the application object and
+   # exec () are masked by the factory, exec () lasts until the window of the program closes
+   if timeout 60 $QVIEW --run-basic ../input/qt-app.cc > $OUT/basic-app.txt 2> $OUT/basic-app.log &&
+      grep -q '^exec 0$' $OUT/basic-app.txt && grep -q '^basic: main returned 5' $OUT/basic-app.txt
+   then result basic-app OK
+   else result basic-app "FAIL  ($OUT/basic-app.txt, $OUT/basic-app.log)"
+   fi
+   # Basic in a process of its own (cmm.bin --basic): a program with its own QApplication
+   if timeout 90 $QVIEW --run-basic-process ../cmm/tests-foreign/qt-auto.cc > $OUT/basic-proc.txt 2> $OUT/basic-proc.log &&
+      grep -q '^Run$' $OUT/basic-proc.txt && grep -q '^basic (process): exit code 0' $OUT/basic-proc.txt
+   then result basic-proc OK
+   else result basic-proc "FAIL  ($OUT/basic-proc.txt, $OUT/basic-proc.log)"
+   fi
+fi
+
 # A compiler error is shown with its position and does not terminate the IDE action.
 if timeout 60 $QVIEW --run-nasm ../input/error.c > $OUT/error.txt 2> $OUT/error.log &&
    grep -q 'input/error.c:5:[0-9]*: error:' $OUT/error.txt

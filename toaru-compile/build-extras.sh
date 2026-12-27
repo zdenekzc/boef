@@ -6,7 +6,8 @@
 #
 #   sh toaru-compile/build-extras.sh        after build-kernel.sh, build-libc.sh, build-apps.sh
 #
-# Results in _build/toaru-userland: obj/extras/, root/bin/mc, root/bin/tiny-ide,
+# Results in _build/toaru-userland: obj/extras/, root/bin/mc, root/bin/tiny-ide, root/etc/panel.menu
+# (the menu Applications with Extras),
 # root/extras/{mini-commander,tiny-ide,examples} (the sources, for a look in the system).
 set -e
 cd "$(dirname "$0")/.." || exit 2
@@ -49,4 +50,16 @@ cp $TOP/tiny-ide/*.c $TOP/tiny-ide/*.h $TOP/tiny-ide/README.md $U/root/extras/ti
 cp $TOP/tiny-ide/demo/*.c $U/root/extras/examples/
 # (programs in C-- of tests/examples: cmm compiles them in the system with its runtime)
 for n in avl btree dama jezdec veze heapsort quicksort; do cp $TOP/tests/examples/$n.cc $U/root/extras/examples/; done
+# the menu Applications of the panel: the one of ToaruOS with Extras - mini-commander and tiny-ide
+# in a terminal, qedit and qview (their scripts of ../qt4-toaru/install-qedit.sh)
+mkdir -p $U/root/etc
+awk '{ print } $0 == "&settings,folder,Settings" { print "&extras,folder,Extras" }' $SRC/base/etc/panel.menu > $U/root/etc/panel.menu
+cat >> $U/root/etc/panel.menu <<'MENU'
+:extras
+exec terminal mc,folder,Mini Commander
+exec terminal tiny-ide,c,Tiny IDE
+exec /extras/qedit/qedit.sh,file,qedit
+exec /extras/qview/qview.sh,applications-generic,qview
+MENU
+grep -q '^&extras' $U/root/etc/panel.menu || die "no Extras in the menu (the menu of the panel changed: $SRC/base/etc/panel.menu)"
 echo "extras: mc ($(stat -c %s $U/root/bin/mc) bytes), tiny-ide ($(stat -c %s $U/root/bin/tiny-ide) bytes) by cmm (root/bin)"

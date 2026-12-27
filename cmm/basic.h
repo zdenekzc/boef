@@ -21,7 +21,7 @@
    funkce, globalni a staticke lokalni objekty na konci main.
 
    Tridy C++ (Qt5, basic-cpp.inc): plan volani z cpp-common.cc (CppNode) se vykona
-   pres libffi - symboly z knihoven CMM_LOAD (asm_extern_symbol), docasne objekty
+   pres libffi - symboly z knihoven --load (asm_extern_symbol), docasne objekty
    na halde do konce celeho vyrazu; trida C-- odvozena od tridy Qt ma vlastni kopii
    vtable baze, prepsane metody a destruktory D1 / D0 jsou uzavery libffi. */
 
@@ -130,11 +130,12 @@ private:
     char * cpp_temp (CmmClass * cls);
     void own_temp (char * p, CmmType * type);
     void move_or_copy (char * dst, char * src, CmmType * type);
-    /* objekty v polozkach a prvcich (jako cminirt cm_Type, podle typu) */
+    /* objekty v polozkach a prvcich (spravovane objekty, podle typu) */
     bool owns_value (CmmType * type);
     void fix_copy (char * p, CmmType * type);
     void drop_value (char * p, CmmType * type);
     void assign_value (char * dst, char * src, CmmType * type);
+    void assign_object (char * dst, char * src, CmmClass * cls);   // a = b as C++
     bool take_temp (char * src);
     value_t cpp_exec (CppNode * n, char * target, bool raw_ref = false);
     value_t cpp_call (CppNode * n, char * self, char * target, bool raw_ref);
@@ -165,6 +166,11 @@ private:
     value_t load (char * addr, CmmType * type);
     int scalar_size (CmmType * type);
     void store (char * addr, CmmType * type, value_t v);
+    CmmSimpleDecl * bit_field_of (CmmExpr * e);   // a member kept as bits (c_bit_field)
+    value_t load_bits (char * addr, CmmSimpleDecl * field);
+    void store_bits (char * addr, CmmSimpleDecl * field, value_t v);
+    value_t load_lv (char * addr, CmmType * type, CmmExpr * e);
+    void store_lv (char * addr, CmmType * type, value_t v, CmmExpr * e);
 
     /* tridy */
     void class_layout (CmmClass * cls);

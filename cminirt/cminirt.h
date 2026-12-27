@@ -215,6 +215,6 @@ struct cm_ClassInfo
    target = hledana trida;  tridy se porovnavaji podle jmena (vice souboru) */
 void * cm_dyncast (void * p, size_t vptr_offset, const cm_ClassInfo * target);
 void * cm_dyncast_ref (void * p, size_t vptr_offset, const cm_ClassInfo * target);
-void cm_bad_cast (void);   /* cmm --plain-classes: neuspesny dynamic_cast <T &> */
+void cm_bad_cast (void);   /* a failed dynamic_cast <T &> */
 
 #endif

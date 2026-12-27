@@ -10,7 +10,7 @@
 
 ## cmm - prekladac C--, generator Pythonu a BASIC interpret
 
-`cmm/` vychazi z `/abc/compiler/cmm` (naposledy prevzato 2026-12-19 ze stavu `1bde1f7`,
+`cmm/` vychazi z `/abc/compiler/cmm` (naposledy prevzato 2026-12-27 ze stavu `ee4e323`,
 bez backendu arm64, riscv64, c2c a llvm) a zachovava mistni opravy pro cteni Qt 5
 hlavicek pres `-isystem` a kompilaci casti Qt 4. Parser a produkt generuje
 **grm v Pythonu** z `cmm/cmm.g` rezimem `--gram-compat` (rozdeleny vystup jako
@@ -28,12 +28,19 @@ sh cmm/run-cmm.sh tests/examples/btree.cc # pasm a spusteni
 sh cmm/run-cmm.sh basic tests/examples/btree.cc
 sh cmm/run-cmm.sh py tests/examples/btree.cc
 make -C cmm quick                         # pasm, basic a dalsi regresni testy
-make -C cmm test-basic                    # samostatne 53 testu interpreteru
+make -C cmm test-basic                    # samostatne 86 testu interpreteru
 make -C cmm test-basic-qt                 # 4 Qt .t priklady, signaly a PyQt kontrola
 sh cmm/run-t-basic.sh _output/tests/t-examples/button_output.cpp
 make -C cmm test-qt-headers               # cteni <QtWidgets> (Qt 5 dev files)
 make -C cmm test-self                     # samopreklad, testy pouze pasm (~5 min)
 ```
+
+Seznam zdroju prekladace je v `cmm/compiler-sources.txt`. Prepinace jsou jen volby
+(`cmm/cmm.bin --help`, `--help=debug`), promenne prostredi `CMM_...` se nectou: knihovny
+pro `--basic` pridava `--load`. Volby jako u gcc: `-c`, `-S`, `-o`, `-MD`, `-include`, ...
+`--basic` s `-isystem` cte hlavicky trid Qt podle jmen (`make -C cmm qt-factory`,
+`test-foreign`); `connect` s ukazateli na metody potrebuje `-fno-foreign-symbols`
+a most `basicqt.so` (dela to `cmm/run-t-basic.sh`).
 
 Priklady `.t` -> `.cpp` (Python prekladac v /abc/grm) lze prelozit
 `cmm/cmm.bin` s hlavickami Qt 5, napr.:
@@ -89,7 +96,7 @@ Pythonu (`PyQt5`). Akce lze spustit bez otevirani okna:
 ```sh
 qview/qview.bin --run-basic input/dama.c
 qview/qview.bin --run-py input/component.t  # vystup: _output/_output.py
-make -C qview test-qview                    # 7 testu vcetne BASIC a Qt/Python
+make -C qview test-qview                    # 10 testu vcetne BASIC a Qt/Python
 ```
 
 ## klanguage - jazykova podpora C-- v KDevelopu

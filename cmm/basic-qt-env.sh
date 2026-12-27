@@ -1,5 +1,5 @@
 # basic-qt-env.sh - shared libraries for C++ / Qt code interpreted by cmm --basic.
-# Source after qt-env.sh. Sets BASIC_QT_LOAD and prepends it to CMM_LOAD.
+# Source after qt-env.sh. Sets BASIC_QT_LOAD, the options --load for cmm.bin.
 
 BASIC_QT_LOAD=""
 if [ "$qt_env_ok" = 1 ] && pkg-config --exists Qt5UiTools 2> /dev/null
@@ -19,9 +19,7 @@ then
    fi
    if [ "$qt_env_ok" = 1 ]
    then
-      BASIC_QT_LOAD="$QT_BUILD/basicqt.so:$QT_BUILD/qt-inline.so"
-      CMM_LOAD="${CMM_LOAD:+$CMM_LOAD:}$BASIC_QT_LOAD"
-      export CMM_LOAD
+      BASIC_QT_LOAD="--load $QT_BUILD/basicqt.so --load $QT_BUILD/qt-inline.so"
    fi
 else
    echo "  !!! Qt 5 UiTools development files not found (pkg-config Qt5UiTools)"

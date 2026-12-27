@@ -103,7 +103,7 @@ then
    f=$CMM_SRC_COPY/$rel
 fi
 cd "$(dirname "$f")" || exit 2
-$CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers $LIB_INLINE --mangle=itanium $CMM_OPTIONS --pasm "$out/$name.asm" \
+$CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers $LIB_INLINE $CMM_OPTIONS --pasm "$out/$name.asm" \
    -D _REENTRANT -D QT_NO_USING_NAMESPACE -D QT_NO_CAST_TO_ASCII -D QT_ASCII_CAST_WARNINGS \
    -D QT_MOC_COMPAT -D QT_NO_DEBUG -D _LARGEFILE64_SOURCE -D _LARGEFILE_SOURCE $defs \
    $COPY_INC -I $OUT/moc/$dir $MOC_SRC_DIR $QT_INC $OUT/include $QT_INC $OUT/include/QtCore $QT_INC $OUT/include/QtGui \

@@ -2,10 +2,6 @@
 
 top_srcdir = .
 
-ifeq ($(origin USE_QT),undefined)
-   USE_QT := $(shell pkg-config --exists Qt5Widgets Qt5UiTools && echo 1)
-endif
-
 all: subdirs
 
 subdirs:
@@ -16,13 +12,6 @@ subdirs:
 	$(MAKE) -C code
 	$(MAKE) -C llvm-tools
 	$(MAKE) -C klanguage
-	$(MAKE) -C kpascal
-
-ifdef USE_QT
-all: subdirs-use-qt
-endif
-subdirs-use-qt: subdirs
-	$(MAKE) -C qview
 
 test-cmm:
 	sh tests/01-cmm-pasm.sh
@@ -34,26 +23,9 @@ test-fedora-klanguage:
 test-klanguage: test-fedora-klanguage
 	$(MAKE) -C klanguage test-parser test-metadata test-sourcepatterns
 
-test-kpascal:
-	$(MAKE) -C kpascal test-parser
-
-test-qview:
-	$(MAKE) -C qview test-qview
-
-qt4-classes:
-	sh qt4/build-ref.sh
-	sh qt4/build-cmm-classes.sh
-	sh qt4/build-weak.sh
-
-test-qt4: qt4-classes
-	sh qt4/test-cmm.sh
-	sh qt4/test-mix.sh
-	sh qt4/test-widgets.sh
-
 test: all
 	$(MAKE) test-cmm
 	$(MAKE) test-klanguage
-	$(MAKE) test-kpascal
 
 # CLEAN
 
@@ -69,7 +41,5 @@ clean:
 	$(MAKE) -C code clean
 	$(MAKE) -C llvm-tools clean
 	$(MAKE) -C klanguage clean
-	$(MAKE) -C kpascal clean
-	$(MAKE) -C qview clean
 
-.PHONY: all clean subdirs subdirs-use-qt test-cmm test-fedora-klanguage test-klanguage test-kpascal test-qview qt4-classes test-qt4 test
+.PHONY: all clean subdirs test-cmm test-fedora-klanguage test-klanguage test

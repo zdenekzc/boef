@@ -57,7 +57,7 @@ then
       # --lib-inline: also the inline functions of the headers of Qt are compiled by cmm when it can
       # (default with WEAK=0; INLINE=0 leaves them to support.cc)
       [ "${INLINE:-$((1 - WEAK))}" = 1 ] && USES="$USES --lib-inline"
-      $TOP/cmm/cmm.bin --lib-headers --mangle=itanium $USES $QT_CMM $INC $D_CMM --pasm $C/$f.asm $(src_of $f) > $C/$f.log 2>&1
+      $TOP/cmm/cmm.bin --lib-headers $USES $QT_CMM $INC $D_CMM --pasm $C/$f.asm $(src_of $f) > $C/$f.log 2>&1
       if [ -f $C/$f.o ]; then r=OK; else r="FAIL: $(grep -a -m1 -E ' error: |^error: ' $C/$f.log | cut -c1-150)"; fail=1; fi
       printf "  %-12s %s\n" $f "$r"
    done

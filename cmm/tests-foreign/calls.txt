@@ -1,0 +1,7 @@
+counter = 23
+total = 25
+total = 35
+total = 46
+total = 58
+total = 61
+-- done --

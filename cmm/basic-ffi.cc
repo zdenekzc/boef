@@ -21,7 +21,7 @@ typedef void (* FfiFunction) (void);
 #include <cstdint>
 using namespace std;
 
-void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny CMM_LOAD (Qt)
+void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny --load (Qt)
 
 OPEN_NAMESPACE
 
@@ -314,6 +314,7 @@ value_t Basic::call_native (CmmSimpleDecl * decl, string name, void * addr, Sequ
                             Sequence <CmmExpr *> * exprs)
 {
    if (addr == nullptr) addr = dlsym (RTLD_DEFAULT, name.c_str ());
+   if (addr == nullptr) addr = asm_extern_symbol (name);   // (opens the libraries of --load at the first question)
    if (addr == nullptr) fail ("Unknown function " + name);
 
    Sequence <CmmSimpleDecl *> params;

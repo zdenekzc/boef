@@ -22,7 +22,7 @@
 
 using namespace std;
 
-void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny CMM_LOAD (Qt)
+void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny --load (Qt)
 
 OPEN_NAMESPACE
 
@@ -264,7 +264,12 @@ void Basic::init_items (char * addr, CmmType * type, CmmInitItem * init)
                if (CmmSimpleDecl * f = item->toSimpleDecl ())
                   if (is_field (f))
                   {
-                     init_items (addr + field_offset (f), f->item_type, it);
+                     long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+                     CmmInitSimple * one = it->toInitSimple ();
+                     if (one != nullptr && one->inner_expr != nullptr && c_bit_field (f, unit_off, unit_size, shift, width))
+                        store_bits (addr + field_offset (f), f, convert (eval (one->inner_expr), type_of (one->inner_expr), f->item_type));
+                     else
+                        init_items (addr + field_offset (f), f->item_type, it);
                      it = it->next;
                   }
       }
@@ -283,6 +288,64 @@ void Basic::init_items (char * addr, CmmType * type, CmmInitItem * init)
       return;
    }
    store (addr, type, convert (eval (e), type_of (e), type));
+}
+
+/* ---- bit fields (unsigned a : 3;) of the classes with the layout of the ABI: c_bit_field of
+        cmm-classes.cc gives the unit a member is read and written through; addr is the
+        address of that unit (the offset of the member) ---- */
+
+CmmSimpleDecl * Basic::bit_field_of (CmmExpr * e)
+{
+   while (e != nullptr && e->kind == subexprExpr) e = e->toSubexprExpr ()->param;
+   if (e == nullptr) return nullptr;
+   CmmSimpleDecl * field = nullptr;
+   if ((e->kind == simpleName || e->kind == compoundName) && e->item_decl != nullptr && is_field (e->item_decl)) field = e->item_decl->toSimpleDecl ();
+   else if (e->kind == fieldExpr || e->kind == ptrFieldExpr) field = access_field (e->toAccessExpr ());
+   if (field == nullptr || field->width == nullptr || ! is_field (field)) return nullptr;
+   long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+   return c_bit_field (field, unit_off, unit_size, shift, width) ? field : nullptr;
+}
+
+value_t Basic::load_bits (char * addr, CmmSimpleDecl * field)
+{
+   if (throwing) return 0;
+   long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+   c_bit_field (field, unit_off, unit_size, shift, width);
+   unsigned long long unit = 0;
+   memcpy (& unit, addr, unit_size);
+   unsigned long long v = unit >> shift;
+   if (width < 64) v = v & ((1ULL << width) - 1);
+   CmmType * type = field->item_type;
+   CmmType * plain = strip_type (type);
+   CmmSimpleType * st = plain != nullptr ? plain->toSimpleType () : nullptr;
+   bool sign = ! is_unsigned_type (type) && ! (st != nullptr && st->a_bool) && plain != nullptr && plain->toEnum () == nullptr;
+   if (sign && width < 64 && (v & (1ULL << (width - 1))) != 0) v = v | ~ ((1ULL << width) - 1);
+   return (value_t) v;
+}
+
+void Basic::store_bits (char * addr, CmmSimpleDecl * field, value_t v)
+{
+   if (throwing) return;
+   long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+   c_bit_field (field, unit_off, unit_size, shift, width);
+   unsigned long long unit = 0;
+   memcpy (& unit, addr, unit_size);
+   unsigned long long mask = (width < 64 ? (1ULL << width) - 1 : ~ 0ULL) << shift;
+   unit = (unit & ~ mask) | (((unsigned long long) v << shift) & mask);
+   memcpy (addr, & unit, unit_size);
+}
+
+/* the value of the l-value e at addr, and a new value for it */
+value_t Basic::load_lv (char * addr, CmmType * type, CmmExpr * e)
+{
+   if (CmmSimpleDecl * bf = bit_field_of (e)) return load_bits (addr, bf);
+   return load (addr, type);
+}
+
+void Basic::store_lv (char * addr, CmmType * type, value_t v, CmmExpr * e)
+{
+   if (CmmSimpleDecl * bf = bit_field_of (e)) store_bits (addr, bf, v);
+   else store (addr, type, v);
 }
 
 /* inicializace promenne na adrese addr (pamet je vynulovana) */
@@ -551,7 +614,19 @@ void Basic::fix_copy (char * p, CmmType * type)
       free (tmp);
       return;
    }
-   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+   // a base with its own copy constructor: the base as a whole (as C++), then the table of
+   // the class again; then the members, those of the bases first
+   Sequence <CmmClass *> chain;
+   CmmClass * whole = nullptr;
+   copy_chain (cls, chain, whole);
+   if (whole != nullptr)
+   {
+      fix_copy (p, whole);
+      set_vptr (p, cls);
+   }
+   for (int ci = 0; ci < chain.size (); ci ++)
+   {
+      CmmClass * c = chain.get (ci);
       if (c->members != nullptr)
          for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
             if (CmmSimpleDecl * f = item->toSimpleDecl ())
@@ -568,6 +643,7 @@ void Basic::fix_copy (char * p, CmmType * type)
                            fix_copy (p + field_offset (f) + i * class_size (ec), ec);
                   }
                }
+   }
 }
 
 /* konec stare hodnoty na p pri prirazeni: destruktor jen objektum s vlastnim
@@ -577,12 +653,21 @@ void Basic::drop_value (char * p, CmmType * type)
    if (! owns_value (type)) return;
    if (user_copy_ctor (class_of_type (type)) != nullptr) { destruct (p, type); return; }   // vlastni kopie: destruktor
    CmmClass * cls = class_of_type (type);
-   for (CmmClass * c = cls; c != nullptr; c = base_class (c))
+   // (the old value is ended from its last part: the members of the class, those of its
+   //  bases, the base with its own copy constructor as a whole)
+   Sequence <CmmClass *> chain;
+   CmmClass * whole = nullptr;
+   copy_chain (cls, chain, whole);
+   for (int ci = chain.size () - 1; ci >= 0; ci --)
+   {
+      CmmClass * c = chain.get (ci);
       if (c->members != nullptr)
          for (CmmItem * item = c->members->first; item != nullptr; item = item->next)
             if (CmmSimpleDecl * f = item->toSimpleDecl ())
                if (is_field (f) && ! is_ref_decl (f) && owns_value (f->item_type))
                   drop_value (p + field_offset (f), f->item_type);
+   }
+   if (whole != nullptr) destruct (p, whole);
 }
 
 /* docasna hodnota (vysledek funkce) na adrese src - presune se (bez destruktoru na konci vyrazu) */
@@ -597,20 +682,65 @@ bool Basic::take_temp (char * src)
    return false;
 }
 
-/* prirazeni objektu: nova hodnota (presun docasne, jinak kopie), pak stara
-   hodnota bez destruktoru (src muze byt jeji soucasti), vptr podle typu cile */
+/* a = b with objects, as C++ (cmm-classes.cc user_copy_assign; decided 2026-12-26): the
+   operator = of the class, or its bases and members one after another - those that need it
+   by the assignment of their class, the bytes between them copied. No constructor and no
+   destructor of the target; a temporary on the right side is destroyed as any other. */
+void Basic::assign_object (char * dst, char * src, CmmClass * cls)
+{
+   if (throwing || dst == src) return;
+   long size = c_class_data_end (cls);   // (not the padding at the end: a derived class may have members there)
+   if (CmmSimpleDecl * ua = user_copy_assign (cls))
+   {
+      Sequence <value_t> values;
+      values.add ((value_t) src);   // const T & - adresa
+      call_method (ua, dst, values, false);
+      return;
+   }
+   if (! class_needs_assign (cls)) { memmove (dst, src, size); return; }
+   long pos = 0;
+   Sequence <CmmSimpleDecl *> fields;
+   assign_fields (cls, fields);
+   CmmClass * base = base_class (cls);
+   if (base != nullptr && class_needs_assign (base))
+   {
+      long end = class_size (base);
+      for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+         if (CmmSimpleDecl * f = item->toSimpleDecl ())
+            if (is_field (f) && field_offset (f) < end) end = field_offset (f);
+      assign_object (dst, src, base);
+      pos = end;
+   }
+   for (int i = 0; i < fields.size (); i++)
+   {
+      CmmSimpleDecl * f = fields.get (i);
+      CmmExpr * lim = nullptr;
+      CmmClass * fc = nullptr;
+      long n = 1;
+      if (is_array_type (f->item_type))
+      {
+         fc = class_of_array (f->item_type, lim);
+         n = lim != nullptr ? (long) eval (lim) : 0;
+      }
+      else fc = class_of_type (f->item_type);
+      long fo = field_offset (f);
+      if (fo > pos) memmove (dst + pos, src + pos, fo - pos);
+      for (long k = 0; k < n; k++)
+         assign_object (dst + fo + k * class_size (fc), src + fo + k * class_size (fc), fc);
+      pos = fo + n * class_size (fc);
+   }
+   if (size > pos) memmove (dst + pos, src + pos, size - pos);
+}
+
 void Basic::assign_value (char * dst, char * src, CmmType * type)
 {
    if (throwing) return;
    if (dst == src) return;
-   long size = class_size (class_of_type (type));
-   char * tmp = (char *) malloc (size > 0 ? size : 1);
-   memmove (tmp, src, size);
-   if (! take_temp (src)) fix_copy (tmp, type);
-   drop_value (dst, type);
-   memmove (dst, tmp, size);
-   free (tmp);
-   set_vptr (dst, class_of_type (type));
+   CmmClass * cls = class_of_type (type);
+   // (the class of the dynamic type of the target stays: Base & r = derived; r = b;)
+   CmmClass * keep = cls != nullptr && has_vptr (cls) ? * (CmmClass * *) (dst + vptr_offset (cls)) : nullptr;
+   assign_object (dst, src, cls);
+   if (keep != nullptr) * (CmmClass * *) (dst + vptr_offset (cls)) = keep;
 }
 
 /* polozka o.f, p->f (i u objektu neznameho typu navazal comp.cc - resolve_types) */
@@ -884,7 +1014,11 @@ void Basic::run_ctor (CmmClass * cls, CmmSimpleDecl * ctor, char * obj, Sequence
                else if (args.size () > 0 || simple_init (field) != nullptr)
                {
                   CmmExpr * e = args.size () > 0 ? args.get (0) : simple_init (field);
-                  store (a, field->item_type, convert (eval (e), type_of (e), field->item_type));
+                  long unit_off = 0, unit_size = 0, shift = 0, width = 0;
+                  if (c_bit_field (field, unit_off, unit_size, shift, width))
+                     store_bits (a, field, convert (eval (e), type_of (e), field->item_type));
+                  else
+                     store (a, field->item_type, convert (eval (e), type_of (e), field->item_type));
                }
                cpp_full_end (temps);
             }
@@ -1126,6 +1260,8 @@ BasicFlow Basic::exec_return (CmmExpr * expr, CmmItemSect * cleanup)
          Sequence <CmmExpr *> none;
          cpp_init_object (t, rc, expr, none);
       }
+      else if (moved_result_decl (expr) != nullptr && rc != nullptr)
+         memmove (t, (char *) eval (expr), class_size (rc));   // return T (a): the hidden variable is the result - moved
       else
          move_or_copy (t, (char *) eval (expr), cur_result);
       return_value = (value_t) t;
@@ -1321,7 +1457,12 @@ BasicFlow Basic::exec_switch (CmmSwitchStat * s)
    {
       if (CmmCaseStat * c = item->toCaseStat ())
       {
-         if (eval (c->case_expr) == v) start = item;
+         // (case low ... high: of GNU - the range was one value until 2026-12-26)
+         if (c->case_high != nullptr)
+         {
+            if ((long) v >= (long) eval (c->case_expr) && (long) v <= (long) eval (c->case_high)) start = item;
+         }
+         else if (eval (c->case_expr) == v) start = item;
       }
       else if (item->kind == defaultStat)
          def = item;

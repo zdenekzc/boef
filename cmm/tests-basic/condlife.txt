@@ -1,0 +1,17 @@
+ptr 7 live 1
+ptr 0 live 0
+after live 0
+and live 1
+b 1 live 0
+or live 1
+c 1 live 0
+pick 40 9 live 1
+  k 0 w -1 live 1
+if 1 live 2
+  then live 1
+  k 1 w 11 live 1
+while live 2
+while live 2
+while live 2
+m 3 live 1
+end live 1

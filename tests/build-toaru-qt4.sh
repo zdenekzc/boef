@@ -13,6 +13,8 @@
 #   CHECK=1 sh tests/build-toaru-qt4.sh    no window: a screenshot after a while, the faults of
 #                                          programs from the log of the kernel (FAIL when qedit fell)
 #   JOBS=6 ...                             cmm processes at once (default 4)
+#   QT_SO=1 ...                            Qt in the shared libraries /lib/libQtCore.so.4, libQtGui.so.4
+#                                          (qt4-toaru/build-qt-so.sh), the program linked with them
 #   APP=qview ...                          qview (../qview: the editor with the compiler cmm inside,
 #                                          the menus Examples and Project) in place of qedit
 # Needs: the userland of tests/build-toaru-cmm.sh (run with START=none first), the cross gcc
@@ -30,6 +32,12 @@ say "Qt 4.4.3 for ToaruOS by cmm (the objects that are up to date are kept)"
 REUSE=1 JOBS=${JOBS:-4} bash qt4-toaru/build-cmm-classes.sh || true
 failed=$(awk '/^FAIL/{print $2}' _build/qt4-toaru/cmm-classes.txt)
 if [ -n "$failed" ]; then say "by g++ (not compiled by cmm yet): $(echo $failed)"; sh qt4-toaru/gxx-compile.sh $failed; fi
+if [ -n "${QT_SO:-}" ]
+then
+   say "Qt in shared libraries (cmm --pic)"
+   QT_PIC=1 REUSE=1 JOBS=${JOBS:-4} bash qt4-toaru/build-cmm-classes.sh
+   sh qt4-toaru/build-qt-so.sh
+fi
 say "$APP"
 REUSE=1 sh qt4-toaru/build-qedit.sh
 sh qt4-toaru/install-qedit.sh

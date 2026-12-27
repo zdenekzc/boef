@@ -21,15 +21,15 @@
 
 static void Usage (void)
 {
-   printf ("Usage: pasm [-e] [-l] [-c] [-T] [-x] [-w] [-m] [-o] [-i] file[.asm]\n");
+   printf ("Usage: pasm [-e] [-l] [-c] [-T] [-x] [--libdir DIR] [-w] [-m] [-o] [-i] file[.asm]\n");
    printf ("  -e  Linux i386 executable (file.bin, ELF; USE32 segments, END start)\n"
            "      or x86-64 executable (ELF64; .X64, USE64 segments)\n");
    printf ("  -l  source listing (file.lst)\n");
    printf ("  -c  x86-64 ELF relocatable object (file.o, USE64 segments; link e.g. with gcc)\n");
-   printf ("  -T  target ToaruOS (with -e): ELF64 based at 0x3F000000 instead of 0x400000;\n"
-           "      may be set by environment PASM_TARGET=toaru\n");
+   printf ("  -T  target ToaruOS (with -e): ELF64 based at 0x3F000000 instead of 0x400000\n");
    printf ("  -x  ToaruOS executable linked with ToaruOS libc (file.o and static file.bin,\n"
-           "      USE64; PASM_LIBDIR = directory with crt0.o crti.o crtn.o libc.a from ToaruOS /lib)\n");
+           "      USE64); needs --libdir\n");
+   printf ("  --libdir DIR  for -x: the directory with crt0.o crti.o crtn.o libc.a from ToaruOS /lib\n");
    printf ("  -w  Windows executable (file.exe, PE; USE32 => PE32 i386, USE64 => PE32+ x64);\n"
            "      EXTRN = import from DLL: EXTRN X: NEAR 'kernel32.dll!ExitProcess'\n");
    printf ("  -m  Windows x64 COFF object (file.obj, USE64 segments; link e.g. with link, lld-link)\n");
@@ -81,6 +81,7 @@ int main (int argc, char * argv [])
    char msg [512];
    bool any_ = false;
    bool link = false;          /* -x: objekt + PasmLink s libc ToaruOS */
+   const char * libdir = NULL; /* --libdir DIR */
    int flags = 0;
 
    SrcName [0] = 0;
@@ -100,7 +101,9 @@ int main (int argc, char * argv [])
    for (int n = 1; n < argc; n++)
    {
       const char * par = argv [n];
-      if (strlen (par) == 2 && par [0] == '-')
+      if (strcmp (par, "--libdir") == 0 && n + 1 < argc)
+         libdir = argv [++ n];
+      else if (strlen (par) == 2 && par [0] == '-')
       {
          switch (toupper ((unsigned char) par [1]))
          {
@@ -152,13 +155,13 @@ int main (int argc, char * argv [])
    if (link)
    {
       /* staticky s libc ToaruOS:  crt0.o crti.o file.o libc.a crtn.o  => file.bin */
-      const char * dir = getenv ("PASM_LIBDIR");
+      const char * dir = libdir;
       char crt0 [255 + 1], crti [255 + 1], libc [255 + 1], crtn [255 + 1];
       char obj [255 + 1], out [255 + 1];
       const char * inputs [5];
       if (dir == NULL || dir [0] == 0)
       {
-         printf ("PASM_LIBDIR not set (directory with crt0.o crti.o crtn.o libc.a from ToaruOS /lib)\n");
+         printf ("--libdir DIR not given (directory with crt0.o crti.o crtn.o libc.a from ToaruOS /lib)\n");
          exit (1);
       }
       MakeName (crt0, dir, "/crt0", ".o");

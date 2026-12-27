@@ -148,8 +148,6 @@
 #endif
 
 #include "instr-asm.h"
-#ifdef USE_ASM_JIT
-#endif
 
 #ifdef USE_CLANG_AST
    #include "clang-ast.h"
@@ -200,6 +198,9 @@
 #include <QObject>
 
 #include <QDir>
+#include <QLibraryInfo>
+#include <QRegExp>
+#include <dlfcn.h>   // the factory of Qt for Run Basic
 #include <QStandardItem>
 
 #ifndef QT_NO_PROCESS   // (Qt 4.4.3 compiled by cmm with QT_NO_THREAD has no QProcess)
@@ -272,13 +273,14 @@ static CmmDeclSect * cecko_parse (CmmInitCompiler * parser, string fileName, str
    Sequence <string> defines;
    setup_parser (parser, incl_dirs, defines, sys_dir);
    cmm_import_classes = true;   // IDE: i komponenty Qt (cmm.bin jen s --import-classes)
+   lowering_in_parser (true, true, true, true);   // each function lowered when it is read (cmm-passes.cc)
    CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, fileName, false);
    // stejne pruchody jako cmm.bin (cmm-passes.cc); lifetime: CmmDestroyStat / CmmReturnCleanStat
    // (basic, C, pasm, LLVM je zpracovavaji)
    run_semantic_passes (decl_list, sys_dir);
    // the whole lowering phase as cmm.bin (temps, copy-ctors, ctors, cond-temps, lifetime);
    // since plan step 7.11 (2026-12-06) the IDE ran only the last two - C output differed
-   run_lowering (decl_list, true, true, true);   // cmm-passes.cc
+   run_lowering (decl_list, true, true, true);   // cmm-passes.cc: what the parser wrote down
    return decl_list;
 }
 #endif
@@ -519,11 +521,11 @@ Window::Window (WindowIfc * parent) :
       addMenuItem (runMenu, "runImport", this, SLOT (runImport ()));
       addMenuItem (runMenu, "runCode", this, SLOT (runCode ()));
       addMenuItem (runMenu, "runBasic", this, SLOT (runBasic ()), "F6");
+      addMenuItem (runMenu, "runBasic (new process)", this, SLOT (runBasicProcess ()), "Shift+F6");
       addMenuItem (runMenu, "C--", this, SLOT (runCmm ()), "F7");
       addMenuItem (runMenu, "C-- to Python", this, SLOT (runCmmToPy ()), "F8");
       addMenuItem (runMenu, "C-- to C", this, SLOT (runCmmToC ()), "F9");
       addMenuItem (runMenu, "LLVM IR", this, SLOT (runLlvmIR ()),  "F11");
-      addMenuItem (runMenu, "Asm Jit", this, SLOT (runAsmJit ()),  "");
       addMenuItem (runMenu, "NASM", this, SLOT (runNasm ()),  "F12");
       runMenu->addSeparator ();
    #endif
@@ -1620,12 +1622,149 @@ void Window::runImport ()
 
 /* ---------------------------------------------------------------------- */
 
+/* Qt for the interpreter (part D2 of docs/options-and-classes-plan.md, the user 2026-12-24):
+   the directories of the headers of the Qt the IDE runs with (the header named as a class is
+   read with no #include) and the factory of the objects (cmm/qt-factory.cc).
+
+   Run Basic runs the program in the process of the IDE: it can open windows of its own
+   (QLabel * w = new QLabel; w->show ();), they belong to the application of the IDE and stay
+   after main returns. A program that makes its own QApplication runs there too since
+   2026-12-25: the factory masks the object and exec () (see Window::runBasic).
+   Run Basic (new process) runs cmm.bin --basic in a process of its own, with a real
+   application of the program, its output in the panel Info.
+   On the command line: qview.bin --run-basic FILE, --run-basic-process FILE. */
+static QStringList basic_qt_dirs ()
+{
+   QStringList result;
+   QString top = QLibraryInfo::location (QLibraryInfo::HeadersPath);
+   if (top != "" && QFile::exists (top + "/QtCore/QString"))
+   {
+      result << top;
+      const char * names [] = { "QtCore", "QtGui", "QtWidgets", nullptr };
+      for (int i = 0; names [i] != nullptr; i++)
+         if (QDir (top + "/" + names [i]).exists ())
+            result << top + "/" + names [i];
+   }
+   return result;
+}
+
+static QString basic_qt_factory ()
+{
+   QString name = QCoreApplication::applicationDirPath () + "/../_build/qt5/libcm-qt-factory.so";
+   return QFile::exists (name) ? QFileInfo (name).absoluteFilePath () : QString ("");
+}
+
+#ifdef USE_CMM
+void cmm_lib_file_reset ();   // cmm/comp-lib.cc
+/* the switches of the compiler for a program of Qt in the interpreter, and their values before */
+static Sequence <string> basic_save_dirs;
+static int basic_save_user_dirs = 0;
+static string basic_save_main;
+static string basic_save_sys;
+static bool basic_save_foreign = false;
+static bool basic_qt_on = false;
+
+static void basic_qt_begin (string fileName)
+{
+   QStringList dirs = basic_qt_dirs ();
+   QString factory = basic_qt_factory ();
+   basic_qt_on = false;
+   if (dirs.size () == 0 || factory == "") return;
+   if (dlopen (factory.toStdString ().c_str (), RTLD_NOW | RTLD_GLOBAL) == nullptr) return;
+   basic_save_dirs.clear ();
+   for (int k = 0; k < cmm_lib_dirs.size (); k++) basic_save_dirs.add (cmm_lib_dirs.get (k));
+   basic_save_user_dirs = cmm_lib_user_dirs;
+   basic_save_main = cmm_lib_main;
+   basic_save_foreign = cmm_sw.foreign_symbols;
+   cmm_lib_dirs.clear ();
+   for (int k = 0; k < dirs.size (); k++) cmm_lib_dirs.add (dirs [k].toStdString () + "/");
+   cmm_lib_user_dirs = cmm_lib_dirs.size ();
+   // (the name as the lexer keeps it: with another one the source itself would be a library header)
+   cmm_lib_main = QDir::cleanPath (QFileInfo (QString::fromStdString (fileName)).absoluteFilePath ()).toStdString ();
+   basic_save_sys = cmm_sys_include;
+   cmm_sys_include = cecko_sys_dir () + "/";   // (the headers of the compiler declare functions of C)
+   cmm_sw.foreign_symbols = true;
+   foreign_reset ();
+   cmm_lib_file_reset ();   // (which file is a library header)
+   basic_qt_on = true;
+}
+
+static void basic_qt_end ()
+{
+   if (! basic_qt_on) return;
+   basic_qt_on = false;
+   cmm_lib_dirs.clear ();
+   for (int k = 0; k < basic_save_dirs.size (); k++) cmm_lib_dirs.add (basic_save_dirs.get (k));
+   cmm_lib_user_dirs = basic_save_user_dirs;
+   cmm_lib_main = basic_save_main;
+   cmm_sys_include = basic_save_sys;
+   cmm_sw.foreign_symbols = basic_save_foreign;
+   cmm_lib_file_reset ();
+}
+#endif
+
+void Window::runBasicProcess (bool wait)
+{
+    QString fileName = getCurrentFileName ();
+    if (fileName == "") return;
+    info->clear ();
+    #ifndef QT_NO_PROCESS
+    QString cmm = QCoreApplication::applicationDirPath () + "/../cmm/cmm.bin";
+    QStringList args;
+    QStringList dirs = basic_qt_dirs ();
+    QString factory = basic_qt_factory ();
+    for (int k = 0; k < dirs.size (); k++) args << "-isystem" << dirs [k];
+    if (factory != "") args << "--load" << factory;
+    args << "--basic" << fileName;
+    QProcess * proc = new QProcess (this);
+    proc->setProcessChannelMode (QProcess::MergedChannels);
+    Info * panel = info;
+    // (the lines of the compiler about the headers it found are left out)
+    auto show = [proc, panel] ()
+    {
+       while (proc->canReadLine ())
+       {
+          QString line = QString::fromLocal8Bit (proc->readLine ()).trimmed ();
+          if (! line.startsWith ("debug: ")) panel->append (line);
+       }
+    };
+    connect (proc, &QProcess::readyRead, this, show);
+    // (not the signal finished: it has two overloads, and qOverload <...> (& QProcess::finished)
+    //  is not read by cmm - the build of qview by cmm; this signal also comes when the
+    //  program could not be started)
+    connect (proc, &QProcess::stateChanged, this,
+             [proc, panel, show] (QProcess::ProcessState state)
+             {
+                if (state == QProcess::NotRunning)
+                {
+                   show ();
+                   panel->append ("basic (process): exit code " + QString::number (proc->exitCode ()));
+                   proc->deleteLater ();
+                }
+             });
+    proc->start (cmm, args);
+    if (wait) proc->waitForFinished (60000);
+    #else
+    info->append ("basic (process): not run (no QProcess)");
+    #endif
+}
+
 void Window::runBasic ()
 {
 #ifdef USE_CMM
     /* cecko: interpret basic.cc (cmm.bin --basic), vystup programu na stdout */
     Edit * edit = getEditor ();
     string fileName = getCurrentFileName ().toStdString ();
+    /* a program with its own QApplication runs here too (the user, 2026-12-25): the factory
+       masks its application object, and its exec () is a loop of events that lasts while the
+       windows of the program are open (cmm/qt-factory.cc: mask_application). The IDE works
+       during that loop, so a second Run Basic is refused until the first program ends. */
+    static bool basic_running = false;
+    if (basic_running)
+    {
+       info->append ("basic: a program is running (close its windows first)");
+       return;
+    }
     if (fileName != "")
     {
        clearTabs ();
@@ -1635,14 +1774,24 @@ void Window::runBasic ()
        CmmErrorGuard guard;
        if (setjmp (error_jump) != 0)
        {
+          basic_running = false;   // (longjmp: set here, not by a destructor)
+          basic_qt_end ();
           showCompilerError (info, edit);
           return;
        }
+       basic_running = true;
 
        string sys_dir = cecko_sys_dir ();
+       // a program that names a class of Qt (QLabel, QString): the headers of Qt by the names
+       // of the classes and the factory. Another program is read as before - with the headers
+       // of a library the classes of C-- of the compiler (iostream, containers) are not used
+       if (edit != nullptr && edit->toPlainText ().contains (QRegExp ("\\bQ[A-Z][A-Za-z0-9]+\\b")))
+          basic_qt_begin (fileName);
        CmmInitCompiler parser;
        CmmDeclSect * decl_list = cecko_parse (&parser, fileName, sys_dir);
        long long result = basic_run (decl_list, sys_dir);
+       basic_running = false;
+       basic_qt_end ();
        info->append ("basic: main returned " + QString::number (result));
 
        showTabs (parser);
@@ -1942,40 +2091,6 @@ void Window::runLlvmIR ()
          }
       }
    #endif // USE_INSTRUCTIONS
-   #endif // USE_CMM
-}
-
-void Window::runAsmJit ()
-{
-   #ifdef USE_CMM
-   #ifdef USE_ASM_JIT
-      Edit * edit = getEditor ();
-      if (edit != NULL)
-      {
-         string fileName = getEditorFileName (edit).toStdString ();
-         clearTabs ();
-
-         CmmErrorGuard guard;
-         if (setjmp (error_jump) != 0)
-         {
-            showCompilerError (info, edit);
-            return;
-         }
-
-         {
-            CmmInitCompiler parser;
-            parser.open (fileName);
-            parser.nextToken ();
-
-            CmmDeclSect * decl_list = parser.parse_declaration_list ();
-            editor_scope = parser.global_scope; // necessary for showTabs
-
-            asm_jit_test (decl_list);
-
-            showTabs (parser);
-         }
-      }
-   #endif // USE_ASM_JIT
    #endif // USE_CMM
 }
 

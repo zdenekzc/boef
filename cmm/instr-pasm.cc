@@ -16,7 +16,7 @@
      externi funkce X<n>_jmeno;  jmeno pro linker:  public N3_main 'main',
      extrn X1_printf: near 'printf',
    - preklad knihovnou pasm (../asm/pasmlib.h, libpasm.a): AsmAssemble - pasm
-     cte instrukce a navesti primo z uzlu (faze 2); CMM_PASM=text =>
+     cte instrukce a navesti primo z uzlu (faze 2); --pasm-text =>
      AsmAssembleText (tisk na text po radcich, faze 1 - stejny vystup),
    - volani libc: call X (R_X86_64_PLT32), adresa funkce lea r, [X] (PC32),
      dq offset X (R_X86_64_64) - proto gcc -no-pie,
@@ -27,6 +27,7 @@
 #include "instr-list.h"
 
 #include "conv.h"
+#include "inf.h" // error
 
 #include <cstdio>
 #include <cstdint>
@@ -290,13 +291,12 @@ void PasmModule::lib_uses_write (string file_name)
    fclose (f);
 }
 
-/* pasm -c -l:  base.o, base.lst */
-void PasmModule::assemble (string base)
+/* pasm -c -l:  base.o, base.lst (listing: also the listing) */
+void PasmModule::assemble (string base, bool listing)
 {
    char msg [512];
-   int flags = PASM_ELFOBJ | PASM_LST;
-   const char * how = getenv ("CMM_PASM");
-   bool text = how != nullptr && string (how) == "text";
+   int flags = listing ? PASM_ELFOBJ | PASM_LST : PASM_ELFOBJ;
+   bool text = cmm_sw.pasm_text;
    int r = text ? AsmAssembleText (&prog, base.c_str (), flags, msg, sizeof (msg))
                 : AsmAssemble (&prog, base.c_str (), flags, msg, sizeof (msg));
    if (r != 0)
@@ -872,8 +872,17 @@ void PasmModule::a_lea_extern (int r, string name)
 {
    // --far-externs: the symbol can be farther than 2 GB (a module of a kernel) - its address
    // from the global offset table
-   if (cmm_far_externs) { a_got_extern (r, name); return; }
+   if (cmm_far_externs || cmm_pic) { a_got_extern (r, name); return; }
    ins2 (iLea, R (r), AsmMemLab (0, ext (name), 0));
+}
+
+void PasmModule::a_lea_static (int r, int label)
+{
+   // (--pic: a static member defined in another library - QString::shared_null of libQtCore.so for
+   //  libQtGui.so; the libraries are linked with -Bsymbolic, the own ones are bound in them)
+   if ((cmm_far_externs || cmm_pic) && names.contains (label)) { a_got_extern (r, names.get (label)); return; }
+   Memory m; m.base = NO_REG; m.label = label;
+   a_lea (r, m);
 }
 
 /* mov r, qword ptr [X]  with  extrn X: qword 'name@GOTPCREL'  (asm/code.c ElfGotName) */
@@ -1059,6 +1068,14 @@ void pasm_compile (CmmItemSect * decl_list, string output_file_name, string syst
    string base = output_file_name;
    if (base.length () > 4 && base.substr (base.length () - 4) == ".asm")
       base = base.substr (0, base.length () - 4);
+   pasm_compile_files (decl_list, system_dir, base + ".asm", base + ".o", base + ".lst");
+}
+
+/* the outputs by their names, "" - not written (cmm.bin -c, -S, -o, --listing): the text of the
+   assembler, the object, the listing (only with the object). pasm writes BASE.o and
+   BASE.lst: an object of another name is written beside it and renamed */
+void pasm_compile_files (CmmItemSect * decl_list, string system_dir, string asm_name, string obj_name, string lst_name)
+{
    PasmModule inst;
    if (system_dir != "") inst.system_dirs.add (system_dir);
    // (before the program: the generator takes declarations out of the list)
@@ -1069,9 +1086,24 @@ void pasm_compile (CmmItemSect * decl_list, string output_file_name, string syst
                inst.lib_main_classes.add (string (cls->style == structStyle ? "struct " : "class ") + cls->item_name);
    inst.program (decl_list);
    if (cmm_lib_uses != "") inst.lib_uses_write (cmm_lib_uses);
+   cmm_time ("g-program");
    inst.emit_eh_frame ();
-   inst.store_text (base + ".asm");
-   inst.assemble (base);
+   cmm_time ("g-eh-frame");
+   if (asm_name != "")
+   {
+      inst.store_text (asm_name);
+      cmm_time ("g-asm-text");
+   }
+   if (obj_name != "")
+   {
+      bool plain = obj_name.length () > 2 && obj_name.substr (obj_name.length () - 2) == ".o";
+      string base = plain ? obj_name.substr (0, obj_name.length () - 2) : obj_name + ".cmm-tmp";
+      inst.assemble (base, lst_name != "");
+      if (! plain && rename ((base + ".o").c_str (), obj_name.c_str ()) != 0) error ("Cannot write " + obj_name);
+      if (lst_name != "" && lst_name != base + ".lst" && rename ((base + ".lst").c_str (), lst_name.c_str ()) != 0)
+         error ("Cannot write " + lst_name);
+      cmm_time ("g-assemble");
+   }
 }
 
 /* seznam instrukci pro dalsi vystupy (AsmListPrinter, instr-list.h) */

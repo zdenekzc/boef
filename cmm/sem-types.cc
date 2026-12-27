@@ -143,11 +143,27 @@ static SemType * sem_decl_type (CmmDecl * d, SemKind kind)
    return t;
 }
 
+/* how many times a declaration of a class was replaced by its definition: a type made through
+   such a step is not remembered for its node (sem_of) - the declaration of a nested class in
+   the pattern of a template is pointed to the class of each instance in turn (full_class,
+   comp-tpl.cc) */
+static long sem_forwarded = 0;
+
 SemType * sem_class (CmmDecl * cls)
 {
    if (cls != nullptr)
       if (CmmClass * c = cls->toClass ())
-         if (c->full_class != nullptr) cls = c->full_class;   // dopredna deklarace => definice
+      {
+         // a class that is only declared => its definition (as complete_class; a class with a
+         // body is itself - an explicit specialization has the pattern in full_class)
+         int guard = 0;
+         while (c->members == nullptr && c->full_class != nullptr && guard ++ < 100)
+         {
+            c = c->full_class;
+            sem_forwarded ++;
+         }
+         cls = c;
+      }
    return sem_decl_type (cls, SEM_CLASS);
 }
 
@@ -229,7 +245,9 @@ static SemType * sem_of_depth (CmmType * type, int depth)
       return sem_reference_to (sem_of_depth (r->type_from, depth + 1));
    if (CmmPointerDeclarator * p = type->toPointerDeclarator ())
    {
-      SemType * t = sem_pointer_to (sem_of_depth (p->type_from, depth + 1));
+      // (a declarator that has no type yet, while its declaration is read: a pointer all the same)
+      SemType * to = sem_of_depth (p->type_from, depth + 1);
+      SemType * t = sem_pointer_to (to != nullptr ? to : sem_unknown ("none"));
       if (t != nullptr && p->cv_spec != nullptr) t = sem_qualified (t, p->cv_spec->cv_const, p->cv_spec->cv_volatile);
       return t;
    }
@@ -279,9 +297,46 @@ static SemType * sem_of_depth (CmmType * type, int depth)
    return sem_unknown (kind_to_str (type->kind));
 }
 
+/* The type of a node is remembered (docs/sem-types-plan.md step 1), so that the questions about
+   types can go through sem_of without computing it again: a table node => type.
+   Remembered only when nothing can change it later:
+   - no SEM_NAMED and no SEM_UNKNOWN inside (a name that is bound later, a parameter of a template),
+   - no array of an unknown count (the value of the limit may be computed later),
+   - a class only with its body: the type of a class that is only declared is replaced by the
+     type of its definition when the definition is read (sem_class, full_class),
+   - no step from a declaration of a class to its definition on the way (sem_forwarded). */
+static Dictionary <CmmType *, SemType *> sem_nodes;
+
+static bool sem_final (SemType * t, int depth)
+{
+   if (t == nullptr || depth > 50) return false;
+   switch (t->kind)
+   {
+      case SEM_UNKNOWN: case SEM_NAMED: return false;
+      case SEM_POINTER: case SEM_REFERENCE: return sem_final (t->of, depth + 1);
+      case SEM_ARRAY: return t->count >= 0 && sem_final (t->of, depth + 1);
+      case SEM_FUNCTION:
+         if (t->of != nullptr && ! sem_final (t->of, depth + 1)) return false;
+         for (int i = 0; i < t->params.size (); i ++)
+            if (! sem_final (t->params.get (i), depth + 1)) return false;
+         return true;
+      case SEM_CLASS:
+      {
+         CmmClass * c = t->decl != nullptr ? t->decl->toClass () : nullptr;
+         return c != nullptr && c->members != nullptr;
+      }
+      default: return true;
+   }
+}
+
 SemType * sem_of (CmmType * type)
 {
-   return sem_of_depth (type, 0);
+   if (type == nullptr) return nullptr;
+   if (sem_nodes.contains (type)) return sem_nodes.get (type);
+   long forwarded = sem_forwarded;
+   SemType * t = sem_of_depth (type, 0);
+   if (forwarded == sem_forwarded && sem_final (t, 0)) sem_nodes.store (type, t);
+   return t;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -371,78 +426,119 @@ bool sem_real (SemType * t)
 
 /* ---------------------------------------------------------------------- */
 
-/* typ parametru podle Itanium C++ ABI (--mangle=itanium, varianta a) planu): bez substituci S_
-   (jmeno je jednoznacne i bez nich), trida jmenem instance (Box_int) */
-static string sem_itanium_depth (SemType * t, int depth)
+/* The type of a target or of a value for the check: its SemType (docs/sem-types-plan.md step 2;
+   it was the text code of ov_code - Pc, i, the name of a class - and a class named PlainBase
+   was a pointer) without the reference, without const and volatile at every level, an array
+   as a pointer to its element. As the codes did: long double is double, wchar_t is int. */
+static SemType * sem_plain_depth (SemType * t, int depth)
 {
-   if (t == nullptr || depth > 50) return "v";
-   string cv = string (t->is_const ? "K" : "") + (t->is_volatile ? "V" : "");
-   string u = t->is_unsigned ? "u" : "";
-   string base;
+   if (t == nullptr || depth > 50) return t;
+   if (t->unqual != nullptr) t = t->unqual;
    switch (t->kind)
    {
-      case SEM_VOID: base = "v"; break;
-      case SEM_BOOL: base = "b"; break;
-      case SEM_CHAR: base = t->is_unsigned ? "h" : "c"; break;
-      case SEM_WCHAR: base = "w"; break;
-      case SEM_SHORT: base = t->is_unsigned ? "t" : "s"; break;
-      case SEM_INT: base = t->is_unsigned ? "j" : "i"; break;
-      case SEM_LONG: base = t->is_unsigned ? "m" : "l"; break;
-      case SEM_LLONG: base = t->is_unsigned ? "y" : "x"; break;
-      case SEM_FLOAT: base = "f"; break;
-      case SEM_DOUBLE: base = "d"; break;
-      case SEM_LDOUBLE: base = "e"; break;
-      case SEM_POINTER: base = "P" + sem_itanium_depth (t->of, depth + 1); break;
-      case SEM_REFERENCE: base = "R" + sem_itanium_depth (t->of, depth + 1); break;
-      case SEM_ARRAY: base = "P" + sem_itanium_depth (t->of, depth + 1); break;   // parametr pole = ukazatel
-      case SEM_FUNCTION:
-      {
-         base = "F" + sem_itanium_depth (t->of, depth + 1);
-         for (int i = 0; i < t->params.size (); i++) base = base + sem_itanium_depth (t->params.get (i), depth + 1);
-         if (t->dots) base = base + "z";
-         if (t->params.size () == 0 && ! t->dots) base = base + "v";
-         base = base + "E";
-         break;
-      }
-      default:
-         base = IntToStr ((int) t->name.length ()) + t->name;   // trida, vycet, jmeno
+      case SEM_REFERENCE: return sem_plain_depth (t->of, depth + 1);
+      case SEM_POINTER: case SEM_ARRAY: return sem_pointer_to (sem_plain_depth (t->of, depth + 1));
+      case SEM_LDOUBLE: return sem_basic (SEM_DOUBLE, false);
+      case SEM_WCHAR: return sem_basic (SEM_INT, false);
+      default: return t;
    }
-   return cv + base;
 }
 
-string sem_itanium (SemType * t)
+SemType * sem_plain (CmmType * t)
 {
-   return sem_itanium_depth (t, 0);
+   return sem_plain_depth (sem_of (t), 0);
 }
 
-/* parametry funkce (bez horniho const hodnoty - jako Itanium); f () => v, ... => z */
-string sem_itanium_params (CmmSimpleDecl * d)
+/* the type in a message: int, unsigned char, Box *, int * * (the texts the codes of types had in the messages) */
+string sem_plain_text (SemType * t)
 {
-   string r = "";
-   int n = 0;
-   bool dots = false;
-   CmmItemSect * params = params_of (d);
-   if (params != nullptr)
-      for (CmmItem * p = params->first; p != nullptr; p = p->next)
-      {
-         if (p->toDotsParam () != nullptr) { dots = true; continue; }
-         if (CmmSimpleDecl * s = p->toSimpleDecl ())
-         {
-            if (is_void_param (s)) continue;
-            SemType * t = sem_of (s->item_type != nullptr ? s->item_type : s->type_spec);
-            if (t != nullptr && t->kind == SEM_ARRAY) t = sem_pointer_to (t->of);
-            if (t != nullptr && t->kind == SEM_FUNCTION) t = sem_pointer_to (t);
-            if (t != nullptr && t->unqual != nullptr && t->kind != SEM_REFERENCE) t = t->unqual;   // const int x => i
-            r = r + sem_itanium (t);
-            n ++;
-         }
-      }
-   if (dots) r = r + "z";
-   if (n == 0 && ! dots) r = "v";
-   return r;
+   string stars = "";
+   for (int guard = 0; t != nullptr && t->kind == SEM_POINTER && guard < 50; guard ++) { stars += " *"; t = t->of; }
+   if (t == nullptr) return "void" + stars;
+   string u = t->is_unsigned ? "unsigned " : "";
+   string name = t->name;
+   switch (t->kind)
+   {
+      case SEM_VOID: name = "void"; break;
+      case SEM_BOOL: name = "bool"; break;
+      case SEM_CHAR: name = u + "char"; break;
+      case SEM_SHORT: name = u + "short"; break;
+      case SEM_INT: name = u + "int"; break;
+      case SEM_LONG: name = u + "long"; break;
+      case SEM_LLONG: name = u + "long long"; break;
+      case SEM_FLOAT: name = "float"; break;
+      case SEM_DOUBLE: name = "double"; break;
+      default: break;
+   }
+   return name + stars;
 }
 
-/* CMM_CHECK_TYPES=1: typy vyrazu z parseru proti pruchodu resolve_types (prechod na typy
+/* a class with its body, a number, a pointer to them: nothing read later changes the type */
+bool sem_settled (SemType * t)
+{
+   for (int guard = 0; t != nullptr && t->kind == SEM_POINTER && guard < 50; guard ++) t = t->of;
+   if (t == nullptr) return true;
+   if (t->kind == SEM_UNKNOWN || t->kind == SEM_NAMED || t->kind == SEM_FUNCTION) return false;
+   if (t->kind == SEM_CLASS)
+   {
+      CmmClass * c = t->decl != nullptr ? t->decl->toClass () : nullptr;
+      return c != nullptr && c->members != nullptr;
+   }
+   return true;
+}
+
+/* the same type; two types that are not settled (a class that is only declared, a name
+   without a declaration) are the same by their texts, as the codes were */
+bool sem_same (SemType * a, SemType * b)
+{
+   if (a == b) return true;
+   if (a == nullptr || b == nullptr) return false;
+   if (sem_settled (a) && sem_settled (b)) return false;
+   return sem_plain_text (a) == sem_plain_text (b);
+}
+
+/* ---------------------------------------------------------------------- */
+
+/* The text code of a type (docs/sem-types-plan.md step 4): i int, l long, x long long, s short,
+   c char, b bool, f float, d double, e long double, v void, u... unsigned, P a pointer (an array too),
+   R a reference (with_ref), S the text of the compiler, E... an enumeration, otherwise the
+   name of the class. The one place that writes the code: it is a part of the simple names of
+   overloaded functions (f__d) and of the conversion operators (operator_conv_Pc), and the key
+   that pairs a definition with its declaration. const and volatile are not in it. */
+string sem_code (SemType * t, bool with_ref)
+{
+   string prefix = "";
+   for (int guard = 0; t != nullptr && guard < 100; guard ++)
+   {
+      if (t->kind == SEM_REFERENCE) { if (with_ref) prefix += "R"; t = t->of; }
+      else if (t->kind == SEM_POINTER || t->kind == SEM_ARRAY) { prefix += "P"; t = t->of; }
+      else break;
+   }
+   if (t == nullptr) return prefix + "v";
+   string u = t->is_unsigned ? "u" : "";
+   switch (t->kind)
+   {
+      case SEM_BOOL: return prefix + "b";
+      case SEM_CHAR: return prefix + u + "c";
+      case SEM_SHORT: return prefix + u + "s";
+      case SEM_INT: case SEM_WCHAR: return prefix + u + "i";
+      case SEM_LONG: return prefix + u + "l";
+      case SEM_LLONG: return prefix + u + "x";
+      case SEM_FLOAT: return prefix + "f";
+      case SEM_DOUBLE: return prefix + "d";
+      case SEM_LDOUBLE: return prefix + "e";   // (the walk of the nodes wrote l, the code of long)
+      case SEM_CLASS:
+         if (t->decl != nullptr && t->decl->toClass () != nullptr) return prefix + t->decl->toClass ()->item_name;
+         return prefix + t->name;
+      case SEM_ENUM:
+         if (t->decl != nullptr && t->decl->toEnum () != nullptr) return prefix + "E" + t->decl->toEnum ()->item_name;
+         return prefix + "E" + t->name;
+      case SEM_NAMED: return prefix + (t->name == "string" ? string ("S") : t->name);
+      default: return prefix + "v";   // void, a function, a type that is not known
+   }
+}
+
+/* --check-types: typy vyrazu z parseru proti pruchodu resolve_types (prechod na typy
    v hoocich parseru, bod 7 planu). Vypise rozdily na stderr, vraci jejich pocet. */
 
 class SemTypeSnapshot : public TreeIfc

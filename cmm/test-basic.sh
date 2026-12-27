@@ -13,6 +13,7 @@
 
 cd "$(dirname "$0")" || exit 2
 CMM=${CMM:-./cmm.bin}   # CMM=../_build/self/s1/cmm-self.bin - samoprelozeny cmm (cmm-self.sh)
+CMM="$CMM ${CMM_FLAGS:-}"   # CMM_FLAGS: options added to every call of cmm (CMM_FLAGS=--wide-int)
 OUT=../_build/test/${TEST_PREFIX}basic
 mkdir -p $OUT
 

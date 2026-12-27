@@ -35,7 +35,7 @@ QT_DEFS="-D _REENTRANT -D QT_NO_USING_NAMESPACE -D QT_MOC_COMPAT -D QT_NO_DEBUG 
 QT_INC="-isystem $OUT/include -isystem $OUT/include/QtCore -isystem $OUT/include/QtGui -isystem $OUT/x11inc"   # (library headers: inline functions on demand)
 MOC_INC="-I $OUT/include -I $OUT/include/QtCore -I $OUT/include/QtGui"
 INC="-I $TOP/qedit -I $TOP/qview -I $TOP/utils -I $TOP/gram -I $TOP/cmm -I $TOP/cminirt"
-CMM="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_INC $STD $QT_DEFS $INC $D_CMM"   # (before /usr/include: Qt 4.8 of the system is there)
+CMM="$CMM_BIN --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_INC $STD $QT_DEFS $INC $D_CMM"   # (before /usr/include: Qt 4.8 of the system is there)
 
 fail=0
 echo "1. cmm (Qt 4.4.3 of _build/qt4-x11, the real libstdc++)"

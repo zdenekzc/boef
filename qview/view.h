@@ -280,12 +280,12 @@ public slots:
 
     void runImport ();
     void runBasic ();
+    void runBasicProcess (bool wait = false);
     void runCode ();
     void runCmm ();
     void runCmmToPy ();
     void runCmmToC ();
     void runLlvmIR ();
-    void runAsmJit ();
     void runNasm ();
 
     void runGrammar ();

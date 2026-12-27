@@ -16,6 +16,7 @@
 #   sh build-cmm-real.sh            all steps
 #   HOST_GXX=1 sh build-cmm-real.sh the header directories, the predefined macros and the link by g++
 #   REUSE=1 sh build-cmm-real.sh    objects of cmm newer than their source and cmm.bin are kept
+#   CMM_FLAGS=-fone-class sh build-cmm-real.sh   options added to every call of cmm for the sources of the program
 #   QVIEW=./qview-cmm-real.bin sh test-qview.sh    the scenarios of qview with it
 # Results in ../_build/qview-real; exit code 0 = linked.
 
@@ -31,16 +32,10 @@ ln -sfn /usr/include/X11 $B/x11/inc/X11   # <X11/Xlib.h> for cmm without the who
 
 SOURCES="view-main view edit tree prop info opt colorbutton toolbutton code-utils code-tree code-comp code-import qt-import area files"
 MOC_HEADERS="view edit tree prop info area files"
-CMM_LIB="cmm_lexer.cpp cmm_parser.cpp cmm_data.cpp cmm_product.cpp cmm_decl.cc comp.cc comp-passes.cc comp-lower.cc cmm-classes.cc
- lower-lifetime.cc cmm-passes.cc sem-types.cc type-rules.cc c2cpp.cc cpp-common.cc cpp-lib.cc
- c2py.cc qt-comp.cc c2py-qt.cc instr-asm.cc instr-asm-data.cc instr-asm-stat.cc instr-asm-class.cc instr-pasm.cc
- cminirt-host.cc basic.cc basic-expr.cc basic-ffi.cc dump.cc cmm-front.cc cmm-app.cc"
+CMM_LIB="$(grep -v '^#' $TOP/cmm/compiler-sources.txt | tr '\n' ' ') cminirt-host.cc"   # the sources of the compiler ../cmm
 # the sources of ../cmm (CMM_LIB) that cmm compiles itself, by name without the suffix; the others
 # (none now) are compiled by g++ (CMM_OWN="" gives all of them back to g++)
-CMM_OWN=${CMM_OWN-"cmm_lexer cmm_parser cmm_data cmm_product cmm_decl comp comp-passes comp-lower cmm-classes lower-lifetime
- cmm-passes sem-types type-rules c2cpp cpp-common cpp-lib c2py qt-comp
- c2py-qt instr-asm instr-asm-data instr-asm-stat instr-asm-class instr-pasm
- cminirt-host basic basic-expr basic-ffi dump cmm-front cmm-app"}
+CMM_OWN=${CMM_OWN-"$(echo $CMM_LIB | sed 's/\.cpp//g; s/\.cc//g')"}
 UTILS="conv str inf textio envio"
 MODULES="Qt5Core Qt5Gui Qt5Widgets Qt5UiTools x11"
 DEFS="USE_QT5 USE_CMM USE_XLIB USE_AREA USE_FILES USE_QT_IMPORT USE_LAMBDA"
@@ -65,7 +60,7 @@ for d in $DEFS; do D_GCC="$D_GCC -D$d"; D_CMM="$D_CMM -D $d"; done
 QT_CMM=""
 for d in $(pkg-config --cflags-only-I $MODULES | sed 's/-I//g'); do QT_CMM="$QT_CMM -isystem $d"; done
 INC="-I $TOP/qview -I $TOP/utils -I $TOP/gram -I $TOP/cmm -I $TOP/cminirt"
-CMM="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_CMM $STD $INC -I $B/x11/inc $D_CMM"
+CMM="$CMM_BIN ${CMM_FLAGS:-} --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_CMM $STD $INC -I $B/x11/inc $D_CMM"
 GXX="g++ -g -w -fPIC $INC $(pkg-config --cflags $MODULES) $D_GCC"
 MOC=$MOC_BIN
 
@@ -110,7 +105,7 @@ ASM_LIBS="$TOP/asm/libpasm.a"
 if [ -z "$ASM_GCC" ]
 then
    ASM_LIBS=""
-   CMM_C="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $STD"
+   CMM_C="$CMM_BIN --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $STD"
    asm_library ()   # directory, pattern of the global symbols ("" = all), sources
    {
       dir=$1; keep=$2; shift 2

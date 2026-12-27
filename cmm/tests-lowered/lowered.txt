@@ -16,26 +16,22 @@ public :
    {
       {
          Num cm_t7 (v + o.v);
-         {
-            __return_value = cm_t7;
-            __destroy (cm_t7);
-            return __return_value;
-         }
+         return cm_t7;
       }
    }
 };
 
-int twice (int x)
+int _Z5twicei (int x)
 {
    return 2 * x;
 }
 
-double twice__d (double x)
+double _Z5twiced (double x)
 {
    return 2 * x;
 }
 
-Num make (bool c)
+Num _Z4makeb (bool c)
 {
    Num a (1);
    Num b (2);
@@ -55,8 +51,8 @@ Num make (bool c)
 
 int main ()
 {
-   Num s = make (true);
-   printf ("%d", s.v), printf (" "), printf ("%d", twice (3)), printf (" "), printf ("%g", twice__d (1.5)), printf ("\n");
+   Num s = _Z4makeb (true);
+   printf ("%d", s.v), printf (" "), printf ("%d", _Z5twicei (3)), printf (" "), printf ("%g", _Z5twiced (1.5)), printf ("\n");
    {
       int cm_ret1 = 0;
       __destroy (s);

@@ -2699,5 +2699,5 @@ void FirstPass (void)
    while (! SourceEof ()) CompileLine ();
    CloseSource ();
 
-   CheckTree (DispUsr);
+   CheckTree (UsrTree ());
 }

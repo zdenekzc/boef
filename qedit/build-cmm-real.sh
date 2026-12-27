@@ -15,6 +15,7 @@
 # docs/gcc-in-qview-build.md.
 #   sh build-cmm-real.sh        all steps
 #   REUSE=1 sh build-cmm-real.sh   objects newer than their source and cmm.bin are kept
+#   CMM_FLAGS=-fone-class sh build-cmm-real.sh   options added to every call of cmm for the sources of the program
 # Results in ../_build/qedit-real; exit code 0 = linked.
 
 cd "$(dirname "$0")" || exit 2
@@ -52,7 +53,7 @@ for d in $DEFS; do D_GCC="$D_GCC -D$d"; D_CMM="$D_CMM -D $d"; done
 QT_CMM=""
 for d in $(pkg-config --cflags-only-I $MODULES | sed 's/-I//g'); do QT_CMM="$QT_CMM -isystem $d"; done
 INC="-I $TOP/qedit -I $TOP/qview -I $TOP/utils -I $TOP/gram -I $TOP/cmm -I $TOP/cminirt"
-CMM="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_CMM $STD $INC $D_CMM"
+CMM="$CMM_BIN ${CMM_FLAGS:-} --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_CMM $STD $INC $D_CMM"
 GXX="g++ -g -w -fPIC -std=gnu++17 $INC $(pkg-config --cflags $MODULES) $D_GCC"
 MOC=$(pkg-config Qt5Core --variable host_bins)/moc
 [ "$QT" != 4 ] || MOC=$(pkg-config QtCore --variable moc_location)

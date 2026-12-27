@@ -16,10 +16,10 @@ result ()   # nazev, linkovani, ocekavany vystup
    ok=$((ok+1))
 }
 # weak: metody instanci trid (Sequence <int>); tif: instance funkcnich sablon z tif.h (bod 7.20,
-# radky F), tif-itanium: i pretizene vzory (pick) - jmena nezavisi na poradi
-for set in weak tif tif-itanium
+# radky F), i pretizene vzory (pick) - jmena podle Itanium ABI nezavisi na poradi
+for set in weak tif
 do
-   base=${set%-itanium}; mopt=""; [ $set = tif-itanium ] && mopt="--mangle=itanium"
+   base=$set; mopt=""
    for g in pasm
    do
       n=$set-$g
@@ -34,8 +34,8 @@ do
          objs="$objs $OUT/$n-$f.o"
       done
       # jednotky nemaji tela instanci (jen zaverecny krok)
-      if nm $OUT/$n-a.o 2>/dev/null | grep -q " [Tt] \(Sequence_int_add\|tsq_int\)$"; then echo "  $n: telo instance v jednotce"; fail=$((fail+1)); fi
-      [ $set = tif-itanium ] && ! grep -q "^F.*pick" $ti && { echo "  $n: pick neni v .ti"; fail=$((fail+1)); }
+      if nm $OUT/$n-a.o 2>/dev/null | grep -q " [TtWw] \(_ZN8SequenceIiE3addERKi\|_Z7tsq_inti\)$"; then echo "  $n: telo instance v jednotce"; fail=$((fail+1)); fi
+      [ $set = tif ] && ! grep -q "^F.*pick" $ti && { echo "  $n: pick neni v .ti"; fail=$((fail+1)); }
       ld="gcc -no-pie"
       result ti-$n "$ld $objs $R/cminirt.c -I $R -o $OUT/ti-$n -lm" tests-weak/$base.txt
    done

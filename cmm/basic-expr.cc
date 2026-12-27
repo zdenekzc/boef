@@ -16,7 +16,7 @@
 #include <cstdint>
 using namespace std;
 
-void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny CMM_LOAD (Qt)
+void * asm_extern_symbol (string name);                 // instr-asm.cc: cminirt, libc, knihovny --load (Qt)
 
 OPEN_NAMESPACE
 
@@ -58,6 +58,7 @@ char * Basic::addr_of (CmmExpr * e)
       if (CppNode * plan = cpp_plan_of (e))
          return (char *) cpp_exec (plan, nullptr, true);   // objekt, reference (T & f ()): adresa
    if (kind == subexprExpr) return addr_of (e->toSubexprExpr ()->param);
+   if (kind == globalName && e->toGlobalName ()->inner_name != nullptr) return addr_of (e->toGlobalName ()->inner_name);   // ::x
    if (kind == simpleName && e->item_decl != nullptr && is_field (e->item_decl))
       return field_addr (e->item_decl->toSimpleDecl (), this_obj);   // polozka v metode (this)
    if (kind == simpleName || kind == compoundName)
@@ -222,7 +223,7 @@ value_t Basic::eval (CmmExpr * e)
       {
          CmmDecl * decl = e->item_decl;
          if (decl != nullptr && is_field (decl))
-            return load (addr_of (e), decl->toSimpleDecl ()->item_type);   // polozka v metode
+            return load_lv (addr_of (e), decl->toSimpleDecl ()->item_type, e);   // polozka v metode
          if (decl != nullptr)
             if (CmmEnumItem * en = decl->toEnumItem ())
             {
@@ -256,6 +257,16 @@ value_t Basic::eval (CmmExpr * e)
 
       case subexprExpr:
          return eval (e->toSubexprExpr ()->param);
+
+      case globalName:   // ::x - the inner name is bound to the global x (on_base_name)
+         if (e->toGlobalName ()->inner_name != nullptr) return eval (e->toGlobalName ()->inner_name);
+         break;
+
+      case templateName:   // f <T> as a value - the address of an instance of a function template (as instr-asm.cc)
+         if (e->toTemplateName ()->left != nullptr && e->item_decl != nullptr && e->item_decl->template_decl == nullptr &&
+             e->toTemplateName ()->left->item_decl == e->item_decl && e->item_decl->toSimpleDecl () != nullptr)
+            return eval (e->toTemplateName ()->left);
+         break;
 
       case castExpr:
       {
@@ -359,7 +370,7 @@ value_t Basic::eval (CmmExpr * e)
       case ptrFieldExpr:
       {
          CmmSimpleDecl * field = access_field (e->toAccessExpr ());
-         return load (addr_of (e), field->item_type);
+         return load_lv (addr_of (e), field->item_type, e);
       }
 
       case newExpr:
@@ -458,19 +469,22 @@ value_t Basic::eval_assign (CmmBinaryExpr * b)
       type = type->toReferenceDeclarator ()->type_from;   // f () = x pro T & f () (operator []): objekt, ne reference
    char * a = addr_of (b->left);
    value_t v = eval (b->right);
-   if (kind == assignExpr && owns_value (type))
+   CmmClass * acls = type != nullptr && is_object_type (type) && ! is_pointer_type (type) ? class_of_type (type) : nullptr;
+   // (also a plain object with padding at its end: a derived class may have members there)
+   if (kind == assignExpr && (owns_value (type) || (acls != nullptr && ! is_cpp_class (acls) &&
+       (class_needs_assign (acls) || has_vptr (acls) || c_class_data_end (acls) < c_class_size (acls)))))
    {
-      // objekt s vlastni kopii: stara hodnota se uvolni, docasna se presune
+      // a = b with objects as C++ (assign_object): an operator = of the class or of a part
       assign_value (a, (char *) v, type);
       return load (a, type);
    }
    if (kind != assignExpr && (is_real_type (type) || is_real_type (type_of (b->right))))
    {
       // x += 1.5; i *= 2.5 (vypocet v double, vysledek podle typu x)
-      value_t r = real_arith (kind, to_double (load (a, type), type), to_double (v, type_of (b->right)), type);
-      if (is_real_type (type)) store (a, type, r);
-      else store (a, type, (value_t) v2d (r));
-      return load (a, type);
+      value_t r = real_arith (kind, to_double (load_lv (a, type, b->left), type), to_double (v, type_of (b->right)), type);
+      if (is_real_type (type)) store_lv (a, type, r, b->left);
+      else store_lv (a, type, (value_t) v2d (r), b->left);
+      return load_lv (a, type, b->left);
    }
    if (kind == assignExpr) v = convert (v, type_of (b->right), type);
    if (kind != assignExpr)
@@ -478,10 +492,10 @@ value_t Basic::eval_assign (CmmBinaryExpr * b)
       // p += n, p -= n: krok podle velikosti prvku
       if ((kind == addAssignExpr || kind == subAssignExpr) && ptr_size (b->left) > 0)
          v *= ptr_size (b->left);
-      v = arith (kind, load (a, type), v, type, type_of (b->right), type);
+      v = arith (kind, load_lv (a, type, b->left), v, type, type_of (b->right), type);
    }
-   store (a, type, v);
-   return load (a, type);
+   store_lv (a, type, v, b->left);
+   return load_lv (a, type, b->left);
 }
 
 value_t Basic::eval_inc_dec (CmmExpr * e)
@@ -493,14 +507,14 @@ value_t Basic::eval_inc_dec (CmmExpr * e)
    char * a = addr_of (p);
    if (is_real_type (p->item_type))
    {
-      value_t old = load (a, p->item_type);
-      store (a, p->item_type, d2v (v2d (old) + (inc ? 1 : -1)));
-      return post ? old : load (a, p->item_type);
+      value_t old = load_lv (a, p->item_type, p);
+      store_lv (a, p->item_type, d2v (v2d (old) + (inc ? 1 : -1)), p);
+      return post ? old : load_lv (a, p->item_type, p);
    }
    value_t step = is_pointer_type (p->item_type) ? ptr_size (p) : 1;
-   value_t old = load (a, p->item_type);
-   store (a, p->item_type, inc ? old + step : old - step);
-   return post ? old : load (a, p->item_type);
+   value_t old = load_lv (a, p->item_type, p);
+   store_lv (a, p->item_type, inc ? old + step : old - step, p);
+   return post ? old : load_lv (a, p->item_type, p);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -622,8 +636,7 @@ value_t Basic::eval_call (CmmCallExpr * call)
    {
       // (*f) (x) je totez co f (x)
       CmmExpr * fp = left;
-      while (fp->kind == subexprExpr || fp->kind == derefExpr)
-         fp = fp->kind == subexprExpr ? fp->toSubexprExpr ()->param : fp->toDerefExpr ()->param;
+      fp = called_pointer (fp);
       value_t p = eval (fp);
       if (method_values.contains ((CmmSimpleDecl *) p))
       {

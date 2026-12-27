@@ -16,4 +16,6 @@ lamp (250)
 chair (1200) [sale]
 big 1000 ok
 1 0 1 0
+if found
+switch 6
 O.K.

@@ -1,0 +1,11 @@
+session first, 5
+hello nobody
+size 2
+filled 4
+hello child
+size 1
+filled 0
+bye child
+bye first box
+n = 6, run = 10
+end of first

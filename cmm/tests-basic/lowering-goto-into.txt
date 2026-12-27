@@ -1,0 +1,7 @@
+make 4
+in the block
+drop 4
+before
+make 4
+in the block
+drop 4

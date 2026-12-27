@@ -1,5 +1,5 @@
 /* lib/cmm-containers.h - Sequence <T> a Dictionary <K, V> jako bezne sablony trid C--
-   (vzdy od 2026-12-03; s --plain-string i string, cmm-string.h).  Sablony rozvine cmm-classes.cc tpl_expand (predehra -
+   (vzdy od 2026-12-03; string: cmm-string-rc.h).  Sablony rozvine cmm-classes.cc tpl_expand (predehra -
    tato hlavicka se do vystupu nevypise, instance Sequence_int se vlozi do hlavniho
    souboru); obycejne funkce zde prelozi parser jako kazdou hlavicku.
 
@@ -60,10 +60,8 @@ template <class T> T * cm_member_at (const void * obj, T * offset)
 #if defined (__CMM_REAL_STD__)
 /* the real libstdc++ (cmm.bin -imacros ... --lib-headers): string is std::string of the header
    <string> that the source includes itself - no class of C-- and nothing of this file */
-#elif defined (__CMM_RC_STRING__)   /* string jako trida nad cm_string (lib/cmm-string-rc.h) */
+#else   /* string: a class over cm_string of the runtime (lib/cmm-string-rc.h) */
 #include "cmm-string-rc.h"
-#else   /* --plain-string: string s vlastnim polem znaku (lib/cmm-string.h) */
-#include "cmm-string.h"
 #endif
 
 #ifndef __CMM_REAL_STD__

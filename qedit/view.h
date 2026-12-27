@@ -279,7 +279,6 @@ public slots:
     void runCmmToPy ();
     void runCmmToC ();
     void runLlvmIR ();
-    void runAsmJit ();
     void runNasm ();
 
     void runGrammar ();

@@ -18,7 +18,7 @@ private:
    Sequence <string> extern_order;
    Sequence <int> public_order;
    Dictionary <int, bool> is_public;
-   Dictionary <int, bool> weak;                     // slabe symboly (--weak-instances)
+   Dictionary <int, bool> weak;                     // weak symbols (instances of templates)
    int sym_count;
 
    int pro;                                  // stav prologu: 0 zacatek, 1 push rbp, 2 mov rbp, rsp
@@ -42,7 +42,7 @@ public:
    void store_text (string file_name);
    void lib_uses_write (string file_name);
    Sequence <string> lib_main_classes;   // classes defined in the main file: "class Name" (--lib-uses)
-   void assemble (string base);
+   void assemble (string base, bool listing = true);
 
 private:   void cfi (int kind, int reg, long long value);
 
@@ -130,7 +130,7 @@ protected:   void a_symbol (int label, string name, bool function) override;
    void a_op_mi (AsmBinOp op, Memory & m, long long v) override;
    void a_imul_rri (int d, int s, long long v) override;   void a_neg (int r) override;   void a_not (int r) override;   void a_test_rr (int x, int y) override;
    void a_setcc (AsmCond cc, int r) override;
-   void a_shift_ri (bool left, int r, int n) override;   void a_shift_rcl (bool left, int r) override;   void a_cqo () override;   void a_idiv (int r) override;   void a_div (int r) override;   void a_shr_ri (int r, int n) override;   void a_shr_rcl (int r) override;   void a_movsx8 (int r) override;   void a_push (int r) override;   void a_pop (int r) override;   void a_leave () override;   void a_ret () override;   void a_call_label (int label) override;   void a_call_extern (string name) override;   void a_call_r (int r) override;   void a_lea_extern (int r, string name) override;   void a_got_extern (int r, string name) override;
+   void a_shift_ri (bool left, int r, int n) override;   void a_shift_rcl (bool left, int r) override;   void a_cqo () override;   void a_idiv (int r) override;   void a_div (int r) override;   void a_shr_ri (int r, int n) override;   void a_shr_rcl (int r) override;   void a_movsx8 (int r) override;   void a_push (int r) override;   void a_pop (int r) override;   void a_leave () override;   void a_ret () override;   void a_call_label (int label) override;   void a_call_extern (string name) override;   void a_call_r (int r) override;   void a_lea_extern (int r, string name) override;   void a_got_extern (int r, string name) override;   void a_lea_static (int r, int label) override;
    void a_data_begin (int label, bool global) override;
    void a_data_q (long long v) override;   void a_data_q_label (int label) override;   void a_data_q_label_off (int label, long offset) override;   void a_data_q_extern (string name) override;   void a_data_b (long long v) override;
    void a_data_string (string text) override;

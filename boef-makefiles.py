@@ -386,6 +386,14 @@ def print_makefiles (base_dir) :
 
 # ---------------------------- source modules -----------------------------
 
+# zdroje prekladace: cmm/compiler-sources.txt, jeden seznam pro vsechny preklady
+# (bez cmm_main.cc a cminirt-host.cc)
+def cmm_sources (base_dir) :
+    f = open (os.path.join (base_dir, "cmm", "compiler-sources.txt"), "r")
+    result = [ line.strip () for line in f if line.strip () != "" and not line.startswith ("#") ]
+    f.close ()
+    return result
+
 def source_modules (base_dir) :
 
    # -- hlavni adresar: podadresare, testy --
@@ -460,16 +468,12 @@ def source_modules (base_dir) :
             "cmm_lexer.hpp", "cmm_lexer.cpp", "cmm_data.hpp", "cmm_data.cpp")
 
    d.program ("cmm.bin")
-   d.prog_source ("cmm_parser.cpp", "cmm_product.cpp", "cmm_lexer.cpp", "cmm_data.cpp")   # vygenerovane z cmm.g
+   d.prog_source (* cmm_sources (base_dir))           # cmm/compiler-sources.txt (i vygenerovane z cmm.g)
    d.prog_order ("$(BUILD)/cmm-grammar.stamp")
    # zdroje vznikaji v pravidle stamp; bez teto zavislosti make hlasi "No rule to make target"
    d.rule ("cmm_parser.cpp cmm_product.cpp cmm_lexer.cpp cmm_data.cpp", "$(BUILD)/cmm-grammar.stamp")
    # c2cpp.cc (ToCpp) neni backend: parser vypisuje sablonovym instancim (dump.cc)
-   d.prog_source ("cmm_decl.cc", "comp.cc", "comp-passes.cc", "comp-lower.cc", "cmm-classes.cc",
-                  "lower-lifetime.cc", "cmm-passes.cc", "sem-types.cc", "type-rules.cc", "c2cpp.cc", "c2py.cc",
-                  "cpp-common.cc", "cpp-lib.cc", "cmm-front.cc", "cmm-app.cc", "cmm_main.cc")
-   d.prog_source ("instr-asm.cc", "instr-asm-data.cc", "instr-asm-stat.cc", "instr-asm-class.cc",
-                  "instr-pasm.cc", "basic.cc", "basic-expr.cc", "basic-ffi.cc", "dump.cc")
+   d.prog_source ("cmm_main.cc")
    d.prog_source ("cminirt-host.cc")                  # behova knihovna cminirt (cm_host_symbol)
    d.prog_source ("$(top_srcdir)/cminirt/cminirt.c")  # cminirt.c (C, gcc)
    d.ext_library ("$(top_srcdir)/asm/libpasm.a", "$(top_srcdir)/asm", "libpasm.a")
@@ -494,9 +498,19 @@ def source_modules (base_dir) :
    d.rule ("test-libstdcxx", "cmm.bin", "sh test-libstdcxx.sh", phony = True)
    d.rule ("test-qt-headers", "cmm.bin", "sh test-qt-headers.sh", phony = True)
    d.rule ("test-lib-source", "cmm.bin", "sh test-lib-source.sh", phony = True)
+   d.rule ("test-getenv", "", "sh test-getenv.sh", phony = True)   # zadny prepinac z promennych prostredi
+   d.rule ("test-options", "cmm.bin", "sh test-options.sh", phony = True)   # -c, -S, -o, -MD, --wide-int, ...
+   # --basic bez hlavicek: symboly knihoven (--load), tovarna Qt (qt-factory.cc, qt-inline.cc)
+   d.rule ("qt-factory", "", "mkdir -p ../_build/qt5 && " +
+           "g++ -shared -fPIC -w -fkeep-inline-functions -DQT_NO_OPENGL $$(pkg-config --cflags Qt5Widgets) qt-inline.cc " +
+           "-o ../_build/qt5/libcm-qt-inline.so $$(pkg-config --libs Qt5Widgets) && " +
+           "g++ -shared -fPIC $$(pkg-config --cflags Qt5Widgets Qt5UiTools) qt-factory.cc " +
+           "-o ../_build/qt5/libcm-qt-factory.so -L../_build/qt5 -lcm-qt-inline -Wl,-rpath,'$$ORIGIN' " +
+           "$$(pkg-config --libs Qt5Widgets Qt5UiTools)", phony = True)
+   d.rule ("test-foreign", "cmm.bin", "sh test-foreign.sh", phony = True)
    # Qt 4.4.3 (../qt4-x11): the sources of the library by cmm --lib-headers (host/host.sh)
    d.rule ("test-qt4-lib", "cmm.bin", "sh test-qt4-lib.sh", phony = True)
-   d.rule ("quick", "test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers", phony = True)
+   d.rule ("quick", "test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-lib-source test-getenv test-foreign test-options", phony = True)
 
    # -- grm, code, llvm-tools: Python nastroje (neprekladaji se) --
    # temer prazdne moduly, Makefile jen kvuli make clean (mazani __pycache__)

@@ -20,7 +20,7 @@ extern "C" void cm_exc_end (int escaped);
    podle typu s (comp.cc on_simple_item) */
 typedef void __cm_auto;
 
-/* dynamic_cast <T &> u trid prevedenych na struktury (cmm-classes.cc cls_lower, --plain-classes) */
+/* dynamic_cast <T &> (it was used by the removed --plain-classes) */
 extern "C" void cm_bad_cast ();
 
 #endif

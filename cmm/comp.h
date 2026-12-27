@@ -52,12 +52,28 @@ struct CmmDeferredBody
    CmmClass * inst;                  // nejvnejsi trida (instance) - nove instance pred ni
 };
 
+/* a list of tokens (comp-token.cc): the queue of the tokens read ahead (CmmCompiler::pq), the tokens
+   given back to raw_token (rq), the tokens of a compound literal (compound_literal).
+   A token is its symbol, TokenKind, text, value, character (tokenSym), place (file, line, column)
+   and tokenTag (-1: none) */
+struct CmmTokenList
+{
+   Sequence <int> symbol; Sequence <int> kind; Sequence <string> txt; Sequence <string> val;
+   Sequence <int> sym; Sequence <int> file; Sequence <int> line; Sequence <int> col; Sequence <int> tag;
+   int size () { return symbol.size (); }
+   void clear ();
+   void add (int a_symbol, int a_kind, string a_txt, string a_val, int a_sym, int a_file, int a_line, int a_col, int a_tag);
+   void add_from (CmmTokenList & from, int k);   // the token k of another list
+   void pop ();                                  // without the last token
+};
+
 class CmmCompiler : public CmmParser
 {
 private:
    bool remember_constructor;
    bool remember_tilda;
    CmmTemplate * pending_template;   // template <...> pred deklaraci tridy (on_template_params)
+   bool owner_member_public (CmmDecl * decl);   // searchScope in an owner block
    int search_depth;                 // searchScope v bazich (cyklus)
    bool remember_destructor;
    bool remember_global;
@@ -209,12 +225,10 @@ public:
    Dictionary <CmmSimpleDecl *, bool> deferred_pending;   // telo zatim preskocene
    Sequence <CmmClass *> class_stack;   // otevrene tridy (on_open_class / on_close_class)
    int func_depth;                      // otevrene funkce (telo se cte)
-   int defer_on;                        // -1 = nezjisteno, 0 = CMM_NO_DEFER, 1 = zapnuto
    /* sablony v AST (CMM_AST_TEMPLATES=1, docs/superpowers/specs/2026-12-05-templates-ast-design.md):
       instance tridy pri Box <int> - vzor vypsany pres product (dump.cc tpl_instance_text),
       zparsovany vnorenym parserem se stejnym globalnim rozsahem */
    CmmCompiler * tpl_root;                        // vnoreny parser: hlavni parser (seznam, registr)
-   int ast_templates;                             // -1 = nezjisteno
    Dictionary <string, CmmClass *> tpl_inst;      // registr instanci (jen v tpl_root)
    Sequence <string> tpl_inst_names;              // jmena instanci v poradi vzniku
    Dictionary <string, string> tpl_inst_args;     // instance tridy => argumenty (\t) - odvozeni Box <T>
@@ -239,10 +253,16 @@ public:
    CmmClass * tpl_member_class (CmmSimpleDecl * def);
    void tpl_template_params (CmmTemplate * t, Sequence <string> & params, Sequence <string> & defaults);
    string tpl_arg_value (CmmTemplateArg * a);
+   bool tpl_arg_count_fits (CmmSimpleDecl * pattern, CmmCallExpr * call);
    CmmSimpleDecl * tpl_function_instance (CmmSimpleDecl * pattern, Sequence <string> & args, CmmItem * before);
    bool tpl_unify (CmmType * pt, CmmType * at, string at_text, Sequence <string> & params, Dictionary <string, string> & bind, CmmTemplateName * leaf);
    bool tpl_call (CmmCallExpr * call, CmmItem * top);
    bool tpl_value (CmmTemplateName * tn, CmmItem * top);
+   void tpl_value_parts (CmmBasic * node);   // f <T> as a value among the parts of a finished node (S7)
+   bool tpl_values_later = false;                    // lib_lazy_run: the values are bound after it (tpl_later_values_bind)
+   Sequence <CmmTemplateName *> tpl_later_values;
+   Sequence <CmmSimpleDecl *> tpl_later_funcs;       //   the function whose body has the value
+   void tpl_later_values_bind ();
    bool tpl_exact_plain (CmmSimpleDecl * first, CmmCallExpr * call);   // bod 7.23
    Dictionary <string, string> tpl_fn_types;   // function types of template arguments => typedef names
    string tpl_call_arg_type (CmmExpr * e, CmmType * & at);   // type of an argument (also a temporary object)
@@ -251,13 +271,21 @@ public:
    bool tpl_deduce_decl (CmmSimpleDecl * pattern, CmmTemplateName * tn, CmmFunctionDeclarator * fd, Sequence <string> & args);
    int tpl_specificity (CmmSimpleDecl * pattern);
    CmmItemSect * parse_nested_members (string text, string file_name, CmmClass * cls);
+   // comp-foreign.cc: the members of a class declared only by its name, from the linked symbols
+   CmmDecl * foreign_member (CmmScope * scope, string name, bool is_static);
+   bool foreign_class_known (string name);
+   CmmClass * foreign_shell (string name, int depth);
+   CmmDecl * foreign_name (string name);     // a name that is not declared: a class of the factory
+   bool foreign_header (string name);        // the header named as the class is read (once)
+   CmmDeclSect * parse_nested_header (string header, string file_name);
+   CmmExpr * foreign_new (CmmExpr * e);      // new X of such a class: the call of the factory
+   CmmExpr * foreign_cast (CmmNewExpr * n, CmmExpr * value);   // comp.cc (new_type_cast)
+   bool foreign_add (CmmClass * cls, string name, bool is_static, int depth);
    string tpl_spec_name;                          // jmeno sablony specializovane tridy (Info)
    CmmItem * tpl_spec_decl;                       // on_template_declaration: uplna specializace
    bool tpl_explicit_spec (CmmTemplate * t);
    bool tpl_class_specialization (CmmClass * cls);
    bool tpl_function_specialization (CmmSimpleDecl * decl, CmmDeclarator * declarator);
-   void tpl_instantiate_functions (CmmDeclSect * list);
-   void tpl_bind_values (CmmDeclSect * list);   // f <T> as a value in the bodies read later (lib_lazy_run)
    bool use_ast_templates ();
    void tpl_instantiate_class (CmmTemplateName * tn);
    string tpl_instantiate_class_args (CmmClass * pattern, Sequence <string> & args);   // jmeno instance nebo ""
@@ -320,10 +348,17 @@ public:
    void parse_deferred ();
    /* tela metod instanci sablon na pozadani (bod 7 planu, rychlost): podparser instance tridy
       obycejne metody nepreskoci jen docasne - telo se zparsuje, az na metodu ukaze nejake jmeno */
+   bool qt_signals_on = false;                              // the functions read now are signals of Qt (Q_SIGNALS: of a header)
+   bool qt_signals_pending = false;                         // ... after the next public:
+   void lib_qt_annotation ();
+   void on_member_visibility (CmmMemberVisibility * item) override;
+   bool header_parser;                                      // a nested parser that reads a header (parse_nested_header), not the text of an instance
+   bool in_instance_text () { return tpl_root != nullptr && ! header_parser; }
    bool lazy_bodies;                                        // podparser instance tridy
    Dictionary <CmmSimpleDecl *, CmmDeferredBody *> lazy_of; // (koren) telo zatim nezparsovane
    Sequence <CmmSimpleName *> lazy_names;                   // (koren) jmena ke kontrole
    int lazy_scanned;
+   int lazy_names_compact (int from);   // cmm --dcl: the names that cannot name a body read on demand are left out
    CmmClass * lazy_before;                                  // (koren) nove instance pred tuto tridu
    void parse_lazy_body (CmmDeferredBody * d);
    void tpl_parse_lazy ();                                  // po parsovani: tela pouzitych metod
@@ -437,17 +472,19 @@ public:
       driver of an application */
    void raw_token ();                          // CmmParser::getToken and the capture of the token
    // tokens given back to raw_token (read ahead and then read again, with all the changes of getToken)
-   Sequence <int> rq_symbol; Sequence <int> rq_kind; Sequence <string> rq_txt; Sequence <string> rq_val;
-   Sequence <int> rq_sym; Sequence <int> rq_file; Sequence <int> rq_line; Sequence <int> rq_col;
+   CmmTokenList rq;
    int rq_pos;
    void rq_add (int sym, TokenKind kind, string txt, char ch);   // a token made here, at the place of the current one
    void rq_add_current ();
    bool compound_literal ();                   // ( T [] ) { a, b } of C: __cm_literal_array ((T) 0, a, b)
+   void c_builtin_name ();                     // __builtin_floor of a source of C: floor
+   void lit_copy (CmmTokenList & t, int k);
+   int lit_nested (CmmTokenList & t, int k, int limit, int & type_end);
+   bool lit_emit (CmmTokenList & t, int type_end, int open, int close, int type_from = 0);
    string queryInclude (const string file_name) override;
    bool customPragma (const string name) override;
    int app_unit = 0;                           // nested parser (text of an instance): the declaration of the pattern
    int nested_app_unit = 0;                    // ... for the next parse_nested
-   Sequence <int> pq_tag;                      // tokenTag of the tokens read ahead
    Sequence <string> tok_hist;                 // kruhovy zasobnik 16 tokenu
    Sequence <int> tok_syms;                    // symbols of the same tokens (<< and < have the same text)
    int recent_symbol (int back);               // 0 = current token
@@ -599,17 +636,18 @@ public:
    int lib_tpl_params = 0;  // library header: depth of < > of template <class A, class B> (class is a keyword there)
    /* library header: inline namespace N { ... } - the token after inline is read ahead; when it
       is not namespace, it is returned by the next getToken */
-   Sequence <int> pq_symbol;     // tokens read ahead (queue), delivered by the next getToken calls
-   Sequence <int> pq_kind;
-   Sequence <string> pq_txt;
-   Sequence <string> pq_val;
-   Sequence <int> pq_sym;
-   Sequence <int> pq_file;
-   Sequence <int> pq_line;
-   Sequence <int> pq_col;
+   CmmTokenList pq;              // tokens read ahead (queue), delivered by the next getToken calls
    int pq_pos;                   // next token of the queue
    void pq_push ();              // current token to the end of the queue
    void pq_load (int inx);       // token of the queue becomes current
+   // getToken: changes of the token stream that read ahead (comp-token.cc)
+   void ahead_auto ();
+   void ahead_inline_namespace ();
+   void ahead_wide_literal ();
+   void ahead_index_designator ();
+   void ahead_typedef_declarator ();
+   void ahead_cv_after_type ();
+   bool ahead_elaborated_type ();
    int last_symbol;         // symbol of the previous token (track_token)
    CmmClass * attr_class;   // class whose } is the current or the previous token (__cm_attribute__ after it)
    int prev_raw_symbol;     // symbol of the previous token of raw_token
@@ -618,12 +656,9 @@ public:
    int prev_raw_file, prev_raw_line, prev_raw_col;   // place of the previous token of raw_token
    Dictionary <string, long> attr_later;   // } of a class read ahead with packed / aligned (N) after it: place => 1 packed + 2 N
    bool attr_weak, attr_ctor;   // __attribute__ ((weak)) / ((constructor)) read, for the function defined next (on_open_function)
-   #ifdef PYTHON_GRM
-      // (grm v Pythonu: parametr ma typ vytvoreneho objektu pravidla, gram: CmmExpr)
-      void on_cond_middle (CmmAssignmentExpr * expr) override { on_cond_middle_expr (expr); }
-   #else
-      void on_cond_middle (CmmExpr * expr) override { on_cond_middle_expr (expr); }
-   #endif
+   // (the parser of boef is always made by grm in Python: the type of the parameter is the
+   // object made by the rule; gram of /abc/compiler: CmmExpr)
+   void on_cond_middle (CmmAssignmentExpr * expr) override { on_cond_middle_expr (expr); }
    void on_cond_middle_expr (CmmExpr * expr);   // a ?: b of GNU
    void on_init_list (CmmInitList * list) override;   // .name = value, [index] = value of C
    void gcc_attribute ();   // __cm_attribute__ ((...)): packed, aligned (N) of a class
@@ -653,8 +688,9 @@ public:
    Dictionary <CmmClass *, bool> lib_lazy_classes;        // classes whose constructors, destructor and virtual methods were asked for
    Dictionary <CmmClass *, bool> lib_spec_used;            // (root) full specializations that are instances already
    bool lib_kept_program_body = false;                     // in the body of a static function of a header of the program
-   Dictionary <int, bool> lib_kept_name_inx;               // lazy_names at these indexes: names of such bodies
-   int lib_lazy_live = -1;                                 // lazy_names from this index: names of the bodies read on demand
+   Sequence <CmmSimpleName *> lib_names;                   // (root) the names lib_lazy_run looks at: of the source,
+                                                           //   of the bodies read at once or on demand - not the other names of headers
+   int lib_lazy_live = -1;                                 // >= 0: lib_lazy_run has run, every new name is for it
    void lib_member_value (CmmDeferredBody * d);            // T * p = nullptr; in a class of a header
    void lib_lazy_record (CmmSimpleDecl * decl);
    void lib_lazy_parse (CmmSimpleDecl * decl);
@@ -690,6 +726,10 @@ public:
    void lib_member_statements (CmmClass * cls);   // library header: struct { ... } x; as a member
    void sema_conv_node (CmmBasic * b);
    void on_do_stat (CmmDoStat * stat) override;
+   void on_open_do_statement (CmmDoStat * stat) override;
+   void on_declaration (CmmItemSect * list) override;
+   void on_else_statement (CmmIfStat * stat) override;
+   int stat_ahead ();
    void on_return_stat (CmmReturnStat * stat) override;
    void on_member_initializer_end (CmmMemberInitializer * initializer) override;
    void binary_expr_value (CmmBinaryExpr * expr);

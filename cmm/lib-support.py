@@ -2,7 +2,7 @@
 # lib-support.py - support code for a program compiled by cmm --lib-headers, in one file of C++
 # for g++ (instead of compiling the sources of the program by g++ once more):
 #
-#   cmm.bin --lib-headers --mangle=itanium --lib-uses X.uses --pasm X.asm X.cc     (every source)
+#   cmm.bin --lib-headers --lib-uses X.uses --pasm X.asm X.cc     (every source)
 #   python3 lib-support.py [-u undefined.sym] -o support.cc *.uses
 #   g++ -fkeep-inline-functions -fno-access-control -c support.cc    (the options and -D of the program)
 #

@@ -64,9 +64,13 @@ extern Sequence <CmmSimpleDecl *> cpp_operators;          // operatory mimo trid
 
 bool attr_match (CmmAttr * a, string name);
 CmmAttr * find_attr (CmmAttrSect * sect, string name);
+void cpp_foreign_class (CmmClass * cls);   // a class made from the linked symbols (comp-foreign.cc) is a class of C++
 string attr_text (CmmExpr * e);
 string attr_value (CmmAttrSect * sect, string name);
-bool is_cpp_class (CmmClass * cls);
+bool is_cpp_class (CmmClass * cls);        // a class of C++: one of the two kinds below
+bool is_imported_class (CmmClass * cls);   // the attribute size (the gcc plugin, comp-foreign.cc) - stays
+bool is_lib_class (CmmClass * cls);        // a class of a library header with a computed layout
+bool cpp_header_kind (CmmClass * cls);     // declared in a library header, or (-fone-class) any class with --lib-headers
 long cpp_vindex (CmmSimpleDecl * f);
 string cpp_symbol (CmmDecl * decl);
 bool cpp_is_function (CmmDecl * decl);   // function of C++ (plugin: has a symbol; library header: any)
@@ -110,6 +114,8 @@ CmmClass * cpp_called_object (CmmCallExpr * call);       // obj (args): class of
 CmmSimpleDecl * cpp_conv_operator (CmmClass * from, CppType & p);   // operator T () of the class for the type p
 CmmSimpleDecl * cpp_truth_operator (CmmClass * from);              // operator bool / T * / int () for a condition
 bool cpp_trivial_assign (CmmClass * cls, int depth);   // implicit operator = that copies the bytes
+bool cpp_user_assign (CmmClass * cls, int depth);   // operator = declared in the class, a base or a member object
+bool cpp_bytes_assign (CmmClass * cls);             // its assignment is a copy of bytes
 CmmExpr * cpp_make_call (CmmExpr * obj, CmmSimpleDecl * f, CmmExpr * arg);   // obj.f (arg) with the chosen method
 CmmExpr * cpp_unary_call (CmmExpr * e);        // *obj, ++ obj, obj ++ with an object: the call of the operator, or nullptr
 void cpp_fix_arrow (CmmAccessExpr * access);   // obj->member with an object: (obj.operator-> ())->member

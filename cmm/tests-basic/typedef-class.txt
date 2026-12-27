@@ -1,0 +1,16 @@
+ctor
+ctor
+1 7 1 2 14
+ctor
+ctor
+ctor
+ctor
+5 7 4
+dtor 4
+dtor 7
+dtor 3
+dtor 2
+ctor
+dtor 5
+dtor 7
+dtor 1

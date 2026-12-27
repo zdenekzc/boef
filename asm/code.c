@@ -29,8 +29,10 @@ static inline longint LMul (longint a, longint b)
 /* Pascal: write (f, ' ':n) - retezec delky 1 zarovnany vpravo na sirku n */
 static void WrSpaces (FILE * f, int n)
 {
+   static const char spaces [64 + 1] = "                                                                ";
    if (n < 1) n = 1;
-   while (n-- > 0) fputc (' ', f);
+   while (n > 64) { fwrite (spaces, 1, 64, f); n -= 64; }   /* (in pieces: fputc for each one was a sixth of the assembler) */
+   fwrite (spaces, 1, (size_t) n, f);
 }
 
 /***************************** OBJECT MODULES *****************************/
@@ -716,7 +718,7 @@ static void CloseObj (void)
 #define ElfBase64  0x00400000
 #define ElfHead64  (64 + 56)
 
-/* ToaruOS (prepinac -T, resp. prostredi PASM_TARGET=toaru): TENTYZ writer,
+/* ToaruOS (prepinac -T): TENTYZ writer,
    jen jina zakladna. Duvod neni esteticky - overeno behem 2026-11-10 na QEMU
    + ISO 2.3.2 s vlastnim ELF64 (tools/toaruos-tools/probe):
 
@@ -2243,9 +2245,12 @@ static void WrHex (FILE * f, longint n, card typ)
    int i;
    static const char digit [16 + 1] = "0123456789ABCDEF";
 
+   char buf [64];
+   int len = 0;
    /* FPC: shr na longint je logicky posun, pocet bitu se bere mod 32 */
-   for (i = 2 * typ - 1; i >= 0; i--)
-      fputc (digit [((uint32_t) n >> ((4 * i) & 31)) & 15], f);
+   for (i = 2 * typ - 1; i >= 0 && len < 64; i--)
+      buf [len++] = digit [((uint32_t) n >> ((4 * i) & 31)) & 15];
+   fwrite (buf, 1, (size_t) len, f);   /* (one write, not fputc for each digit) */
 }
 
 static card Range (longint n)
@@ -2429,7 +2434,7 @@ static void CloseLst (void)
 {
    fputc ('\n', LstFile);
    fputc ('\n', LstFile);
-   Dictionary (DispUsr);
+   Dictionary (UsrTree ());
    fclose (LstFile);
    LstFile = NULL;
 }
@@ -2957,6 +2962,7 @@ static int       LnkObjCnt, LnkObjCap;
 static LnkSym  * LnkSyms;
 static int       LnkSymCnt;
 static int       LnkGotCnt;
+static int       LnkMachine;          /* e_machine of the objects: 0x3E x86-64, 183 AArch64 (0: none yet) */
 static small * * LnkFiles;           /* nactene soubory - uvolni se na konci */
 static int       LnkFileCnt, LnkFileCap;
 static jmp_buf   LnkJump;
@@ -3078,8 +3084,11 @@ static void LnkCheckElf (const small * p, size_t n, const char * name)
 {
    if (n < 64 || p [0] != 0x7F || p [1] != 'E' || p [2] != 'L' || p [3] != 'F')
       LnkError ("Not an ELF object", name);
-   if (p [4] != 2 || p [5] != 1 || LnkRd (p + 16, 2) != 1 || LnkRd (p + 18, 2) != 0x3E)
-      LnkError ("Not an ELF64 x86-64 relocatable object", name);
+   if (p [4] != 2 || p [5] != 1 || LnkRd (p + 16, 2) != 1 || (LnkRd (p + 18, 2) != 0x3E && LnkRd (p + 18, 2) != 183))
+      LnkError ("Not an ELF64 x86-64 or AArch64 relocatable object", name);
+   /* (the machine of the first object: ToaruOS of x86_64 or of aarch64; all the others the same) */
+   if (LnkMachine == 0) LnkMachine = (int) LnkRd (p + 18, 2);
+   else if ((int) LnkRd (p + 18, 2) != LnkMachine) LnkError ("An object of another machine", name);
 }
 
 /* pripojit objekt: globalni symboly do tabulky */
@@ -3247,6 +3256,76 @@ static uint64_t LnkAlignUp (uint64_t a, uint64_t al)
 }
 
 /* adresa symbolu k objektu o (lokalni i globalni) */
+/* a relocation of AArch64 at w (the address p): sa = S + A, got = the place of the symbol in the
+   GOT (ADR_GOT_PAGE, LD64_GOT_LO12_NC); the field of the instruction is replaced */
+static void LnkInsert (small * w, uint32_t mask, uint32_t bits)
+{
+   uint32_t ins = (uint32_t) LnkRd (w, 4);
+   LnkWr (w, (ins & ~mask) | (bits & mask), 4);
+}
+
+static void LnkAdr (small * w, int64_t v)        /* adr, adrp: immlo 29-30, immhi 5-23 */
+{
+   LnkInsert (w, (3u << 29) | (0x7FFFFu << 5), (((uint32_t) v & 3u) << 29) | ((((uint32_t) (v >> 2)) & 0x7FFFFu) << 5));
+}
+
+static void LnkRelocA64 (small * w, int type, uint64_t sa, uint64_t p, uint64_t got, const char * name)
+{
+   int64_t v;
+   switch (type)
+   {
+      case 257: LnkWr (w, sa, 8); break;                                    /* ABS64 */
+      case 258: LnkWr (w, sa, 4); break;                                    /* ABS32 */
+      case 260: LnkWr (w, sa - p, 8); break;                                /* PREL64 */
+      case 261: LnkWr (w, sa - p, 4); break;                                /* PREL32 */
+      case 274:                                                             /* ADR_PREL_LO21 */
+         v = (int64_t) (sa - p);
+         if (v < -1048576LL || v > 1048575LL) LnkError ("Relocation out of range (adr)", name);
+         LnkAdr (w, v);
+         break;
+      case 275: case 276:                                                   /* ADR_PREL_PG_HI21 (_NC) */
+         v = ((int64_t) (sa & ~0xFFFULL) - (int64_t) (p & ~0xFFFULL)) >> 12;
+         if (type == 275 && (v < -1048576LL || v > 1048575LL)) LnkError ("Relocation out of range (adrp)", name);
+         LnkAdr (w, v);
+         break;
+      case 311:                                                             /* ADR_GOT_PAGE */
+         if (got == 0) LnkError ("No GOT entry", name);
+         LnkAdr (w, ((int64_t) (got & ~0xFFFULL) - (int64_t) (p & ~0xFFFULL)) >> 12);
+         break;
+      case 277: LnkInsert (w, 0xFFFu << 10, ((uint32_t) sa & 0xFFFu) << 10); break;            /* ADD_ABS_LO12_NC */
+      case 278: LnkInsert (w, 0xFFFu << 10, ((uint32_t) sa & 0xFFFu) << 10); break;            /* LDST8_ABS_LO12_NC */
+      case 284: LnkInsert (w, 0xFFFu << 10, (((uint32_t) sa & 0xFFFu) >> 1) << 10); break;     /* LDST16 */
+      case 285: LnkInsert (w, 0xFFFu << 10, (((uint32_t) sa & 0xFFFu) >> 2) << 10); break;     /* LDST32 */
+      case 286: LnkInsert (w, 0xFFFu << 10, (((uint32_t) sa & 0xFFFu) >> 3) << 10); break;     /* LDST64 */
+      case 299: LnkInsert (w, 0xFFFu << 10, (((uint32_t) sa & 0xFFFu) >> 4) << 10); break;     /* LDST128 */
+      case 312:                                                             /* LD64_GOT_LO12_NC */
+         if (got == 0) LnkError ("No GOT entry", name);
+         LnkInsert (w, 0xFFFu << 10, (((uint32_t) got & 0xFFFu) >> 3) << 10);
+         break;
+      case 282: case 283:                                                   /* JUMP26, CALL26 */
+         v = (int64_t) (sa - p);
+         if (v < -134217728LL || v > 134217727LL) LnkError ("Relocation out of range (b, bl)", name);
+         LnkInsert (w, 0x03FFFFFFu, (uint32_t) (v >> 2));
+         break;
+      case 273: case 280:                                                   /* LD_PREL_LO19, CONDBR19 */
+         v = (int64_t) (sa - p);
+         if (v < -1048576LL || v > 1048575LL) LnkError ("Relocation out of range (19 bits)", name);
+         LnkInsert (w, 0x7FFFFu << 5, ((uint32_t) (v >> 2) & 0x7FFFFu) << 5);
+         break;
+      case 279:                                                             /* TSTBR14 */
+         v = (int64_t) (sa - p);
+         if (v < -32768LL || v > 32767LL) LnkError ("Relocation out of range (tbz)", name);
+         LnkInsert (w, 0x3FFFu << 5, ((uint32_t) (v >> 2) & 0x3FFFu) << 5);
+         break;
+      default:
+      {
+         char t [32];
+         snprintf (t, sizeof (t), "AArch64 %d", type);
+         LnkError ("Unsupported relocation type", t);
+      }
+   }
+}
+
 static uint64_t LnkSymAddr (LnkObj * o, int k, int * glob)
 {
    const small * s = LnkSymEnt (o, k);
@@ -3279,7 +3358,7 @@ static int LnkWriteImage (const char * out, const small * img, uint64_t filesz, 
    hdr [0] = 0x7F; hdr [1] = 'E'; hdr [2] = 'L'; hdr [3] = 'F';
    hdr [4] = 2; hdr [5] = 1; hdr [6] = 1;
    LnkWr (hdr + 16, 2, 2);            /* ET_EXEC */
-   LnkWr (hdr + 18, 0x3E, 2);         /* EM_X86_64 */
+   LnkWr (hdr + 18, (uint64_t) (LnkMachine != 0 ? LnkMachine : 0x3E), 2);   /* EM_X86_64, EM_AARCH64 */
    LnkWr (hdr + 20, 1, 4);
    LnkWr (hdr + 24, entry, 8);
    LnkWr (hdr + 32, 64, 8);           /* e_phoff */
@@ -3353,7 +3432,7 @@ static void LnkBody (const char * out, const char * const * inputs, int count)
             int type = (int) (info & 0xFFFFFFFF);
             int sym = (int) (info >> 32);
             int g;
-            if (type != 9 && type != 41 && type != 42) continue;
+            if (LnkMachine == 183 ? type != 311 && type != 312 : type != 9 && type != 41 && type != 42) continue;
             g = o->symglob [sym];
             if (g < 0) LnkError ("GOT relocation against local symbol", o->name);
             if (LnkSyms [g].got == 0) LnkSyms [g].got = ++ LnkGotCnt;
@@ -3461,6 +3540,13 @@ static void LnkBody (const char * out, const char * const * inputs, int count)
             int g;
             uint64_t s = LnkSymAddr (o, sym, &g);
             int64_t v;
+            if (LnkMachine == 183)
+            {
+               LnkRelocA64 (w, type, s + (uint64_t) a, p,
+                            LnkSyms [g >= 0 ? g : 0].got > 0 && g >= 0 ? gotaddr + (uint64_t) (LnkSyms [g].got - 1) * 8 : 0,
+                            LnkSymName (o, sym));
+               continue;
+            }
             switch (type)
             {
                case 1:                                                   /* R_X86_64_64 */
@@ -3528,6 +3614,7 @@ int LinkToaru (const char * out, const char * const * inputs, int count, char * 
 {
    int rc;
    LnkRc = 0;
+   LnkMachine = 0;
    LnkMsg [0] = 0;
    LnkSyms = (LnkSym *) calloc (LnkMaxSym, sizeof (LnkSym));
    if (LnkSyms == NULL) LnkRc = 1;

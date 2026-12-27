@@ -4,6 +4,9 @@ The C sources of ToaruOS 2.3.2 (https://github.com/klange/toaruos) given to cmm.
 the kernel built by cmm --pasm, which boots (2026-12-19, below), and the first experiment
 of 2026-12-16 with all the sources (the second half of this file).
 
+The aarch64 port (the kernel by `cmm --arm64`, booted in `qemu-system-aarch64`):
+`/abc/compiler/toaru-compile/arm64/README.md` (not in boef).
+
 ## The kernel built by cmm + pasm
 
 ```sh
@@ -31,7 +34,8 @@ QEMU with the ramdisk of the release ISO where those files replace the stock one
 | `build-libs.sh` | the libraries `lib/*.c` by `cmm --pic`, linked as the ones of the ISO: `root/lib/libtoaru_*.so` (`libs.txt`) |
 | `build-apps.sh` | the applications `apps/*.c` by cmm, linked dynamically as the ones of the ISO: `root/bin/*` (`apps.txt`) |
 | `build-ld.sh` | the dynamic linker `linker/linker.c` by cmm, static with `libc.a`: `root/lib/ld.so` |
-| `build-extras.sh` | mini-commander and tiny-ide by cmm: `root/bin/mc`, `root/bin/tiny-ide`, `root/extras` |
+| `build-kuroko.sh` | Kuroko, bim and calculator by cmm (without the threads of Kuroko): `root/lib/libkuroko.so`, `root/bin/kuroko`, `root/lib/kuroko/*.so`, `root/bin/bim`, `root/bin/calculator` (`kuroko.txt`) |
+| `build-extras.sh` | mini-commander and tiny-ide by cmm: `root/bin/mc`, `root/bin/tiny-ide`, `root/extras`; `root/etc/panel.menu`: the menu Applications of the panel with Extras - Mini Commander, Tiny IDE (in a terminal), qedit, qview (`/extras/qedit/qedit.sh`, `/extras/qview/qview.sh` of `../qt4-toaru/install-qedit.sh`) |
 | `curses/` | `ncurses.h`, `curses8.c` (a curses of one byte per cell over the escape sequences of the terminal), `glue.c` - from `/abc/cmini/toaruos-tools/cmini-curses` |
 | `build-cmm.sh`, `cmm-toaru/` | cmm for ToaruOS: `glibc-shim.c` (what the code of the host asks from glibc: the locale "C", the tables of ctype, wide characters of one byte, threads as calls, the thread pointer for the variables of libstdc++, `_dl_find_object` for exceptions), `glibc-rt.asm`, `glibc-rename.txt` (names given to the layer), `gen-ctype.c` |
 | `libc-rt.asm` | the assembly of the libc for pasm |
@@ -60,12 +64,13 @@ puts it into a copy of the ramdisk of the ISO (`_build/toaru-userland/ramdisk.tg
 | the modules of the kernel (`build-modules.sh`) | **16 of 16 by cmm** (2026-12-19): `mod/*.ko` - ata, e1000, ac97, vmware, piix4 are loaded at the start (`/proc/modules`), the network card of e1000 answers `ping`, the mouse of vmware and the sound devices are in `/dev` |
 | libc (`build-libc.sh`) | **164 of 164 sources by cmm** (2026-12-19; 3 more - setjmp, memcpy, memset - are whole functions of `libc-rt.asm`): `lib/libc.a` and `lib/libc.so`. The system of the ISO runs on this `/lib/libc.so` - init, login, the shell, `ps`, `ping`, `date`, the graphical desktop (`check.sh`); a program compiled by cmm and linked statically with `libc.a` (`printf` with `%x` and `%f`, `malloc`, `fopen`) runs too |
 | lib (`build-libs.sh`) | **33 of 33 by cmm** (2026-12-19): `lib/libtoaru_*.so` (yutani, graphics, text, menu, decorations, the widgets of the panel, ...), each with the symbols and the needed libraries of the one of the ISO. The programs of the ISO run on them: the desktop is complete (wallpaper, icons, panel with its widgets, the titles of the windows, buttons, the tutorial) |
-| apps (`build-apps.sh`) | **142 of 143 by cmm** (2026-12-19): `bin/*` - init, login, esh, the compositor, glogin, session, panel, file-browser, terminal, the tutorial, ls, ps, ... linked dynamically as the programs of the ISO. `calculator` stays from the ISO (it uses a thread-local variable of libkuroko.so, cmm has none). The system boots to the shell and to the complete desktop with them, the log of the kernel shows no fault of a program |
-| ld.so (`build-ld.sh`) | **by cmm** (2026-12-19): `linker/linker.c` linked statically with the `libc.a` of cmm (`linker/link.ld`) - every program of the system is loaded by it, also the libraries the programs open themselves (the image decoders, the widgets of the panel) |
+| apps (`build-apps.sh`) | **142 of 143 by cmm** (2026-12-19): `bin/*` - init, login, esh, the compositor, glogin, session, panel, file-browser, terminal, the tutorial, ls, ps, ... linked dynamically as the programs of the ISO. `calculator` is made by `build-kuroko.sh` (it uses libkuroko.so). The system boots to the shell and to the complete desktop with them, the log of the kernel shows no fault of a program |
+| ld.so (`build-ld.sh`) | **by cmm** (2026-12-19): `linker/linker.c` linked statically with the `libc.a` of cmm (`linker/link.ld`) - every program of the system is loaded by it, also the libraries the programs open themselves (the image decoders, the widgets of the panel). `patch-kernel.py` (2026-12-20): the definitions of the program are known before the libraries are relocated (`operator new` of a program for `libQtGui.so.4`), except the variables of copy relocations (`stdout` of the static qedit: its copy is made from the one of `libc.so`); `R_X86_64_NONE` does nothing |
 | mini-commander, tiny-ide (`build-extras.sh`) | **by cmm** (2026-12-19): `/bin/mc` and `/bin/tiny-ide` - the two programs of `/abc/cmini` (sources in `mini-commander/`, `tiny-ide/`), with the small curses of `toaru-compile/curses` and the headers of ToaruOS; their sources are in `/extras` of the system |
 | cmm in the system (`build-cmm.sh`) | `/extras/cmm/cmm.bin` (2026-12-19): the compiler itself as a program of ToaruOS - its sources compiled by g++ of the host (no LLVM), linked statically with `libstdc++.a` and the `libc.a` of ToaruOS, over a layer for what the code asks from glibc (`cmm-toaru/`). tiny-ide compiles with it: F5 compiles the source of C (`cmm --toaru-exe`), links it with the static linker of pasm (in cmm) and runs it |
-| Qt 4.4.3 and qedit (`../qt4-toaru`, `../tests/build-toaru-qt4.sh`) | **by cmm** (2026-12-19): Qt for Embedded Linux (585 of 588 sources by cmm) and the editor qedit in a window of the desktop |
-| Kuroko and bim (submodules), the fonts and other data | from the ISO |
+| Qt 4.4.3 and qedit (`../qt4-toaru`, `../tests/build-toaru-qt4.sh`) | **by cmm** (2026-12-19): Qt for Embedded Linux (all the 588 sources by cmm) and the editor qedit in a window of the desktop |
+| Kuroko, bim, calculator (`build-kuroko.sh`) | **48 of 48 sources by cmm** (2026-12-20): the submodules `kuroko` and `bim` of toaruos (`git -C _import/toaruos-src submodule update --init kuroko bim`; the script copies them into the sources of `build-kernel.sh`) - `/lib/libkuroko.so`, `/bin/kuroko` (the interpreter with `--export-dynamic`), the 16 modules `/lib/kuroko/*.so` (math, os, fileio, socket, `_yutani2`, ...), `/bin/bim`, `/bin/calculator`. All of them with `KRK_DISABLE_THREADS` (`krk_currentThread` of the ISO is a thread-local variable, cmm has none) and `KRK_NO_DOCUMENTATION` (the strings of `help ()` go through `_Generic` of C11); together they replace the ones of the ISO. The test suite of Kuroko (`kuroko/test/*.krk` without the 3 of the threads) passes 149 of 156 in ToaruOS - the other 7 fail with gcc and the same options too (no `__doc__`); bim loads its syntax files written in Kuroko, calculator computes `7*6` = 42 in the desktop |
+| the fonts and other data, the scripts of Kuroko (`/lib/kuroko/*.krk`, `/usr/share/bim`) | from the ISO |
 
 A module is loaded far from the kernel (0xffffffff80000000): `cmm --far-externs` takes the
 address of an extern variable or function from the global offset table

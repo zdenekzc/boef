@@ -3,8 +3,8 @@
    nullptr (vynulovana pamet) = prazdny retezec.  Kopie zvysi pocet (cm_retain), destruktor
    ho snizi (cm_release); text je sdileny, zapis s [i] napred udela vlastni kopii
    (cm_str_unique, jen sdileny text); delka v hlavicce runtime (length () bez strlen).  Stejna reprezentace jako vestaveny string (rychla kopie ukazatele).
-   Volba: cmm.bin --rc-string nebo CMM_RC_STRING=1 (docs/refactoring.md R9 krok 3);
-   --plain-string: lib/cmm-string.h (vlastni pole znaku, hluboke kopie). */
+   The only string of cmm.bin (docs/refactoring.md R9 step 3); the class with its own array of
+   characters (--plain-string, lib/cmm-string.h) was removed on 2026-12-24. */
 
 #ifndef CMM_RC_STRING_H
 #define CMM_RC_STRING_H

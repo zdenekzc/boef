@@ -27,8 +27,8 @@ cmm of the system and runs it - the output pane ends with `O.K.` and `[exit 0]`;
 are started by fork and exec with a pipe (no QProcess in a Qt without threads; `/bin/sh` of
 ToaruOS does not know `2>&1`, so no popen).
 
-State (2026-12-19): **585 of the 588 sources of Qt are compiled by cmm**, 3 by g++ for now
-(`qdrawhelper.cpp`, `qcryptographichash.cpp`, `qdumper.cpp`); qedit, the screen driver, the
+State (2026-12-20): **all the 588 sources of Qt are compiled by cmm** (the last 3, `qdrawhelper.cpp`,
+`qcryptographichash.cpp`, `qdumper.cpp`, were compiled by g++ till 2026-12-20); qedit, the screen driver, the
 window of the desktop, the additions to the libc and the runtime are compiled by cmm. qedit
 opens its window in the desktop of ToaruOS (a window of Yutani with the decorations of the
 system): the menu bar, the docks, the tabs, the editor with the colours of the syntax.
@@ -37,6 +37,17 @@ mouse cursor of QWS. The keyboard and the mouse work (the menus, the shortcuts; 
 keys by `sendkey` of its monitor, the mouse by `input-send-event` of QMP with absolute
 positions - `mouse_move` of the monitor does not reach the absolute mouse of ToaruOS).
 Not tried yet: the dialogs.
+
+**Qt in shared libraries** (2026-12-20): `QT_SO=1 CHECK=1 sh tests/build-toaru-qt4.sh` - the
+sources of Qt by `cmm --pic` (`QT_PIC=1 build-cmm-classes.sh`: `_build/qt4-toaru/cmm-pic`),
+`build-qt-so.sh` links `libQtCore.so.4` (corelib, zlib, the codecs) and `libQtGui.so.4` (gui, libpng)
+with `-Bsymbolic` (`/lib` of ToaruOS); qedit (`QT_SO=1 build-qedit.sh`, its sources with
+`--far-externs`: the data of Qt from the GOT, no copies) is 1.8 MB instead of 25 MB and runs in
+the desktop. What it needed: `--pic` and `--far-externs` take the address of a static member of a
+class from the GOT (`QString::shared_null` of libQtCore for libQtGui); the objects without
+`.eh_frame` (GNU ld left `R_X86_64_NONE` entries); ld.so of ToaruOS (`patch-kernel.py`): the
+symbols of the program before the libraries are relocated (`operator new` of the `libstdc++.a` of
+the program was 0 for libQtGui), `R_X86_64_NONE` does nothing.
 
 The method is the one of `/abc/boef/qt4-toaru` (Qt by g++) and `/abc/tiny/qt5-toaru`; the
 files of the port come from the first.
@@ -82,9 +93,12 @@ Known limits (2026-12-19):
 * a call through a pointer to a method kept in a member (`((d->engine)->*(d->fillrect_func))
   (rt, brush)` of `QPainter::fillRect`, a short cut of QWS) passes the address of the member
   as the object: the short cut is switched off (`patches/qpaintengine_raster.no-fillrect-backdoor.patch`).
-* a function template with explicit specializations for `const T *` called with a `T *`
-  (`eff_alpha_2 (a, dest)` of `qdrawhelper.cpp`), `qbswap` specializations calling each other
-  (`qcryptographichash.cpp`), an ambiguous `operator <<` (`qdumper.cpp`): by g++ for now.
+* (corrected 2026-12-20) `qbswap <T> (src, dest)` of `qendian.h` took the explicit specialization
+  of the pattern with one parameter (the number of the arguments was not checked); two explicit
+  specializations without written arguments (`eff_alpha_2` of `qdrawhelper.cpp`): the name of the
+  call was replaced by a new one and the old one reported as an address of an overloaded
+  function; `d << list [i]` (`qdumper.cpp`): `operator []` of the base `QList <QString>` of
+  `QStringList` gave no type - the call was ambiguous (`tests-libsrc/tpl-qt4.cc`).
 * a variable declared in the condition of `if` stays known after the statement
   (`cmfb-qws.cpp`: the name was changed).
 * an array defined in a header that a source of C includes gets its data only where it is

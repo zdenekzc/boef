@@ -158,6 +158,7 @@ void AsmFree (AsmProgram * p)
    {
       AsmNode * next = n->next;
       free (n->items);
+      free (n->text_cache);
       free (n);
       n = next;
    }
@@ -216,6 +217,7 @@ void AsmRemove (AsmProgram * p, AsmNode * n)
    if (p->cursor == n) p->cursor = n->prev;
    p->node_count --;
    free (n->items);
+   free (n->text_cache);
    free (n);
 }
 
@@ -757,12 +759,30 @@ static void NodeText (TEXT * t, const AsmNode * n)
       TextStr (t, "  ; %s", n->comment);
 }
 
+/* the text of a node, made once: the text of the program (AsmPrint) and the listing of the
+   assembler (AsmNodeLine) both need it - before, each line was made twice (the node is not
+   changed after the program is made) */
+static const char * NodeCached (const AsmNode * n, int * len)
+{
+   AsmNode * m = (AsmNode *) n;
+   if (m->text_cache == NULL)
+   {
+      TEXT t = { NULL, 0, 0 };
+      NodeText (&t, n);
+      if (t.text == NULL) { t.text = (char *) AsmAlloc (1); t.len = 0; }
+      m->text_cache = t.text;
+      m->text_len = t.len;
+   }
+   *len = m->text_len;
+   return m->text_cache;
+}
+
 void AsmPrintNode (const AsmNode * n, FILE * f)
 {
-   TEXT t = { NULL, 0, 0 };
-   NodeText (&t, n);
-   fprintf (f, "%s\n", t.text != NULL ? t.text : "");
-   free (t.text);
+   int len = 0;
+   const char * s = NodeCached (n, & len);
+   fwrite (s, 1, (size_t) len, f);
+   fputc ('\n', f);
 }
 
 void AsmPrint (const AsmProgram * p, FILE * f)
@@ -783,16 +803,14 @@ AsmNode * AsmNodeAtLine (const AsmProgram * p, int line)
 
 int AsmNodeLine (const AsmNode * n, char * buf, int size)
 {
-   TEXT t = { NULL, 0, 0 };
-   NodeText (&t, n);
-   int len = t.len;
+   int len = 0;
+   const char * s = NodeCached (n, & len);
    if (size > 0)
    {
       int k = (len < size - 1) ? len : size - 1;
-      if (k > 0) memcpy (buf, t.text, k);
+      if (k > 0) memcpy (buf, s, k);
       buf [k] = 0;
    }
-   free (t.text);
    return len;
 }
 

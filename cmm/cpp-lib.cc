@@ -101,13 +101,14 @@ int cpp_lib_special (CmmSimpleDecl * f)
 
    ====================================================================== */
 
-enum MKind { M_BUILTIN, M_PTR, M_REF, M_RREF, M_CONST, M_VOLATILE, M_NAME, M_STD, M_FUNC, M_VALUE };
+enum MKind { M_BUILTIN, M_PTR, M_REF, M_RREF, M_CONST, M_VOLATILE, M_NAME, M_STD, M_FUNC, M_VALUE, M_LOCAL };
 
 class MNode
 {
 public:
    MKind kind;
-   string text;               // M_BUILTIN: code, M_NAME: identifier, M_VALUE: literal (Li5E)
+   string text;               // M_BUILTIN: code, M_NAME: identifier, M_VALUE: literal (Li5E),
+                              // M_LOCAL: Z <symbol of the function> E (the scope of a class declared in its body)
    MNode * child;             // M_PTR, M_REF, M_RREF, M_CONST, M_VOLATILE; M_FUNC: result
    MNode * prefix;            // M_NAME: enclosing namespace or class (nullptr = global)
    bool has_args;             // M_NAME: template instance
@@ -141,6 +142,7 @@ static string m_args_canon (MNode * n)
 static string m_key (MNode * n, bool noargs)
 {
    if (n->kind == M_STD) return "St";
+   if (n->kind == M_LOCAL) return n->text;
    string r = n->prefix != nullptr ? m_key (n->prefix, false) : string ("");
    r = r + m_source_name (n->text);
    if (n->has_args && ! noargs) r = r + m_args_canon (n);
@@ -160,6 +162,7 @@ static string m_canon (MNode * n)
       case M_CONST: return "K" + m_canon (n->child);
       case M_VOLATILE: return "V" + m_canon (n->child);
       case M_STD: return "St";
+      case M_LOCAL: return n->text;
       case M_FUNC:
       {
          string r = "F" + m_canon (n->child);
@@ -169,7 +172,7 @@ static string m_canon (MNode * n)
       }
       case M_NAME:
          if (n->prefix == nullptr) return m_key (n, false);
-         if (n->prefix->kind == M_STD) return m_key (n, false);
+         if (n->prefix->kind == M_STD || n->prefix->kind == M_LOCAL) return m_key (n, false);
          return "N" + m_key (n, false) + "E";
    }
    return "";
@@ -180,6 +183,18 @@ static string m_canon (MNode * n)
    Output with substitutions
 
    ====================================================================== */
+
+/* A name of a class declared in the body of a function is Z <function> E <name>, and the part
+   Z ... E stands before the N of a nested name (_ZZN6Engine3runEiEN7RowData4initEv). Mangler::name
+   gives it between the marks \001 and \002 at the start; m_local takes it away from the name. */
+static string m_local (string & r)
+{
+   if (r.length () == 0 || r [0] != '\001') return "";
+   int end = (int) r.find ('\002');
+   string local = r.substr (1, end - 1);
+   r = r.substr (end + 1);
+   return local;
+}
 
 class Mangler
 {
@@ -224,6 +239,7 @@ public:
    string name (MNode * n, bool & nested)
    {
       if (n->kind == M_STD) return "St";
+      if (n->kind == M_LOCAL) return "\001" + n->text + "\002";
       // std::string: the standard abbreviation Ss (not a candidate of a substitution) - the name
       // g++ writes with the old ABI of the library (-D_GLIBCXX_USE_CXX11_ABI=0), where
       // std::string is one pointer as in cmm (qview/build-cmm.sh)
@@ -253,7 +269,7 @@ public:
             if (n->prefix != nullptr)
             {
                r = name (n->prefix, nested);
-               if (n->prefix->kind != M_STD) nested = true;
+               if (n->prefix->kind != M_STD && n->prefix->kind != M_LOCAL) nested = true;
             }
             r = r + m_source_name (n->text);
             add (nk);
@@ -265,7 +281,7 @@ public:
       if (n->prefix != nullptr)
       {
          r = name (n->prefix, nested);
-         if (n->prefix->kind != M_STD) nested = true;
+         if (n->prefix->kind != M_STD && n->prefix->kind != M_LOCAL) nested = true;
       }
       r = r + m_source_name (n->text);
       add (k);
@@ -279,18 +295,21 @@ public:
          case M_BUILTIN: return n->text;
          case M_VALUE: return n->text;
          case M_STD: return "St";
+         case M_LOCAL: return "";
          case M_NAME:
          {
             bool nested = false;
             string r = name (n, nested);
-            return nested ? "N" + r + "E" : r;
+            string local = m_local (r);
+            return local + (nested ? "N" + r + "E" : r);
          }
          case M_FUNC:
          {
             string k = m_canon (n);
             int inx = find (k);
             if (inx >= 0) return code (inx);
-            string r = "F" + type (n->child) + params (n->kids);
+            string r = "F" + type (n->child);   // the result first: its substitutions come before those of the parameters
+            r = r + params (n->kids);
             r = r + "E";
             add (k);
             return r;
@@ -378,6 +397,20 @@ static MNode * m_scope (CmmScope * scope, bool & ok)
       n->text = m_class_text (cls);
       n->prefix = m_decl_prefix (cls, ok);
       return n;
+   }
+   // the body of a function (a class declared in it): Z <symbol of the function> E
+   for (CmmScope * s = scope; s != nullptr; s = s->item_context)
+   {
+      if (s->toNamespace () != nullptr || s->toClass () != nullptr) break;
+      if (CmmSimpleDecl * fn = s->toSimpleDecl ())
+         if (fn->is_function || is_ctor_decl (fn) || is_dtor_decl (fn))
+         {
+            string sym = cpp_lib_symbol (fn);
+            if (sym == "") break;
+            MNode * n = m_new (M_LOCAL, nullptr);
+            n->text = "Z" + (sym.substr (0, 2) == "_Z" ? sym.substr (2) : m_source_name (sym)) + "E";
+            return n;
+         }
    }
    ok = false;
    return nullptr;
@@ -566,6 +599,18 @@ static MNode * m_template_name (CmmClass * cls, CmmTemplateName * tpl, string de
       }
       else if (CmmSimpleDecl * sd = a->value != nullptr ? a->value->toSimpleDecl () : nullptr)
          arg = m_type (sd->type_spec, sd->declarator, depth + 1);
+      // a value that is not written as a number - the name of an item of an enum, a constant,
+      // an expression (Matrix <Item *, ColumnCount>): its value, as a parameter of the type int
+      long long cv = 0;
+      CmmExpr * ve = a->value != nullptr ? a->value->toExpr () : nullptr;
+      if (ve == nullptr && a->value != nullptr)
+         if (CmmSimpleDecl * vd = a->value->toSimpleDecl ())   // (a name read as the name of a type)
+            if (vd->type_spec != nullptr) ve = vd->type_spec->toExpr ();
+      if (arg == nullptr && ve != nullptr && c_const_int (ve, cv))
+      {
+         arg = m_new (M_VALUE, nullptr);
+         arg->text = "Li" + (cv < 0 ? "n" + LongToStr ((long) - cv) : LongToStr ((long) cv)) + "E";
+      }
       if (arg == nullptr) return nullptr;
       n->kids.add (arg);
    }
@@ -819,7 +864,10 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
    bool dtor = f->is_destructor || is_dtor_decl (f);
    bool ctor = ! dtor && (f->is_constructor || is_ctor_decl (f));
    if (! ctor && ! dtor && ! f->is_function) return "";
-   if (f->template_decl != nullptr) return "";   // function template
+   // a function template; template <> void f (int *) of the compiled source is named as the
+   // function f (int *) (g++ writes the arguments of the template: _Z1fIiEvPT_)
+   if (f->template_decl != nullptr)
+      if (cmm_lib_file (f->src_file) || f->template_decl->params == nullptr || f->template_decl->params->first != nullptr) return "";
    if (cmm_lib_c_linkage.contains (f)) return f->item_name;
    if (f->item_name.substr (0, 2) == "_Z") return f->item_name;   // already renamed to its symbol (overload pass)
 
@@ -847,6 +895,7 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
    bool ok = true;
    MNode * prefix = m_scope (scope, ok);
    if (! ok) return "";
+   if (prefix != nullptr && prefix->kind == M_LOCAL) prefix = nullptr;   // void f (); declared in a function
 
    bool is_const = false;
    string ref = "";
@@ -910,6 +959,7 @@ static string cpp_lib_symbol_text (CmmSimpleDecl * f)
    {
       bool nested = false;
       string p = m.name (prefix, nested);
+      r = r + m_local (p);
       if (conv_type != nullptr) id = id + m.type (conv_type);
       r = r + "N" + (is_const && cls != nullptr ? string ("K") : string ("")) + (cls != nullptr ? ref : string ("")) + p + id + "E";
    }
@@ -1222,10 +1272,13 @@ static bool ll_spec (CmmItem * spec, LibField & f, int depth)
    else if (CmmExpr * e = spec->toExpr ())
    {
       CmmTemplateName * tpl = e->toTemplateName ();
-      // (--lib-headers: QPair <int, int> x; - the instance, with the types of its members)
+      // (--lib-headers: QPair <int, int> x; - the instance, with the types of its members.
+      //  Also an instance of a template of the source, Box <int> inner; in a class of the
+      //  source: the class Box_int made for it - the template itself has no layout, so the
+      //  class with such a member kept the layout of C--, B2 of docs/options-and-classes-plan.md)
       if (tpl != nullptr)
          if (CmmClass * inst = tpl->item_decl != nullptr ? tpl->item_decl->toClass () : nullptr)
-            if (inst->template_decl == nullptr && cmm_lib_inst_name.contains (inst))
+            if (inst->template_decl == nullptr && (cmm_lib_inst_name.contains (inst) || ! cmm_lib_file (inst->src_file)))
             {
                LibLayout * il = cpp_lib_layout (complete_class (inst));
                if (il != nullptr && il->state == LL_OK)
@@ -1528,11 +1581,10 @@ public:
       if (! is_public || ! f.pod) l->pod = false;
       if (f.nontrivial) l->nontrivial = true;
       l->empty = false;
+      long unit_align = f.align;
       if (packed)
       {
-         // __attribute__ ((packed)): no padding before a member (bit fields would not keep to
-         // the units they are read through)
-         if (width != nullptr) { fail = true; if (why == "") why = "bit field " + owner->item_name + " of a packed class"; return; }
+         // __attribute__ ((packed)): no padding before a member
          f.align = 1;
       }
       if (width != nullptr)
@@ -1542,6 +1594,14 @@ public:
          if (bits < 0) bits = dsize * 8;
          long unit = f.size * 8;
          if (w == 0) { bits = ll_round (bits, f.align * 8); return; }
+         // a packed class: the bits follow each other - supported when a bit field stays in an
+         // aligned unit of its type, as it is read through it (char_t of bim: 4 + 7 + 21 bits)
+         if (packed && (bits % (unit_align * 8) + w > unit))
+         {
+            fail = true;
+            if (why == "") why = "bit field " + owner->item_name + " of a packed class across its unit";
+            return;
+         }
          if (bits / unit != (bits + w - 1) / unit) bits = ll_round (bits, f.align * 8);
          l->bit_starts.store (owner, bits);
          l->bit_widths.store (owner, w);
@@ -2396,7 +2456,7 @@ public:
 void cpp_lib_classes_write (CmmItemSect * decl_list, string file_name)
 {
    LibClasses c;
-   c.vtables = getenv ("CMM_LIB_VTABLES") != nullptr;   // also the virtual tables (lines V)
+   c.vtables = cmm_sw.lib_vtables;   // also the virtual tables (lines V)
    FILE * f = fopen (file_name.c_str (), "w");
    if (f == nullptr) error ("Cannot write " + file_name);
    c.out = f;

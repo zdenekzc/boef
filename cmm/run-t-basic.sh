@@ -40,4 +40,6 @@ for d in $(pkg-config --cflags-only-I $pkgs | sed 's/-I//g'); do
 done
 QT_ISYSTEM="$QT_ISYSTEM -isystem $QT_SUPPORT"
 
-exec "$CMM" $QT_ISYSTEM -I "$ROOT/grm" --basic "$src"
+# -fno-foreign-symbols: with -isystem the interpreter would turn --lib-headers on, and there
+# connect (sender, & C::signal, receiver, & D::method) has no overload; basicqt.so does it by QMetaMethod
+exec "$CMM" -fno-foreign-symbols $BASIC_QT_LOAD $QT_ISYSTEM -I "$ROOT/grm" --basic "$src"

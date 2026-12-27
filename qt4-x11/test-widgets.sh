@@ -29,13 +29,13 @@ fi
 
 # Build the runtime with cmm as well; no host compiler objects are used.
 mkdir -p "$OUT/runtime"
-$TOP/cmm/cmm.bin --lib-headers --lib-inline --mangle=itanium $REAL_OPTIONS --pasm "$OUT/runtime/cminirt.asm" \
+$TOP/cmm/cmm.bin --lib-headers --lib-inline $REAL_OPTIONS --pasm "$OUT/runtime/cminirt.asm" \
    -I "$TOP/cminirt" "$TOP/cminirt/cminirt.c" > "$OUT/runtime/cminirt.log" 2>&1 || {
       tail -30 "$OUT/runtime/cminirt.log"; exit 1;
    }
 
 # Compile the application itself with cmm (not with a host C++ compiler).
-$TOP/cmm/cmm.bin --lib-headers --lib-inline --mangle=itanium $REAL_OPTIONS --pasm "$APP/widgets.asm" \
+$TOP/cmm/cmm.bin --lib-headers --lib-inline $REAL_OPTIONS --pasm "$APP/widgets.asm" \
    -D _REENTRANT -D QT_NO_USING_NAMESPACE -D QT_NO_CAST_TO_ASCII -D QT_ASCII_CAST_WARNINGS \
    -D QT_MOC_COMPAT -D QT_NO_DEBUG -D _LARGEFILE64_SOURCE -D _LARGEFILE_SOURCE \
    -I $OUT/include -I $OUT/include/QtCore -I $OUT/include/QtGui -I $OUT/x11inc \

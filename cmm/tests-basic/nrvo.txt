@@ -1,0 +1,50 @@
+make 50
+make
+a 5
+make 7
+make 1
+end 7
+make 7
+make 1
+end 7
+b 2 c 3
+make 10
+make 20
+end 20
+make 21
+end 21
+make 22
+end 22
+d 21
+copy 6
+copy 17
+end 16
+e 17
+make 30
+copy 31
+copy 51
+f 31 h 51
+make 40
+p 40
+make
+k 60 61
+make
+assign 170
+end 70
+a 170
+make
+end 80
+make
+90
+end 90
+end 60
+end 40
+end 51
+end 31
+end 17
+end 21
+end 3
+end 2
+end 170
+end 30
+end 50

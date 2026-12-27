@@ -6,9 +6,11 @@
 #include "str.h" // const lf, ...
 #include "conv.h" // StrToULong, IntToStr, ...
 #include "inf.h" // function info
+#include "dictionary.h" // guard_files
 
 #include <string.h>  // function memcpy
 #include <cstdio>    // fopen, fclose
+#include <ctype.h>   // isalpha, isalnum (the C of cmm --c needs the declaration)
 
 #define DUPL_OUTPUT
 
@@ -1412,6 +1414,22 @@ void EnvInput::cleanSubInput ()
    }
 }
 
+/* The guards of the files that were read (asked by the user, 2026-12-23: EnvInput recognized
+   the guard of a file - guard_state, guard_name - and nobody used it): the name of a file whose
+   whole text is inside #ifndef G ... #endif => G. An #include of such a file while G is defined
+   would read nothing: the file is not opened (it was opened and its lines read to the #endif
+   every time; a file with #pragma once was already left out, once_files).
+   guard_skip = false (cmm -fno-guard-skip): every file is opened as before. */
+static Dictionary <string, string> guard_files;
+bool guard_skip = true;
+int guard_skipped = 0;   // the number of #include directives that opened nothing
+
+/* the guard of a file that was read ("" - not read to its end yet, or it has no guard) */
+string include_guard (string file_name)
+{
+   return guard_files.contains (file_name) ? guard_files.get (file_name) : string ("");
+}
+
 void EnvInput::closeSubInput ()
 {
    assert (input != NULL);
@@ -1426,6 +1444,10 @@ void EnvInput::closeSubInput ()
 
    if (input->is_include_file)
    {
+      // a file read to its end that is all inside #ifndef G ... #endif: its guard is remembered,
+      // the file is not opened again while G is defined (includeDirective)
+      if ((input->guard_state == close_guard || input->guard_state == after_guard) && input->guard_name != "")
+         guard_files.store (input->getFileName (), input->guard_name);
       closingInclude ();
 
       if (opt.showIncludes)
@@ -1496,6 +1518,7 @@ string EnvInput::translatePath (string name)
 /* ---------------------------------------------------------------------- */
 
 Sequence <string> incl_from_files;   // every #include that was opened: the including file
+
 Sequence <string> incl_to_files;     //    and the included file
 
 void EnvInput::openInclude (string file_name, string orig_name)
@@ -1927,7 +1950,9 @@ void EnvInput::compoundSymbol (StrSubInput * macro_input) // @@
          /* lookup compound symbol */
          CondSymbol * symbol = localSearchSymbol (compound_value);
 
-         if (symbol != NULL)
+         // (a function-like macro - IS_ ## type (argv [i]) of Kuroko: the name stays, the
+         // macro is expanded with its arguments when the result is read again)
+         if (symbol != NULL && ! symbol->with_params)
          {
             compound_value = symbol->value;
             if (opt.showExpansionDetails)
@@ -3307,6 +3332,16 @@ void EnvInput::includeDirective (bool include_next) // @@
          name = queryInclude (name); // optional file name transformation
          for (int k = 0; k < once_files.size (); k++)
             if (once_files [k] == name) name = ""; // #pragma once
+         // a file with a guard that was read and whose guard is defined: nothing to read
+         if (name != "" && guard_skip && guard_files.contains (name))
+            if (localSearchSymbol (guard_files.get (name)) != NULL)
+            {
+               // (who includes what is written down as when the file was opened)
+               incl_from_files.add (real_input != NULL ? real_input->getFileName () : string (""));
+               incl_to_files.add (name);
+               guard_skipped ++;
+               name = "";
+            }
 
          // empty name => skip include file
          // ( used for already processed files )
@@ -3539,6 +3574,14 @@ void EnvInput::getToken ()
 
          // info ("Directive: " + name);
 
+         // the guard of the file: no directive before its #ifndef and none after its #endif
+         // (the tokens are tested below; a directive leaves the token of the directive, which
+         // is also what the first test in an included file sees - the #include that opened it)
+         if (condValue && real_input != NULL)
+            if (real_input->guard_state == after_guard || real_input->guard_state == close_guard ||
+                (real_input->guard_state == before_guard && name != "ifndef"))
+               real_input->guard_state = wrong_guard;
+
          if (name == "define")
             defineDirective ();
 
@@ -3643,6 +3686,7 @@ void EnvInput::getToken ()
           tokenKind != lineContToken &&
           tokenKind != spaceToken &&
           tokenKind != unusedDirectiveToken &&
+          tokenKind != processedDirectiveToken &&
           tokenKind != eolToken &&
           tokenKind != stopToken &&
           tokenKind != finalToken &&

@@ -502,6 +502,9 @@ class EnvOutput : public TextOutput
 };
 
 extern Sequence <string> once_files;        // files with #pragma once that were opened
+extern bool guard_skip;                     // a file with a guard that is defined is not opened again
+extern int guard_skipped;                   //    the number of such #include directives
+string include_guard (string file_name);    //    the guard of a file that was read, or ""
 extern Sequence <string> incl_from_files;   // every #include that was opened: the including file
 extern Sequence <string> incl_to_files;     //    and the included file (envio.cc includeDirective)
 

@@ -21,6 +21,7 @@
 #define __GNUC_MINOR__ 0
 #define __GNUC_PATCHLEVEL__ 1
 #define __GNUC_RH_RELEASE__ 0
+#define __VERSION__ "15.0.1 (cmm)"
 #define __INT16_C(c) c
 #define __INT16_MAX__ 0x7fff
 #define __INT16_TYPE__ short int

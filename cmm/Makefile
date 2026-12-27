@@ -43,26 +43,31 @@ $(CONFIG_STAMP): FORCE
 FORCE:
 
 cmm_OBJECTS = \
-   $(BUILD)/cmm/cmm_parser.o \
-   $(BUILD)/cmm/cmm_product.o \
    $(BUILD)/cmm/cmm_lexer.o \
+   $(BUILD)/cmm/cmm_parser.o \
    $(BUILD)/cmm/cmm_data.o \
+   $(BUILD)/cmm/cmm_product.o \
    $(BUILD)/cmm/cmm_decl.o \
    $(BUILD)/cmm/comp.o \
+   $(BUILD)/cmm/comp-lib.o \
+   $(BUILD)/cmm/comp-tpl.o \
+   $(BUILD)/cmm/comp-token.o \
+   $(BUILD)/cmm/comp-lambda.o \
+   $(BUILD)/cmm/comp-foreign.o \
    $(BUILD)/cmm/comp-passes.o \
    $(BUILD)/cmm/comp-lower.o \
    $(BUILD)/cmm/cmm-classes.o \
+   $(BUILD)/cmm/cmm-text-passes.o \
    $(BUILD)/cmm/lower-lifetime.o \
    $(BUILD)/cmm/cmm-passes.o \
    $(BUILD)/cmm/sem-types.o \
    $(BUILD)/cmm/type-rules.o \
    $(BUILD)/cmm/c2cpp.o \
-   $(BUILD)/cmm/c2py.o \
    $(BUILD)/cmm/cpp-common.o \
    $(BUILD)/cmm/cpp-lib.o \
-   $(BUILD)/cmm/cmm-front.o \
-   $(BUILD)/cmm/cmm-app.o \
-   $(BUILD)/cmm/cmm_main.o \
+   $(BUILD)/cmm/c2py.o \
+   $(BUILD)/cmm/qt-comp.o \
+   $(BUILD)/cmm/c2py-qt.o \
    $(BUILD)/cmm/instr-asm.o \
    $(BUILD)/cmm/instr-asm-data.o \
    $(BUILD)/cmm/instr-asm-stat.o \
@@ -71,7 +76,11 @@ cmm_OBJECTS = \
    $(BUILD)/cmm/basic.o \
    $(BUILD)/cmm/basic-expr.o \
    $(BUILD)/cmm/basic-ffi.o \
+   $(BUILD)/cmm/foreign-symbols.o \
    $(BUILD)/cmm/dump.o \
+   $(BUILD)/cmm/cmm-front.o \
+   $(BUILD)/cmm/cmm-app.o \
+   $(BUILD)/cmm/cmm_main.o \
    $(BUILD)/cmm/cminirt-host.o \
    $(BUILD)/cmm/cminirt.o
 
@@ -90,19 +99,19 @@ $(cmm_OBJECTS): | $(BUILD)/cmm-grammar.stamp
 
 $(cmm_OBJECTS): $(CONFIG_STAMP)
 
-$(BUILD)/cmm/cmm_parser.o: cmm_parser.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
-
-$(BUILD)/cmm/cmm_product.o: cmm_product.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
-
 $(BUILD)/cmm/cmm_lexer.o: cmm_lexer.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/cmm_parser.o: cmm_parser.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/cmm_data.o: cmm_data.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm_product.o: cmm_product.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -111,6 +120,26 @@ $(BUILD)/cmm/cmm_decl.o: cmm_decl.cc
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cmm/comp.o: comp.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-lib.o: comp-lib.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-tpl.o: comp-tpl.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-token.o: comp-token.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-lambda.o: comp-lambda.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/comp-foreign.o: comp-foreign.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -123,6 +152,10 @@ $(BUILD)/cmm/comp-lower.o: comp-lower.cc
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/cmm/cmm-classes.o: cmm-classes.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-text-passes.o: cmm-text-passes.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -146,10 +179,6 @@ $(BUILD)/cmm/c2cpp.o: c2cpp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/c2py.o: c2py.cc
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
-
 $(BUILD)/cmm/cpp-common.o: cpp-common.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
@@ -158,15 +187,15 @@ $(BUILD)/cmm/cpp-lib.o: cpp-lib.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/cmm-front.o: cmm-front.cc
+$(BUILD)/cmm/c2py.o: c2py.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/cmm-app.o: cmm-app.cc
+$(BUILD)/cmm/qt-comp.o: qt-comp.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/cmm/cmm_main.o: cmm_main.cc
+$(BUILD)/cmm/c2py-qt.o: c2py-qt.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -202,7 +231,23 @@ $(BUILD)/cmm/basic-ffi.o: basic-ffi.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/cmm/foreign-symbols.o: foreign-symbols.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/cmm/dump.o: dump.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-front.o: cmm-front.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm-app.o: cmm-app.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/cmm/cmm_main.o: cmm_main.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(cmm_FLAGS) -MMD -MP -c $< -o $@
 
@@ -271,10 +316,22 @@ test-qt-headers: cmm.bin
 test-lib-source: cmm.bin
 	sh test-lib-source.sh
 
+test-getenv:
+	sh test-getenv.sh
+
+test-options: cmm.bin
+	sh test-options.sh
+
+qt-factory:
+	mkdir -p ../_build/qt5 && g++ -shared -fPIC -w -fkeep-inline-functions -DQT_NO_OPENGL $$(pkg-config --cflags Qt5Widgets) qt-inline.cc -o ../_build/qt5/libcm-qt-inline.so $$(pkg-config --libs Qt5Widgets) && g++ -shared -fPIC $$(pkg-config --cflags Qt5Widgets Qt5UiTools) qt-factory.cc -o ../_build/qt5/libcm-qt-factory.so -L../_build/qt5 -lcm-qt-inline -Wl,-rpath,'$$ORIGIN' $$(pkg-config --libs Qt5Widgets Qt5UiTools)
+
+test-foreign: cmm.bin
+	sh test-foreign.sh
+
 test-qt4-lib: cmm.bin
 	sh test-qt4-lib.sh
 
-quick: test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers
+quick: test-pasm test-basic test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-lib-source test-getenv test-foreign test-options
 
 # CLEAN
 
@@ -293,4 +350,4 @@ clean:
 	- rm -rf $(BUILD)
 	test -z "$(CLEAN_FILES)" || rm -f $(CLEAN_FILES)
 
-.PHONY: all clean FORCE parser test-self test-pasm test-basic test-basic-qt test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-qt-headers test-lib-source test-qt4-lib quick
+.PHONY: all clean FORCE parser test-self test-pasm test-basic test-basic-qt test-errors test-lowered test-rewind test-mangle test-weak test-ti test-lib-headers test-libstdcxx test-qt-headers test-lib-source test-getenv test-options qt-factory test-foreign test-qt4-lib quick

@@ -20,10 +20,7 @@ mkdir -p "$B/cmm" "$B/moc" || exit 2
 
 SOURCES="view-main view edit tree prop info opt colorbutton toolbutton code-utils code-tree code-comp code-import area files"
 # the sources of the compiler ../cmm (as CMM_OWN of ../qview/build-cmm-real.sh)
-CMM_OWN="cmm_lexer cmm_parser cmm_data cmm_product cmm_decl comp comp-passes comp-lower cmm-classes lower-lifetime
- cmm-passes sem-types type-rules c2cpp cpp-common cpp-lib c2py qt-comp
- c2py-qt instr-asm instr-asm-data instr-asm-stat instr-asm-class instr-pasm
- cminirt-host basic basic-expr basic-ffi dump cmm-front cmm-app"
+CMM_OWN="$(grep -v '^#' $TOP/cmm/compiler-sources.txt | sed 's/\.cpp$//; s/\.cc$//' | tr '\n' ' ') cminirt-host"
 MOC_HEADERS="view edit tree prop info area files"
 UTILS="conv str inf textio envio"
 DEFS=${DEFS:-"USE_QT4 USE_CMM USE_AREA USE_FILES USE_LAMBDA"}
@@ -40,7 +37,7 @@ QT_DEFS="-D _REENTRANT -D QT_NO_USING_NAMESPACE -D QT_MOC_COMPAT -D QT_NO_DEBUG 
 QT_INC="-isystem $OUT/include -isystem $OUT/include/QtCore -isystem $OUT/include/QtGui -isystem $OUT/x11inc"   # (library headers: inline functions on demand)
 MOC_INC="-I $OUT/include -I $OUT/include/QtCore -I $OUT/include/QtGui"
 INC="-I $TOP/qview -I $TOP/utils -I $TOP/gram -I $TOP/cmm -I $TOP/cminirt"
-CMM="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_INC $STD $QT_DEFS $INC $D_CMM"   # (before /usr/include: Qt 4.8 of the system is there)
+CMM="$CMM_BIN --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $QT_INC $STD $QT_DEFS $INC $D_CMM"   # (before /usr/include: Qt 4.8 of the system is there)
 
 fail=0
 echo "1. cmm (Qt 4.4.3 of _build/qt4-x11, the real libstdc++)"
@@ -72,7 +69,7 @@ if [ -f "$B/cmm/cminirt.o" ]; then r=OK; else r="FAIL: $(grep -a -m1 -E ' error:
 printf "  %-12s %s\n" cminirt "$r"
 OBJECTS="$OBJECTS $B/cmm/cminirt.o"
 # the assemblers of the generators (C): one object of each library, only its interface is global
-CMM_C="$CMM_BIN --lib-headers --lib-inline --mangle=itanium -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $STD"
+CMM_C="$CMM_BIN --lib-headers --lib-inline -imacros $B/predef.h -isystem $TOP/cminirt/include/cxx-std $STD"
 asm_library ()   # directory, pattern of the global symbols ("" = all), sources
 {
    dir=$1; keep=$2; shift 2

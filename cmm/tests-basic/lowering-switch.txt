@@ -1,0 +1,28 @@
+make 100
+make 1
+zero
+drop 1
+drop 100
+0
+make 100
+make 2
+drop 2
+drop 100
+11
+make 100
+other
+drop 100
+2
+make 0
+drop 0
+make 1
+after switch 1
+drop 1
+make 2
+make 52
+drop 52
+after switch 2
+drop 2
+make 3
+drop 3
+sum 11

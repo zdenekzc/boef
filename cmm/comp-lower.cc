@@ -4,6 +4,7 @@
 #include "c2cpp.h"
 #include "cmm-classes.h"   // pozdni pruchody: tridy, kody typu pro pretizeni
 #include "cpp-common.h"    // resolve_cpp: vyber funkci trid C++ (Qt)
+#include "sem-types.h"     // the check of types: SemType in place of the text codes
 #include "textio.h"        // recallFileName
 
 #include "inf.h" // trace 
@@ -259,9 +260,8 @@ public:
       if (CmmSimpleDecl * vd = b->toSimpleDecl ())
          ctor_decl (vd);
       if (CmmNewExpr * n = b->toNewExpr ())
-         if (n->type1 != nullptr && n->type1->type_spec != nullptr && n->init_list != nullptr &&
-             (n->type1->ptr == nullptr || n->type1->ptr->first == nullptr))
-            ctor_list (complete_class (class_of_type (spec_type (n->type1->type_spec))), n->init_list);
+         if (n->init_list != nullptr)
+            ctor_list (new_class (n), n->init_list);
       if (CmmMemberInitializer * m = b->toMemberInitializer ())
          if (func != nullptr && m->simp_name != nullptr && m->params != nullptr)
          {
@@ -313,9 +313,8 @@ void parser_conversion_node (CmmBasic * b, CmmSimpleDecl * func)
    Conversions c;
    c.func = func;
    if (CmmNewExpr * n = b->toNewExpr ())
-      if (n->type1 != nullptr && n->type1->type_spec != nullptr && n->init_list != nullptr &&
-          (n->type1->ptr == nullptr || n->type1->ptr->first == nullptr))
-         c.ctor_list (complete_class (class_of_type (spec_type (n->type1->type_spec))), n->init_list);
+      if (n->init_list != nullptr)
+         c.ctor_list (new_class (n), n->init_list);
    if (CmmMemberInitializer * m = b->toMemberInitializer ())
       if (func != nullptr && m->simp_name != nullptr && m->params != nullptr)
       {
@@ -345,16 +344,6 @@ void parser_conversion_node (CmmBasic * b, CmmSimpleDecl * func)
       }
 }
 
-/* true => nektery argument / return dostal docasny objekt (pak znovu resolve_temps) */
-bool resolve_conversions (CmmItemSect * list)
-{
-   if (list == nullptr) return false;
-   Conversions c;
-   c.count (list);
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      c.visit (item);
-   return c.changed > 0;
-}
 
 /* ======================================================================
 
@@ -611,6 +600,7 @@ void OperatorLower::rename_decl (CmmSimpleDecl * d)
    string name = op_func_name (suffix, op_param_count (d) + (member ? 1 : 0));
    if (name == "") return;
    d->item_name = name;
+   cm_decl_renames ++;
    for (CmmDeclarator * dc = d->declarator; dc != nullptr; dc = dc->inner_declarator)
       if (CmmBasicDeclarator * b = dc->toBasicDeclarator ())
       {
@@ -651,6 +641,7 @@ void OperatorLower::name_dummy (CmmSimpleDecl * d)
             bd->qual_name = sn;
             s->declarator = bd;
             s->item_name = sn->id;
+            cm_decl_renames ++;
             sn->item_decl = s;
          }
 }
@@ -686,6 +677,7 @@ void OperatorLower::name_ctor_params (CmmSimpleDecl * d)
                up->inner_declarator = bd;
             }
             s->item_name = sn->id;
+            cm_decl_renames ++;
             sn->item_decl = s;
          }
 }
@@ -708,30 +700,6 @@ void OperatorLower::collect_class (CmmClass * cls)
    }
 }
 
-void OperatorLower::collect (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      if (CmmClass * cls = item->toClass ())
-         collect_class (cls);
-      else if (CmmTypedef * td = item->toTypedef ())
-         collect_class (td->type_spec != nullptr ? td->type_spec->toClass () : nullptr);
-      else if (CmmNamespace * ns = item->toNamespace ())
-         collect (ns->members);
-      else if (CmmExtern * ext = item->toExtern ())
-      {
-         if (ext->language == "C++" || ext->language == "\"C++\"") continue;   // tridy C++ (Qt) - c2c-cpp.cc
-         collect (ext->members);
-         // extern QDataStream & operator>> (QDataStream &, QStringList &); (Qt 2 qstringlist.h)
-         if (ext->inner_declaration != nullptr)
-            if (CmmSimpleDecl * d = ext->inner_declaration->toSimpleDecl ())
-               if (d->is_function || is_func_decl (d)) rename_decl (d);
-      }
-      else if (CmmSimpleDecl * d = item->toSimpleDecl ())
-      {
-         if (d->is_function || is_func_decl (d)) rename_decl (d);   // i T::operator+ mimo tridu
-      }
-}
 
 /* metody operatoru tridy (i zdedene) s danym poctem parametru */
 void OperatorLower::methods (CmmClass * cls, string name, int params, Sequence <CmmSimpleDecl *> & result)
@@ -993,6 +961,10 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
       methods (cls, name, rest.size (), cands);
       for (int i = 0; i < cands.size (); i++)
       {
+         // (an operator = of a base is hidden by the one of the class, the implicit one too:
+         //  d = e with struct Derived : Base and Base::operator = called only the operator of
+         //  the base - the members of Derived were not assigned)
+         if (name == "operator_assign" && complete_class (member_class (cands.get (i))) != complete_class (cls)) continue;
          int s = ov_score (cands.get (i), rest) + 10;   // objekt: shoda
          if (s > sm) { sm = s; fm = cands.get (i); }
       }
@@ -1449,20 +1421,30 @@ static void hoist_class (CmmClass * outer, CmmItemSect * list, int depth)
    }
 }
 
+/* the classes read outside of functions and of other classes, not in extern "C++" (the classes
+   of C++ of Qt 5 stay) - written by the parser when they are read (docs/single-pass.md S6), so
+   the pass does not go through all the declarations */
+static Sequence <CmmClass *> parser_top_classes;
+
+void parser_classes_reset ()
+{
+   parser_top_classes.clear ();
+}
+
+void parser_class_read (CmmClass * cls)
+{
+   parser_top_classes.add (cls);
+}
+
 void hoist_nested_classes (CmmItemSect * list)
 {
    if (list == nullptr) return;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
+   for (int i = 0; i < parser_top_classes.size (); i ++)
    {
-      if (CmmClass * cls = item->toClass ())
-         hoist_class (cls, list, 0);
-      else if (CmmNamespace * ns = item->toNamespace ())
-         hoist_nested_classes (ns->members);
-      else if (CmmExtern * ext = item->toExtern ())
-      {
-         if (ext->language == "C++" || ext->language == "\"C++\"") continue;   // tridy C++ (Qt 5) - beze zmeny
-         hoist_nested_classes (ext->members);
-      }
+      CmmClass * cls = parser_top_classes.get (i);
+      // (only a class that is an item of a list: not struct S { ... } in a declaration of a
+      //  variable or a typedef, not a pattern of a template - its item is the template)
+      if (cls->up != nullptr) hoist_class (cls, list, 0);
    }
 }
 
@@ -1479,7 +1461,10 @@ void parser_operators_reset ()
 void parser_operator_decl (CmmSimpleDecl * d)
 {
    if (parser_ops == nullptr) parser_operators_reset ();
-   if (d->is_function || is_func_decl (d)) parser_ops->rename_decl (d);
+   // -fone-class (B5): an operator of a class of the compiled source keeps its name of C++, as
+   // one of a header does - the generator finds it by the rules of C++ (cpp_op_candidates)
+   bool keep = cmm_sw.one_class && cmm_lib_main != "" && (member_class (d) != nullptr || d->method_implementation);
+   if ((d->is_function || is_func_decl (d)) && ! keep) parser_ops->rename_decl (d);
    if (member_class (d) != nullptr || d->method_implementation) parser_ops->name_ctor_params (d);
 }
 
@@ -1528,17 +1513,6 @@ CmmExpr * parser_operator_expr (CmmExpr * e, CmmSimpleDecl * cur_func)
    return parser_ops->lower (e);
 }
 
-/* cmm_main.cc: pred resolve_temps a resolve_overloads */
-void lower_operators (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   OperatorLower ops;
-   ops.casts = 0;
-   ops.collect (list);
-   // cecko: i bez operatoru - int (x) => (int) x (functional_cast)
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      ops.visit (item);
-}
 
 /* ======================================================================
 
@@ -1596,24 +1570,24 @@ public:
       }
    }
 
-   static bool code_pointer (string c) { return c.length () > 0 && c [0] == 'P'; }
-   static bool code_number (string c)
-   {
-      return ov_integral (c) || c == "f" || c == "d";
-   }
+   // (the types as the choice of an overload takes them: ov_sem, docs/sem-types-plan.md step 3;
+   // by the text codes a class named Price was a pointer)
+   static bool sem_pointer (SemType * t) { return t != nullptr && t->kind == SEM_POINTER; }
+   static bool sem_number (SemType * t) { return sem_integral (t) || sem_real (t); }
+   static bool sem_void_pointer (SemType * t) { return sem_pointer (t) && t->of != nullptr && t->of->kind == SEM_VOID; }
 
    /* shoda vysledku konverze s cilem: 4 stejny typ, 3 ukazatel / void *, 2 cislo,
       1 podminka (bool), 0 nehodi se */
    int score (CmmSimpleDecl * m, CmmType * target, bool cond)
    {
-      string rc = ov_code (op_result_type (m), false);
-      if (target == nullptr) return cond && (code_pointer (rc) || code_number (rc)) ? 1 : 0;
-      string tc = ov_code (target, false);
-      if (rc == tc) return 4;
-      if (code_pointer (rc) && code_pointer (tc))
-         return (tc == "Pv" || rc == "Pv") ? 3 : 0;
-      if (code_number (rc) && code_number (tc)) return 2;
-      if (tc == "b" && (code_pointer (rc) || code_number (rc))) return 1;
+      SemType * rs = ov_sem (op_result_type (m));
+      if (target == nullptr) return cond && (sem_pointer (rs) || sem_number (rs)) ? 1 : 0;
+      SemType * ts = ov_sem (target);
+      if (sem_same (rs, ts)) return 4;
+      if (sem_pointer (rs) && sem_pointer (ts))
+         return (sem_void_pointer (ts) || sem_void_pointer (rs)) ? 3 : 0;
+      if (sem_number (rs) && sem_number (ts)) return 2;
+      if (ts != nullptr && ts->kind == SEM_BOOL && (sem_pointer (rs) || sem_number (rs))) return 1;
       return 0;
    }
 
@@ -1752,7 +1726,7 @@ public:
             Sequence <CmmSimpleDecl *> ms;
             conv_methods (cls, ms);
             for (int i = 0; i < ms.size (); i++)
-               if (code_pointer (ov_code (op_result_type (ms.get (i)), false)))
+               if (sem_pointer (ov_sem (op_result_type (ms.get (i)))))
                {
                   CmmType * rt = op_result_type (ms.get (i));
                   ix->left = conv (ix->left, rt, false);
@@ -1937,13 +1911,14 @@ public:
    }
 };
 
-/* cmm_main.cc: pred resolve_ctors */
-void lower_copy_ctors (CmmItemSect * list)
+/* one node, after its children (the walk of the constructors, CtorSites of comp-passes.cc, does
+   it for each node before it chooses the constructors of the node - before 2026-12-21 a walk of
+   its own, lower_copy_ctors_decl) */
+void copy_ctor_node (CmmBasic * b)
 {
-   if (list == nullptr) return;
+   if (b == nullptr) return;
    CopyCtorLower c;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      c.visit (item);
+   c.fix (b);
 }
 
 /* konverzni operatory v parseru (bod 7.7 planu): uzel po svych synech (vyraz, deklarace s hodnotou,
@@ -1956,15 +1931,6 @@ void parser_conv_operator_node (CmmBasic * b, CmmSimpleDecl * func)
    c.fix (b);
 }
 
-/* cmm_main.cc: za prvnim resolve_types; true => neco se zmenilo (pak resolve_types) */
-bool lower_conv_operators (CmmItemSect * list)
-{
-   if (list == nullptr) return false;
-   ConvOperatorLower c;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      c.visit (item);
-   return c.changed > 0;
-}
 
 /* ======================================================================
 
@@ -2102,13 +2068,6 @@ public:
    }
 };
 
-void check_operators (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   OperatorCheck c;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      c.visit (item);
-}
 
 /* ======================================================================
 
@@ -2129,86 +2088,105 @@ void check_operators (CmmItemSect * list)
 
 enum CheckCat { CC_UNKNOWN, CC_NUMBER, CC_POINTER, CC_NULL, CC_CLASS, CC_FUNC };
 
-/* kod typu bez const (ov_code: i, d, Pc, PKc, S, jmeno tridy ...) */
-static string check_code (CmmType * t)
-{
-   string c = ov_code (t, false);
-   string r = "";
-   for (int i = 0; i < (int) c.length (); i++)
-      if (c [i] != 'K') r += c [i];
-   return r;
-}
+/* the type for the check, its text and the test of the same type: sem_plain, sem_plain_text,
+   sem_same (sem-types.cc; docs/sem-types-plan.md step 2 - before, the text code of ov_code) */
 
-static bool check_function_type (CmmType * t)
-{
-   for (int guard = 0; t != nullptr && guard < 20; guard ++)
-   {
-      if (t->toFunctionDeclarator () != nullptr) return true;
-      CmmType * s = strip_type (t);
-      if (s != nullptr && s != t) { t = s; continue; }
-      if (CmmPointerDeclarator * p = t->toPointerDeclarator ()) { t = p->type_from; continue; }
-      break;
-   }
-   return false;
-}
-
-/* kategorie typu cile */
-static CheckCat check_cat (CmmType * t, CmmClass * & cls)
+/* kategorie typu cile (sem: its type for the check) */
+static CheckCat check_cat (CmmType * t, CmmClass * & cls, SemType * & sem)
 {
    cls = nullptr;
+   sem = nullptr;
    if (t == nullptr) return CC_UNKNOWN;
-   if (check_function_type (t)) return CC_FUNC;
-   string c = check_code (t);
-   if (c == "" || c == "v") return CC_UNKNOWN;   // void / typ neurceny
-   if (c [0] == 'P') return CC_POINTER;
-   if (ov_integral (c) || ov_real (c)) return CC_NUMBER;
+   sem = sem_plain (t);
+   if (sem == nullptr) return CC_UNKNOWN;
+   // a function, a pointer to a function
+   SemType * inner = sem;
+   for (int guard = 0; inner != nullptr && inner->kind == SEM_POINTER && guard < 50; guard ++) inner = inner->of;
+   if (inner != nullptr && inner->kind == SEM_FUNCTION) return CC_FUNC;
+   switch (sem->kind)
+   {
+      case SEM_VOID: case SEM_UNKNOWN: return CC_UNKNOWN;   // void / typ neurceny
+      case SEM_POINTER: return CC_POINTER;
+      case SEM_FUNCTION: return CC_FUNC;
+      case SEM_CLASS: case SEM_NAMED: break;
+      default: return CC_NUMBER;   // the numbers, bool, an enumeration
+   }
    cls = class_of_type (t);
    if (cls == nullptr || is_cpp_class (cls)) return CC_UNKNOWN;
    return CC_CLASS;
 }
 
 /* kategorie hodnoty vyrazu (literaly: 0 a nullptr jsou ukazatel null, "abc" je char *) */
-static CheckCat check_expr_cat (CmmExpr * e, CmmClass * & cls, string & code)
+static CheckCat check_expr_cat (CmmExpr * e, CmmClass * & cls, SemType * & sem)
 {
    cls = nullptr;
-   code = "";
+   sem = nullptr;
    if (e == nullptr) return CC_UNKNOWN;
    while (e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr) e = e->toSubexprExpr ()->param;
    if (e->kind == intValue)
    {
-      code = "i";
+      sem = sem_basic (SEM_INT, false);
       if (e->toIntValue () != nullptr && e->toIntValue ()->value == "0") return CC_NULL;
       return CC_NUMBER;
    }
-   if (e->kind == stringValue) { code = "Pc"; return CC_POINTER; }
+   if (e->kind == stringValue) { sem = sem_pointer_to (sem_basic (SEM_CHAR, false)); return CC_POINTER; }
    if (e->kind == condExpr)
    {
       // c ? "a" : "b" - podle vetvi (resolve_types mu muze dat typ string); ruzne => neznamo
       CmmAssignmentExpr * ce = e->toAssignmentExpr ();
       CmmClass * c2 = nullptr;
-      string code2;
-      CheckCat a = check_expr_cat (ce->middle, cls, code);
-      CheckCat b = check_expr_cat (ce->right, c2, code2);
-      if (a == CC_NULL) { a = b; code = code2; cls = c2; }
-      else if (b == CC_NULL) b = a;
-      if (a == b && code == code2 && cls == c2) return a;
+      SemType * sem2 = nullptr;
+      CheckCat a = check_expr_cat (ce->middle, cls, sem);
+      CheckCat b = check_expr_cat (ce->right, c2, sem2);
+      if (a == CC_NULL) { a = b; sem = sem2; cls = c2; }
+      else if (b == CC_NULL) { b = a; sem2 = sem; c2 = cls; }
+      if (a == b && sem_same (sem, sem2) && cls == c2) return a;
       cls = nullptr;
-      code = "";
+      sem = nullptr;
       return CC_UNKNOWN;
    }
-   if (e->kind == charValue || e->kind == realValue) { code = e->kind == charValue ? "c" : "d"; return CC_NUMBER; }
+   if (e->kind == charValue || e->kind == realValue)
+   {
+      sem = sem_basic (e->kind == charValue ? SEM_CHAR : SEM_DOUBLE, false);
+      return CC_NUMBER;
+   }
    if (e->kind == simpleName)
    {
       string n = get_simple_name (e);
       if (n == "nullptr" || n == "NULL") return CC_NULL;
-      if (n == "true" || n == "false") { code = "b"; return CC_NUMBER; }
+      if (n == "true" || n == "false") { sem = sem_basic (SEM_BOOL, false); return CC_NUMBER; }
    }
    if (e->item_decl != nullptr)
       if (CmmSimpleDecl * d = e->item_decl->toSimpleDecl ())
          if ((d->is_function || is_func_decl (d)) && e->kind == simpleName) return CC_FUNC;   // f jako hodnota
-   CheckCat r = check_cat (e->item_type, cls);
-   if (r != CC_UNKNOWN) code = check_code (e->item_type);
+   CheckCat r = check_cat (e->item_type, cls, sem);
+   if (r == CC_UNKNOWN) sem = nullptr;
    return r;
+}
+
+/* the calls whose result is not used: the expression of a statement, the third part of for,
+   the parts of a comma expression there (the parser tells, on_simple_statement). Kept only for
+   --basic with the functions found among the linked symbols (TypeCheck::foreign_check). */
+static Dictionary <CmmBasic *, bool> parser_plain_calls;
+
+void parser_plain_expr (CmmExpr * e)
+{
+   int guard = 0;
+   bool more = true;
+   while (e != nullptr && more && guard < 1000)
+   {
+      guard ++;
+      more = false;
+      if (e->kind == subexprExpr && e->toSubexprExpr ()->param != nullptr) { e = e->toSubexprExpr ()->param; more = true; }
+      else if (e->kind == commaExpr)
+         if (CmmBinaryExpr * be = e->toBinaryExpr ())
+         {
+            parser_plain_expr (be->right);
+            e = be->left;
+            more = true;
+         }
+   }
+   if (e != nullptr && e->toCallExpr () != nullptr) parser_plain_calls.store (e, true);
 }
 
 class TypeCheck : public TreeIfc
@@ -2227,21 +2205,22 @@ public:
    {
       CmmClass * lc = nullptr;
       CmmClass * rc = nullptr;
-      string rcode;
-      CheckCat l = check_cat (t, lc);
-      CheckCat r = check_expr_cat (e, rc, rcode);
+      SemType * ls = nullptr;
+      SemType * rs = nullptr;
+      CheckCat l = check_cat (t, lc, ls);
+      CheckCat r = check_expr_cat (e, rc, rs);
       if (l == CC_UNKNOWN || r == CC_UNKNOWN || l == CC_FUNC) return "";
-      string lcode = check_code (t);
       bool ok = true;
       switch (l)
       {
          case CC_NUMBER:
-            ok = r == CC_NUMBER || r == CC_NULL || (lcode == "b" && (r == CC_POINTER || r == CC_FUNC));
+            ok = r == CC_NUMBER || r == CC_NULL || (ls->kind == SEM_BOOL && (r == CC_POINTER || r == CC_FUNC));
             break;
          case CC_POINTER:
             if (r == CC_NULL || r == CC_FUNC) ok = true;
             else if (r != CC_POINTER) ok = false;
-            else if (lcode == rcode || lcode == "Pv" || rcode == "Pv") ok = true;     // void * jako v C
+            else if (sem_same (ls, rs) || (ls->of != nullptr && ls->of->kind == SEM_VOID) ||
+                     (rs != nullptr && rs->of != nullptr && rs->of->kind == SEM_VOID)) ok = true;     // void * jako v C
             else
             {
                CmmClass * lp = class_of_ptr (strip_type (t));
@@ -2260,8 +2239,8 @@ public:
       }
       if (ok) return "";
       string from = r == CC_NULL ? string ("0") :
-                    r == CC_CLASS && rc != nullptr ? rc->item_name : ov_code_text (rcode);
-      string to = l == CC_CLASS && lc != nullptr ? lc->item_name : ov_code_text (lcode);
+                    r == CC_CLASS && rc != nullptr ? rc->item_name : sem_plain_text (rs);
+      string to = l == CC_CLASS && lc != nullptr ? lc->item_name : sem_plain_text (ls);
       return to + " <- " + from;
    }
 
@@ -2269,6 +2248,83 @@ public:
    {
       string m = mismatch (a->left->item_type, a->right);
       if (m != "") report (a, "Incompatible types in assignment: " + m);
+   }
+
+   /* --basic, a class and its functions found among the symbols of the linked libraries
+      (comp-foreign.cc; docs/basic-foreign-names.md): the symbols give neither the size of the
+      class nor the result type of a function - an object of the class cannot be made here, and
+      a function can only be called as a statement (the attributes foreign, procedure) */
+   CmmClass * foreign_class (CmmClass * cls)
+   {
+      // (size 0: not known; a factory may have told the size - comp-foreign.cc)
+      cls = complete_class (cls);
+      return cls != nullptr && find_attr (cls->attr, "foreign") != nullptr && attr_value (cls->attr, "size") == "0" ? cls : nullptr;
+   }
+
+   void foreign_check (CmmBasic * b)
+   {
+      if (CmmCallExpr * call = b->toCallExpr ())
+      {
+         /* an argument that is left out (decided by the user on 2026-12-25): a symbol does not
+            give the default values of the parameters, so no value is invented - the function of
+            the symbols is not used for such a call (with the headers of the library the class
+            is read from its header before this check, see foreign_header in comp-foreign.cc) */
+         if (CmmSimpleDecl * f = called_decl (call))
+            if (find_attr (f->attr, "name") != nullptr)
+            {
+               CmmClass * mc = member_class (f) != nullptr ? member_class (f) : f->outer_class;
+               int args = 0;
+               if (call->param_list != nullptr)
+                  for (CmmItem * a = call->param_list->first; a != nullptr; a = a->next) args ++;
+               if (mc != nullptr && find_attr (mc->attr, "foreign") != nullptr)
+               {
+                  // (the overload is chosen later, by the plan of the call: any function of the
+                  // name with that number of parameters will do)
+                  Sequence <CmmSimpleDecl *> list;
+                  cpp_candidates (mc, f->item_name, false, list);
+                  bool fits = list.size () == 0;
+                  int least = -1;
+                  for (int i = 0; i < (int) list.size () && ! fits; i++)
+                  {
+                     Sequence <CmmSimpleDecl *> params;
+                     bool vararg = false;
+                     param_list (list [i], params, vararg);
+                     int n = params.size ();
+                     if (n == args || (vararg && n <= args)) fits = true;
+                     if (n > args && (least < 0 || n < least)) least = n;
+                  }
+                  if (! fits && least >= 0)
+                     report (call, f->item_name + " with " + IntToStr (args) + " of " + IntToStr (least) +
+                                   " arguments: the function was found among the symbols of the linked libraries, " +
+                                   "which do not give the default values of arguments (give all the arguments, or the " +
+                                   "directories of the headers: -isystem)");
+               }
+            }
+         if (call->left != nullptr && ! parser_plain_calls.contains (call))
+            if (CmmSimpleDecl * f = called_decl (call))
+               if (find_attr (f->attr, "procedure") != nullptr)
+                  report (call, "The result of " + f->item_name + " is used: the function was found among the symbols of " +
+                                "the linked libraries, which do not give its result type (declare the function)");
+      }
+      else if (CmmSimpleDecl * d = b->toSimpleDecl ())
+      {
+         if (d->is_function || is_func_decl (d) || is_ref_decl (d) || d->item_type == nullptr) return;
+         CmmType * t = strip_type (d->item_type);
+         if (t != nullptr && t->toClass () != nullptr)
+            if (CmmClass * c = foreign_class (t->toClass ()))
+               report (d, "Object of the class " + c->item_name + ": the class was found among the symbols of the linked " +
+                          "libraries, which do not give its size (only pointers and references to it can be used)");
+      }
+      else if (b->kind == newExpr)
+      {
+         // (the class the expression names: new T and new T (args), not new T * [n])
+         CmmNewExpr * n = b->toNewExpr ();
+         CmmClass * pc = new_class (n);
+         if (pc != nullptr)
+            if (CmmClass * c = foreign_class (pc))
+               report (b, "new " + c->item_name + ": the class was found among the symbols of the linked libraries, " +
+                          "which do not give its size");
+      }
    }
 
    void check_decl (CmmSimpleDecl * d)
@@ -2361,6 +2417,7 @@ public:
 
    void check (CmmBasic * b)
    {
+      if (cmm_sw.foreign_symbols) foreign_check (b);
       if (CmmCallExpr * call = b->toCallExpr ()) check_call (call);
       else if (CmmBinaryExpr * be = b->toBinaryExpr ())
       {
@@ -2393,13 +2450,6 @@ public:
    }
 };
 
-void check_types (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   TypeCheck c;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      c.visit (item);
-}
 
 /* ======================================================================
 
@@ -2512,7 +2562,7 @@ static CmmExpr * stream_item (CmmExpr * right, bool err, CmmExpr * acc)
       return stream_add (acc, stream_print (err, text, nullptr));
    }
 
-   /* objekt tridy C-- s metodou c_str () (string jako trida, lib/cmm-string.h): %s, x.c_str () */
+   /* objekt tridy C-- s metodou c_str () (string as a class, lib/cmm-string-rc.h): %s, x.c_str () */
    CmmClass * oc = class_of_type (right->item_type);
    // (--lib-headers: std::string is a class of the library - also the result of a call,
    // cout << name.toStdString (): the address of the temporary object was printed)
@@ -2602,7 +2652,7 @@ void parser_stream_stat (CmmSimpleStat * st)
 }
 
 /* kontroly v parseru (bod 7.8 planu): uzly se zapamatuji pri cteni (vyraz po prevodech, deklarace,
-   return) a zkontroluji po parsovani - tela nepouzitych metod instanci sablon (tpl_ast_drop_unused)
+   return) a zkontroluji po parsovani - tela nepouzitych metod instanci sablon (nectou se)
    se nekontroluji; jen seznam, bez pruchodu stromem. Pruchody check-operators a check-types zruseny. */
 static Sequence <CmmBasic *> * parser_check_nodes = nullptr;
 static Sequence <CmmSimpleDecl *> * parser_check_funcs = nullptr;
@@ -2643,14 +2693,6 @@ void parser_checks_finish ()
    }
 }
 
-/* cmm_main.cc: po resolve_types, pred generatory */
-void lower_streams (CmmItemSect * list)
-{
-   if (list == nullptr) return;
-   StreamLower lower;
-   for (CmmItem * item = list->first; item != nullptr; item = item->next)
-      lower.visit (item);
-}
 
 
 /* --------------------------------------------------------------------- */

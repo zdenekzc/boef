@@ -137,9 +137,12 @@ void ToPy::put_owner_scope (CmmScope * scope)
 
 void ToPy::put_expr_owner (CmmExpr * expr)
 {
-    if (expr->item_owner != nullptr)
+    // (an owner that is a class and no variable - a name used in a method written outside
+    //  of the class - prints nothing: no dot, the prefix is self)
+    CmmScope * scope = expr->item_owner;
+    if (scope != nullptr && (scope->owner_var != nullptr || scope->owner_expr != nullptr))
     {
-        put_owner_scope (expr->item_owner);
+        put_owner_scope (scope);
         put_dot ();
     }
 }
@@ -178,7 +181,8 @@ void ToPy::send_qualified_name (CmmExpr * expr)
         }
         else if (simple_name->item_decl != nullptr)
         {
-            if (simple_name->item_owner == nullptr)
+            CmmScope * owner = simple_name->item_owner;
+            if (owner == nullptr || (owner->owner_var == nullptr && owner->owner_expr == nullptr))
                 custom_prefix (simple_name->item_decl);
         }
         else if (class_stack.size () != 0)
@@ -227,7 +231,12 @@ void ToPy::send_expr_list (CmmItemSect * param)
         if (! first) // cecko: ! misto not (samopreklad)
             send (",");
         first = false;
-        send_versatile_expr (item);
+        // (the generated send_versatile_expr does not know the binary expressions:
+        //  the argument of f (x + 1) was lost, as in ToCpp::send_versatile_expr)
+        if (CmmExpr * expr = item->toExpr ())
+            send_expr (expr);
+        else
+            send_versatile_expr (item);
     }
 }
 
@@ -444,7 +453,8 @@ void ToPy::send_simple_declaration (CmmSimpleDecl * simple_decl)
 
 void ToPy::send_simple_item (CmmSimpleDecl * simple_item)
 {
-    if (!simple_item->is_function)
+    // (a constructor has is_constructor, not is_function)
+    if (!simple_item->is_function && !simple_item->is_constructor && !simple_item->is_destructor)
     {
         CmmSimpleDecl * var = simple_item;
         if (convClass (var->item_context) == nullptr)
@@ -483,7 +493,16 @@ void ToPy::send_simple_item (CmmSimpleDecl * simple_item)
                 if (func->is_constructor)
                 {
                     send ("__init__");
-                    send_declarator (func->declarator);
+                    // (the declarator of a constructor is only the list of the parameters)
+                    CmmDeclarator * d = func->declarator;
+                    if (d != nullptr && d->kind == constructorDeclarator)
+                    {
+                        send ("(");
+                        send_parameter_declaration_list (d->toConstructorDeclarator ()->parameters);
+                        send (")");
+                    }
+                    else
+                        send_declarator (d);
                 }
                 else if (func->method_implementation)
                 {
@@ -829,9 +848,26 @@ void ToPy::initialize_member (CmmSimpleDecl * var, CmmMemberInitializer * item)
     custom_prefix (var);
     put_name (var);
     send ("=");
-    #if 0
-    initialize_variable_with_value_list (var, item->params->items);
-    #endif
+    // (the value: one argument is the value itself, more are a call of the type)
+    int n = 0;
+    if (item->params != nullptr)
+        for (CmmItem * p = item->params->first; p != nullptr; p = p->next) n ++;
+    if (n == 1)
+        send_expr_list (item->params);
+    else if (n == 0)
+    {
+        Sequence <CmmExpr*> empty;
+        initialize_variable_with_value_list (var, empty);
+    }
+    else
+    {
+        if (var->type_spec != nullptr)
+            send_expr (var->type_spec);
+        send ("(");
+        send_expr_list (item->params);
+        send (")");
+    }
+    style_new_line ();
 }
 
 void ToPy::constructor_initializers (CmmClass * cls, CmmConstructorDecl * func)
@@ -874,8 +910,8 @@ void ToPy::constructor_initializers (CmmClass * cls, CmmConstructorDecl * func)
 
     if (base_list.size  () == 0)
         initialize_base (cls, nullptr);
-
-    int cnt = var_list.size ();
+    
+    int cnt = base_list.size (); // (was var_list.size (): the base of a constructor with no member initializer was lost)
     for (int inx = 0; inx < cnt; inx ++)
     {
         initialize_base (cls, base_list.get (inx));
@@ -942,8 +978,9 @@ void ToPy::send_class_declaration (CmmClass * cls)
                 if (item->kind == visibilityKind)
                 {
                 }
-                else if (item->kind == simpleDecl)
+                else if (item->kind == simpleDecl || item->kind == constructorDecl)
                 {
+                    // (constructorDecl: a constructor written in the class)
                     send_simple_declaration (item->toSimpleDecl ());
                 }
             }
@@ -1328,7 +1365,13 @@ void ToPy::put_stat (CmmItem * stat)
     else if (stat->kind == withStat)
         send_with_stat (stat->toWithStat ());
     else if (stat->kind == simpleDecl)
-        send_simple_declaration (stat->toSimpleDecl ());
+    {
+        // (the body of a method written outside of its class is printed in the class:
+        //  implementation_list in send_class_declaration)
+        CmmSimpleDecl * simple = stat->toSimpleDecl ();
+        if (! simple->method_implementation || class_stack.size () != 0)
+            send_simple_declaration (simple);
+    }
     else if (stat->kind == compoundStat)
         send_compound_stat (stat->toCompoundStat ());
     else if (stat->kind == caseStat)

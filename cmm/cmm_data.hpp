@@ -906,6 +906,7 @@ public:
    bool cont_line;
    bool temp_storage;
    CmmItemSect * elem_init;
+   bool moved_result;
    bool is_signal;
    bool is_slot;
    string prop_read;

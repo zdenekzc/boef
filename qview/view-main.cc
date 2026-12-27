@@ -206,6 +206,7 @@ int main (int argc, char * argv [])
         if (args [1] == "--run-c") w.runCmmToC ();
         else if (args [1] == "--run-nasm") w.runNasm ();
         else if (args [1] == "--run-basic") w.runBasic ();
+        else if (args [1] == "--run-basic-process") w.runBasicProcess (true);   // cmm.bin --basic in a process of its own, waited for
         else if (args [1] == "--run-cmm") w.runCmm ();
         else if (args [1] == "--run-py") w.runCmmToPy ();
         else { fprintf (stderr, "qview: unknown option %s\n", args [1].toLocal8Bit ().constData ()); return 1; }

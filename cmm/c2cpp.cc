@@ -614,6 +614,22 @@ void ToCpp::send_simple_stat (CmmSimpleStat * stat)
 }
 #endif
 
+/* case low ... high: of GNU - with spaces around the dots (case - 3...- 1: is a number "3..."
+   for the lexer of C) */
+void ToCpp::send_case_stat (CmmCaseStat * param)
+{
+   send ("case");
+   send_expr (param->case_expr);
+   if (param->case_high != nullptr)
+   {
+      put (" ");        // (send leaves out the space before a dot)
+      send ("...");
+      style_space ();
+      send_expr (param->case_high);
+   }
+   send (":");
+}
+
 void ToCpp::send_declaration_list (CmmDeclSect * sect)
 {
     if (sect != nullptr)
@@ -859,8 +875,10 @@ void ToCpp::send_class_declaration (CmmClass * cls)
 
 void ToCpp::lookup_constructors (CmmClass * cls)
 {
+    // (the loop ran to cnt, which is 0: no constructor of the class was ever counted)
     int cnt = 0;
-    for (int inx = 0; inx < cnt ; inx ++)
+    int size = cls->item_list.size ();
+    for (int inx = 0; inx < size ; inx ++)
     {
         CmmDecl * item = cls->item_list.get (inx);
         CmmSimpleDecl * simple_decl = item->toSimpleDecl ();
@@ -972,6 +990,9 @@ void ToInitCpp::send_stat (CmmItem * stat)
     }
     if (only_init)
     {
+        // (a constructor or destructor written in the class)
+        if (CmmSimpleDecl * sd = stat->toSimpleDecl ())
+            if (sd->is_constructor || sd->is_destructor) skip = true;
         if (kind == namespaceDecl || 
             kind == classDecl ||
             kind == enumDecl ||
@@ -1055,6 +1076,8 @@ void ToInitCpp::place_variable (CmmSimpleDecl * var)
     bool only_class = (style == class_style);
     bool only_init = (style == init_style);
     bool only_global = (style == global_style);
+    // (a constructor or destructor of the class is not a variable set up by the initialization)
+    if (only_init && (var->is_constructor || var->is_destructor)) return;
     // send ("PLACE (1)");
     if (only_class)
     {
@@ -1199,7 +1222,9 @@ void ToInitCpp::send_function_specifier (CmmSimpleDecl * func_spec)
 
 void ToInitCpp::custom_default_constructor (CmmClass * cls)
 {
-    if (cls->constructor_count > 1)
+    // a class with constructors of its own: the statements of the owner blocks are a function
+    // that every constructor calls first (custom_function_start)
+    if (cls->constructor_count >= 1)
         initialize_function (cls);
     if (cls->constructor_count == 0)
         default_constructor (cls);
@@ -1253,6 +1278,14 @@ void ToInitCpp::initialize_function (CmmClass * cls)
     style_unindent ();
     send ("}");
     style_empty_line ();
+}
+
+/* (private: / public: are sections of the class, not statements of the function of the
+   initialization - they were printed in its body) */
+void ToInitCpp::send_member_visibility (CmmMemberVisibility * param)
+{
+    if (style_stack.top () == init_style) return;
+    super::send_member_visibility (param);
 }
 
 void ToInitCpp::additional_statements (CmmDeclSect * block)
@@ -1359,7 +1392,7 @@ void ToInitCpp::constructor_initialization (CmmClass * cls, CmmSimpleDecl * func
         CmmDecl * item = cls->item_list.get (inx);
         // cout << "INIT (2) " << item->item_qual << endl;
         CmmSimpleDecl * var = item->toSimpleDecl ();
-        if (var != nullptr && ! var->is_function)
+        if (var != nullptr && ! var->is_function && ! var->is_constructor && ! var->is_destructor)
         {
             string name = var->item_name;
             // cout << "INIT (3) " << name << endl;
@@ -1412,6 +1445,47 @@ void ToInitCpp::constructor_initialization (CmmClass * cls, CmmSimpleDecl * func
         style_unindent ();
     else
         style_new_line ();
+}
+
+/* (the generated printer writes the name of the class before it calls
+   send_constructor_declaration) */
+void ToInitCpp::send_flexible_stat (CmmItem * param)
+{
+    if (style_stack.top () == init_style && param->toConstructorDecl () != nullptr) return;
+    super::send_flexible_stat (param);
+}
+
+/* a constructor written in a class with owner blocks: not a statement of the function of the
+   initialization, and its body calls that function first */
+void ToInitCpp::send_constructor_declaration (CmmConstructorDecl * param)
+{
+    if (style_stack.top () == init_style) return;
+    CmmClass * cls = param->item_context != nullptr ? param->item_context->toClass () : nullptr;
+    if (param->body == nullptr || cls == nullptr || cls->constructor_count < 1 || style_stack.top () != class_style)
+    {
+        super::send_constructor_declaration (param);
+        return;
+    }
+    send_constructor_declarator (param->declarator);
+    if (param->ctor_init != nullptr)
+    {
+        send (":");
+        style_new_line ();
+        send_ctor_initializer (param->ctor_init);
+    }
+    style_new_line ();
+    send ("{");
+    style_indent ();
+    style_new_line ();
+    send (initialize_name);
+    send ("(");
+    send (")");
+    send (";");
+    style_stack.push (normal_style);
+    send_statement_list (param->body->body);
+    style_stack.pop ();
+    style_unindent ();
+    send ("}");
 }
 
 void ToInitCpp::custom_function_start (CmmSimpleDecl * func)

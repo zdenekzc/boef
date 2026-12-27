@@ -2,7 +2,7 @@
 
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>            /* getenv (PASM_TARGET) */
+#include <stdlib.h>
 
 #include "key.h"
 #include "def.h"
@@ -48,14 +48,11 @@ static int Assemble (const char * src, const char * base, int flags, char * msg,
    if (pe)   elf  = true;
    if (cobj) eobj = true;
 
-   /* Cil obrazce: ToaruOS menuje zakladnu, ne format (stale ELF64 exec).
-      Krome prepinace -T to jde rict i volajicimu, ktery flags jen prepisuje
-      (cmini -> PasmAssembleList), proto i prostredi PASM_TARGET=toaru. */
+   /* The target of the image: ToaruOS changes the base, not the format (still ELF64 exec).
+      Only the flag PASM_TOARU says it (the variable PASM_TARGET was removed 2026-12-23). */
    {
-      const char * target = getenv ("PASM_TARGET");
-      ToaruTarget = (flags & PASM_TOARU) != 0 ||
-              (target != NULL && strcmp (target, "toaru") == 0);
-      if (pe) ToaruTarget = false;     /* PE (-w): zakladna Windows, PASM_TARGET se neuplatni */
+      ToaruTarget = (flags & PASM_TOARU) != 0;
+      if (pe) ToaruTarget = false;     /* PE (-w): the base of Windows */
    }
 
    /* vystupni soubory:  base + pripona,  implicitne src bez pripony */

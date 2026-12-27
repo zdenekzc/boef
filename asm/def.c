@@ -71,7 +71,7 @@ bool    elf;
 FILE *  ElfFile = NULL;
 char    ElfName [255 + 1];
 
-bool    ToaruTarget;    /* cil ToaruOS (-T / PASM_TARGET=toaru), viz code.c */
+bool    ToaruTarget;    /* cil ToaruOS (-T), viz code.c */
 
 bool    pe;             /* PE pro Windows (-w), viz code.c */
 char    PeName [255 + 1];
@@ -318,6 +318,105 @@ void Store (TreePtr * root, TreePtr add)
    }
 }
 
+/* The names of the program (DispUsr): a hash table, not the tree - the labels of a compiler
+   (L1, L2, ...) come nearly in order and the tree, never balanced, was a list (2026-12-21: half
+   of the time of the assembler for a source of 4000 functions). The tree for the walks in the
+   order of the names (CheckTree, Dictionary) is made when it is asked for (UsrTree). */
+static TreePtr * UsrHash = NULL;
+static int UsrHashSize = 0;
+static int UsrCount = 0;
+static int UsrTreeCount = -1;    /* UsrCount when DispUsr was made */
+
+static unsigned UsrHashOf (const char * s)
+{
+   unsigned h = 2166136261u;
+   while (*s != 0) { h ^= (unsigned char) *s++; h *= 16777619u; }
+   return h;
+}
+
+static void UsrHashReset (void)
+{
+   if (UsrHash != NULL) free (UsrHash);
+   UsrHash = NULL;
+   UsrHashSize = 0;
+   UsrCount = 0;
+   UsrTreeCount = -1;
+}
+
+static TreePtr UsrFind (const char * name)
+{
+   if (UsrHashSize == 0) return NULL;
+   unsigned i = UsrHashOf (name) & (unsigned) (UsrHashSize - 1);
+   while (UsrHash [i] != NULL)
+   {
+      if (strcmp (UsrHash [i]->name, name) == 0) return UsrHash [i];
+      i = (i + 1) & (unsigned) (UsrHashSize - 1);
+   }
+   return NULL;
+}
+
+static void UsrPut (TreePtr * table, int size, TreePtr add)
+{
+   unsigned i = UsrHashOf (add->name) & (unsigned) (size - 1);
+   while (table [i] != NULL) i = (i + 1) & (unsigned) (size - 1);
+   table [i] = add;
+}
+
+static void UsrAdd (TreePtr add)
+{
+   if (UsrFind (add->name) != NULL) AsmError (DuplId);
+   if (2 * (UsrCount + 1) > UsrHashSize)
+   {
+      int size = UsrHashSize == 0 ? 1024 : 2 * UsrHashSize;
+      TreePtr * table = (TreePtr *) calloc ((size_t) size, sizeof (TreePtr));
+      if (table == NULL) Abort (HeapFull);
+      for (int k = 0; k < UsrHashSize; k++)
+         if (UsrHash [k] != NULL) UsrPut (table, size, UsrHash [k]);
+      if (UsrHash != NULL) free (UsrHash);
+      UsrHash = table;
+      UsrHashSize = size;
+   }
+   UsrPut (UsrHash, UsrHashSize, add);
+   UsrCount ++;
+}
+
+static int UsrCompare (const void * a, const void * b)
+{
+   TreePtr x = * (TreePtr *) a;
+   TreePtr y = * (TreePtr *) b;
+   return strcmp (x->name, y->name);
+}
+
+static TreePtr UsrBalanced (TreePtr * sorted, int lo, int hi)
+{
+   if (lo > hi) return NULL;
+   int mid = (lo + hi) / 2;
+   TreePtr n = sorted [mid];
+   n->left = UsrBalanced (sorted, lo, mid - 1);
+   n->right = UsrBalanced (sorted, mid + 1, hi);
+   return n;
+}
+
+TreePtr UsrTree (void)
+{
+   if (UsrTreeCount == UsrCount) return DispUsr;
+   TreePtr * sorted = (TreePtr *) malloc ((size_t) (UsrCount > 0 ? UsrCount : 1) * sizeof (TreePtr));
+   if (sorted == NULL) Abort (HeapFull);
+   int n = 0;
+   for (int k = 0; k < UsrHashSize; k++)
+      if (UsrHash [k] != NULL) sorted [n++] = UsrHash [k];
+   qsort (sorted, (size_t) n, sizeof (TreePtr), UsrCompare);
+   DispUsr = UsrBalanced (sorted, 0, n - 1);
+   free (sorted);
+   UsrTreeCount = UsrCount;
+   return DispUsr;
+}
+
+TreePtr SearchUsr (const char * par)
+{
+   return UsrFind (par);
+}
+
 TreePtr SearchTree (TreePtr root, const char * par)
 {
    while (root != NULL)
@@ -346,7 +445,9 @@ void NewIdentif (TreePtr * ref, const char * p_name)
    (*ref)->ope      = zero;
    (*ref)->ope.sort = unknown;
 
-   Store (&DispUsr, *ref);
+   (*ref)->left = NULL;
+   (*ref)->right = NULL;
+   UsrAdd (*ref);   /* (DispUsr: UsrTree) */
 }
 
 bool NearProc (void)
@@ -532,6 +633,7 @@ static void InitDisp (void)
    }
 
    DispUsr = NULL;
+   UsrHashReset ();
 }
 
 /********************************** INIT **********************************/

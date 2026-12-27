@@ -1834,6 +1834,7 @@ CmmSimpleDecl::CmmSimpleDecl () :
    cont_line (false),
    temp_storage (false),
    elem_init (NULL),
+   moved_result (false),
    is_signal (false),
    is_slot (false),
    prop_read (""),
@@ -4373,6 +4374,7 @@ void CmmSimpleDecl::properties (PropertyIfc * prop)
    prop->add_bool ("cont_line", this->cont_line);
    prop->add_bool ("temp_storage", this->temp_storage);
    prop->add_pointer ("elem_init", this->elem_init);
+   prop->add_bool ("moved_result", this->moved_result);
    prop->add_bool ("is_signal", this->is_signal);
    prop->add_bool ("is_slot", this->is_slot);
    prop->add_string ("prop_read", this->prop_read);

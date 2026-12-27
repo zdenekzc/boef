@@ -1,0 +1,7 @@
+Derived 7 2
+Derived 7 2
+Base 7
+Base 7
+MDerived 100 7 2
+MDerived 100 7 2
+MBase 200 7

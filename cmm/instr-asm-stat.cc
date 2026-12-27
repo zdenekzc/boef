@@ -256,12 +256,42 @@ void AsmModule::code_local (CmmSimpleDecl * decl)
    cur_local = outer_local;
 }
 
+/* the end of a local declaration: the temporary objects of its value. An object of a class of
+   C++ made for the value of a variable that is not of such a class (Item r (a); with
+   Item (std::string t) - the copy of a; Item i = item (a);) was never destroyed: cpp_local ends
+   the temporaries of a variable of a class of C++ itself, the others were left. Left as it
+   was (only the results with a descriptor are dropped): a reference (const QString & s = f ();
+   - the object lives on) and a static variable (its value is computed once). */
+void AsmModule::local_end (CmmSimpleDecl * decl, int mark)
+{
+   AsmVar * v = var_of (decl);
+   if (v != nullptr && ! v->global && (! v->is_ref || src_result_var (decl)) && ! is_ref_decl (decl) && ! decl->is_function)
+      cpp_full_end (mark, false);
+   else
+      cpp_full_end_desc (mark);
+}
+
 void AsmModule::code_local_inner (CmmSimpleDecl * decl)
 {
    if (nested_funcs.contains (decl)) return;   // (a function defined in a function: its code is made with the others)
    AsmVar * v = var_of (decl);
    if (v == nullptr) return;
-   if (! v->global && ! v->is_ref && class_of_type (decl->item_type) != nullptr &&
+   // (an object of a class of the source made in the place of the result, src_result_var: the
+   //  variable gets the address the caller gave and the object is made there, as any other)
+   bool at_res = src_result_var (decl);
+   if (decl == nrvo_decl && ! at_res) { cpp_local_result (decl); return; }
+   bool is_ref = v->is_ref && ! at_res;
+   if (at_res)
+   {
+      if (ret_var == nullptr || v->global) fail ("Internal error: the variable " + decl->item_name + " in the place of the result (asm)");
+      Memory rm = var_mem (ret_var);
+      a_load (rax, rm);
+      Memory sm = mem_reg (rbp);
+      sm.offset = v->offset;
+      a_store (sm, rax);
+      nrvo_made = true;
+   }
+   if (! v->global && ! is_ref && class_of_type (decl->item_type) != nullptr &&
        is_cpp_class (class_of_type (decl->item_type)) && decl->item_type->toPointerDeclarator () == nullptr)
    {
       cpp_local (decl);   // objekt tridy C++ (instr-asm-cpp.inc)
@@ -321,15 +351,26 @@ void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
             code_stat (item);
       return;
    }
-   if (! v->is_ref && (is_value_type (decl->item_type) ||
+   // (src_result_var: the variable holds the address of the place of the result, the object
+   //  is made there)
+   bool at_res = src_result_var (decl);
+   bool is_ref = v->is_ref && ! at_res;
+   if (! is_ref && (is_value_type (decl->item_type) ||
                        (is_array_type (decl->item_type) && (object_needs (decl->item_type, true) ||
-                        needs_rt_copy (decl->item_type)))))
+                        copy_is_call (decl->item_type)))))
    {
       // objekt, pole objektu: vynulovat (polozky - ukazatele);
       // presne velikost (prvek pole - elem_init: dalsi prvek uz muze byt inicializovany)
-      zero_mem (var_mem (v), decl_size (decl));
+      if (at_res)
+      {
+         Memory pm = mem_reg (rbp);
+         pm.offset = v->offset;
+         a_load (rcx, pm);
+         zero_mem (mem_reg (rcx), type_size (decl->item_type));
+      }
+      else zero_mem (var_mem (v), decl_size (decl));
    }
-   if (! v->is_ref && is_value_type (decl->item_type))
+   if (! is_ref && is_value_type (decl->item_type))
    {
       // T x = y; T x (y) (bez konstruktoru s jednim parametrem): kopie polozek
       CmmClass * cls = class_of_type (decl->item_type);
@@ -352,11 +393,24 @@ void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
       if (src != nullptr)
       {
          count_expr (src);
+         // (--lib-headers, a class with members of classes of C++, not moved as bytes: the
+         //  result of a function of the source is made in the variable - it was copied)
+         if (! v->global && ! at_res && ! moves_bytes (decl->item_type) && value_is_managed (decl->item_type))
+            if (CmmCallExpr * dc = direct_result (src, cls))
+            {
+               Memory dm = var_mem (v);
+               ret_direct_call = dc;
+               ret_direct_off = dm.offset;
+               gen (src, rax, ALL_REGS);
+               if (ret_direct_call != nullptr) fail ("Internal error: the result of the call was not made in the variable " + decl->item_name + " (asm)");
+               return;   // destruktor: CmmDestroyStat (lower-lifetime.cc)
+            }
          gen (src, rax, ALL_REGS);   // adresa zdroje
          Memory m = var_mem (v);
-         a_mov_rr (r12, rax);        // callee-saved (kopie objektu s popisem vola cminirt)
-         a_lea (rbx, m);
-         if (moves_from (src) && desc_value (decl->item_type) != 0)
+         a_mov_rr (r12, rax);        // callee-saved (kopie spravovaneho objektu je volani)
+         if (at_res) { m.size = 8; a_load (rbx, m); }   // (the address of the object)
+         else a_lea (rbx, m);
+         if (moves_from (src) && value_is_managed (decl->item_type) && moves_bytes (decl->item_type))
          {
             move_value (rbx, r12, decl->item_type, rax);   // T x = f (): presun vysledku
             unlive_slot (src);
@@ -366,17 +420,19 @@ void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
          return;   // destruktor: CmmDestroyStat (lower-lifetime.cc)
       }
    }
-   if (! v->is_ref && (object_needs (decl->item_type, true) || object_needs (decl->item_type, false)))
+   if (! is_ref && (object_needs (decl->item_type, true) || object_needs (decl->item_type, false)))
    {
       // objekt, pole objektu: konstruktor, destruktor na konci bloku
       ObjLoc loc;
       loc.mem = var_mem (v);
+      if (at_res) { loc.in_ptr = true; loc.off = v->offset; }
       Sequence <CmmExpr *> args;
       for (int i = 0; i < decl->construction_list.size (); i++)
          args.add (decl->construction_list.get (i));
       construct_object (loc, decl->item_type, args);   // destruktor: CmmDestroyStat (lower-lifetime.cc)
       return;
    }
+   if (at_res) return;
    if (is_value_type (decl->item_type) && ! v->is_ref && decl->init != nullptr && decl->init->value != nullptr &&
        decl->init->value->toInitList () == nullptr)
       fail ("Object initialization is not supported (asm): " + decl->item_name);
@@ -405,6 +461,7 @@ void AsmModule::local_value (CmmSimpleDecl * decl, AsmVar * v)
             if (CmmExpr * ov = cpp_object_value (value, decl->item_type)) value = ov;   // T * p = atomicPointer;
             gen (value, rax, ALL_REGS);
             convert (rax, value->item_type, decl->item_type);
+            add_base_adj (rax, second_base_adj_expr (decl->item_type, value));   // I * p = new D;
          }
          store (var_mem (v), rax, v->is_ref ? nullptr : decl->item_type);
       }
@@ -451,10 +508,9 @@ void AsmModule::init_local (Memory m, CmmType * type, CmmInitItem * init)
                      Memory e = m; e.offset += field_offset (f);
                      long unit_off = 0, unit_size = 0, shift = 0, width = 0;
                      CmmInitSimple * bs = it->toInitSimple ();
-                     if (cmm_lib_main != "" && cmm_lib_file (cls->src_file) && bs != nullptr && bs->inner_expr != nullptr &&
-                         cpp_lib_bit_field (f, unit_off, unit_size, shift, width))
+                     if (bs != nullptr && bs->inner_expr != nullptr && c_bit_field (f, unit_off, unit_size, shift, width))
                      {
-                        // bit field of a class of a library header (uint connectionType : 3)
+                        // bit field (uint connectionType : 3 of a class of a library header)
                         count_expr (bs->inner_expr);
                         gen (bs->inner_expr, rax, ALL_REGS);
                         store_bits (e, rax, f);
@@ -471,6 +527,31 @@ void AsmModule::init_local (Memory m, CmmType * type, CmmInitItem * init)
    CmmInitSimple * s = init->toInitSimple ();
    if (s == nullptr) return;
    CmmExpr * e = s->inner_expr;
+   // a value that is not an object for a member that is a structure or an array (C: the braces
+   // left out - struct SliceAndPower stack [64] = {0}; of obj_list.c of Kuroko, the member begin
+   // is a structure): the first member (element) inside takes the value
+   if (cmm_c_source () &&
+       e != nullptr && e->kind != stringValue && e->item_type != nullptr &&
+       class_of_type (e->item_type) == nullptr && ! is_array_type (e->item_type))
+   {
+      if (is_array_type (type))
+      {
+         init_local (m, elem_type (type), init);
+         return;
+      }
+      if (CmmClass * cls = complete_class (class_of_type (type)))
+         if (! is_pointer_type (type) && cls->members != nullptr)
+         {
+            for (CmmItem * item = cls->members->first; item != nullptr; item = item->next)
+               if (CmmSimpleDecl * f = item->toSimpleDecl ())
+                  if (is_field (f))
+                  {
+                     Memory fm = m; fm.offset += field_offset (f);
+                     init_local (fm, f->item_type, init);
+                     return;
+                  }
+         }
+   }
    count_expr (e);
    if (! is_array_type (type) && class_of_type (type) != nullptr)
    {
@@ -484,6 +565,7 @@ void AsmModule::init_local (Memory m, CmmType * type, CmmInitItem * init)
    {
       gen (e, rax, ALL_REGS);
       convert (rax, e->item_type, type);
+      add_base_adj (rax, second_base_adj_expr (type, e));
    }
    store (m, rax, type);
 }
@@ -521,20 +603,43 @@ void AsmModule::code_return (CmmExpr * expr, CmmItemSect * cleanup)
       else if (is_value_type (cur_result))
       {
          // vysledek objekt: kopie do mista volajiciho (ret_var), adresa v rax;
-         // vysledek volani (docasna hodnota s popisem cm_Type) se presune
+         // vysledek volani (docasny spravovany objekt) se presune
+         if (nrvo_decl != nullptr)
+         {
+            // return r; with the local object that is made in the place of the result
+            // (src_result_var): nothing to copy, the other variables are destroyed
+            if (moved_result_decl (expr) != nrvo_decl || ! nrvo_made || ret_var == nullptr)
+               fail ("Internal error: a return that does not give the variable " + nrvo_decl->item_name + " made in the place of the result (asm)");
+            if (cleanup != nullptr) run_cleanup (cleanup);   // CmmReturnCleanStat (lower-lifetime.cc), without the variable
+            Memory nm = var_mem (ret_var);
+            a_load (rax, nm);
+            a_jmp (ret_label);
+            return;
+         }
          count_expr (expr);
          int live = cpp_full_begin ();
          gen (expr, rax, ALL_REGS);   // adresa zdroje
          a_mov_rr (r12, rax);
          Memory rm = var_mem (ret_var);
          a_load (rbx, rm);
-         if (moves_from (expr) && desc_value (cur_result) != 0)
+         if (moves_bytes (cur_result) && (moved_result_decl (expr) != nullptr || (moves_from (expr) && value_is_managed (cur_result))))
          {
+            // (return T (a): the hidden variable is the result - moved, not destroyed)
             move_value (rbx, r12, cur_result, rax);
             unlive_slot (expr);
          }
          else
+         {
             copy_value (rbx, r12, cur_result, rax);
+            // (return T (a) of a class that is not moved as bytes: the hidden variable is
+            //  copied, and destroyed here - the lifetime took it for moved)
+            if (CmmSimpleDecl * md = moved_result_decl (expr))
+            {
+               a_push (rbx); depth ++;
+               destroy_local (md);
+               a_pop (rbx); depth --;
+            }
+         }
          a_mov_rr (rax, rbx);
          cpp_full_end (live, true);
       }
@@ -543,6 +648,7 @@ void AsmModule::code_return (CmmExpr * expr, CmmItemSect * cleanup)
          if (CmmExpr * ov = cpp_object_value (expr, cur_result)) expr = ov;   // return atomicPointer;
          code_expr (expr);
          convert (rax, expr->item_type, cur_result);
+         add_base_adj (rax, second_base_adj_expr (cur_result, expr));   // return new D; for I *
          if (flags_result && ret_var != nullptr)
          {
             // QFlags <E> of Qt 4: the int goes to the place of the caller, its address is returned
@@ -584,11 +690,15 @@ void AsmModule::code_stat (CmmItem * stat)
    {
       int live = cpp_full_begin ();   // nepresunute vysledky volani (objekty C--) - cm_drop
       code_local (d);
+      local_end (d, live);
       if (d->continue_block != nullptr)
          for (CmmItem * item = d->continue_block->first; item != nullptr; item = item->next)
             if (CmmSimpleDecl * d2 = item->toSimpleDecl ())
+            {
+               live = cpp_full_begin ();
                code_local (d2);
-      cpp_full_end_desc (live);
+               local_end (d2, live);
+            }
    }
    else if (CmmDestroyStat * s = stat->toDestroyStat ())
    {
@@ -847,7 +957,7 @@ bool AsmModule::vla_decl (CmmSimpleDecl * decl)
    a double; a source of C++ keeps the double between its own functions.) */
 bool AsmModule::c_float_abi ()
 {
-   return cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c";
+   return cmm_c_source ();
 }
 
 void AsmModule::alloc_local (CmmSimpleDecl * decl, long & offset)
@@ -862,7 +972,7 @@ void AsmModule::alloc_local (CmmSimpleDecl * decl, long & offset)
       decl->addr = v;
       return;
    }
-   v->is_ref = is_ref_decl (decl);
+   v->is_ref = is_ref_decl (decl) || decl == nrvo_decl;   // (nrvo_decl: the variable holds the address of the place of the result)
    v->is_array = is_array_type (decl->item_type) && ! v->is_ref;
    if (! v->is_ref && global_align (decl) > 8)
       fail ("Local variable " + decl->item_name + " with an alignment over 8 bytes (__attribute__ ((aligned))) is not supported");
@@ -994,6 +1104,49 @@ void AsmModule::scan_locals (CmmItem * stat, long & offset, long & min_offset)
    if (offset < min_offset) min_offset = offset;
 }
 
+/* The returns of a function with a result of a class of C++: var is the local variable that
+   every one of them gives (return s; marked by the lifetime, moved_result_decl), ok is false
+   when they differ or one gives another value. Such a variable is made in the place of the
+   result (the named return value optimization): no copy at the return. */
+void AsmModule::nrvo_scan (CmmItem * stat, CmmSimpleDecl * & var, bool & ok)
+{
+   if (stat == nullptr || ! ok) return;
+   CmmExpr * value = nullptr;
+   bool ret = false;
+   if (CmmReturnStat * s = stat->toReturnStat ()) { ret = true; value = s->return_expr; }
+   else if (CmmReturnCleanStat * s = stat->toReturnCleanStat ()) { ret = true; value = s->return_expr; }
+   if (ret)
+   {
+      CmmSimpleDecl * d = value != nullptr ? moved_result_decl (value) : nullptr;
+      CmmClass * dc = d != nullptr ? class_of_type (d->item_type) : nullptr;
+      if (d == nullptr || d->moved_result || dc == nullptr || (! is_cpp_class (dc) && moves_bytes (d->item_type)) || is_static_decl (d) || is_ref_decl (d) ||
+          is_pointer_type (d->item_type) || is_array_type (d->item_type) || d->item_name.substr (0, 3) == "cm_" ||
+          (d->init != nullptr && d->init->value != nullptr && d->init->value->toInitList () != nullptr) ||
+          (var != nullptr && var != d))
+         ok = false;
+      else var = d;
+      return;
+   }
+   if (CmmCompoundStat * s = stat->toCompoundStat ())
+   {
+      if (s->body != nullptr)
+         for (CmmItem * item = s->body->first; item != nullptr; item = item->next)
+            nrvo_scan (item, var, ok);
+   }
+   else if (CmmSimpleDecl * d = stat->toSimpleDecl ())
+   {
+      if (d->elem_init != nullptr)
+         for (CmmItem * item = d->elem_init->first; item != nullptr; item = item->next)
+            nrvo_scan (item, var, ok);
+   }
+   else if (CmmIfStat * s = stat->toIfStat ()) { nrvo_scan (s->then_stat, var, ok); nrvo_scan (s->else_stat, var, ok); }
+   else if (CmmWhileStat * s = stat->toWhileStat ()) nrvo_scan (s->body, var, ok);
+   else if (CmmDoStat * s = stat->toDoStat ()) nrvo_scan (s->body, var, ok);
+   else if (CmmTryStat * s = stat->toTryStat ()) nrvo_scan (s->body, var, ok);
+   else if (CmmSwitchStat * s = stat->toSwitchStat ()) nrvo_scan (s->body, var, ok);
+   else if (CmmForStat * s = stat->toForStat ()) { nrvo_scan (s->from_expr, var, ok); nrvo_scan (s->body, var, ok); }
+}
+
 /* prolog: push rbp, ramec, callee-saved registry (rsp = rbp - frame - 40) */
 int AsmModule::goto_label (string name)
 {
@@ -1025,8 +1178,17 @@ bool AsmModule::lib_data_here (CmmSimpleDecl * d)
    if (d->init == nullptr || d->init->value == nullptr) return false;
    // (a source of C: a variable of a header with a value in braces is defined there - struct
    //  { ... } yutani_options = { .nested = 0, ... }; of toaru/yutani-server.h)
-   if (cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c") return true;
+   if (cmm_c_source ()) return true;
    return is_array_type (d->item_type) || is_static_decl (d);
+}
+
+/* the variable of a global object of this unit: --pic keeps it out of var_of (its users take
+   its address from the GOT) - the constructors of the unit address its data by its label */
+AsmVar * AsmModule::own_var (CmmSimpleDecl * d)
+{
+   AsmVar * v = var_of (d);
+   if (v == nullptr && pic_vars.contains (d)) v = pic_vars.get (d);
+   return v;
 }
 
 void AsmModule::func_prologue (int label, string name)
@@ -1034,6 +1196,8 @@ void AsmModule::func_prologue (int label, string name)
    goto_labels.clear ();
    cur_func_name = name;
    a_func_begin (label, name);
+   if (frame_sret) a_func_sret (frame_stack_args);   // (before the first step: ARM64 moves the registers of the arguments)
+   frame_sret = false;
    a_push (rbp);
    a_mov_rr (rbp, rsp);
    if (frame_size > 0) a_op_ri (OP_SUB, rsp, frame_size);
@@ -1087,12 +1251,27 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
    ret_var = nullptr;
    ret_slots.clear ();
    flags_result = cpp_flags_result (pdecl);
+   frame_sret = returns_object (pdecl) || flags_result;
+   nrvo_decl = nullptr;
+   nrvo_made = false;
    if (returns_object (pdecl) || flags_result)
    {
       // adresa mista pro vysledek (skryty prvni parametr)
       ret_var = new AsmVar;
       offset -= 8;
       ret_var->offset = offset;
+      // std::string f () { std::string s; ...; return s; } - every return gives the same local
+      // object of the class of the result: it is made in the place of the result
+      CmmClass * rc = complete_class (class_of_type (result_type (pdecl)));
+      // (also of a class of the source with members of classes of C++, which is not moved as
+      //  bytes: struct Rec { std::string s; }; Rec f () { Rec r; ...; return r; })
+      if (! flags_result && cmm_sw.named_cpp_return && rc != nullptr && (is_cpp_class (rc) || ! moves_bytes (result_type (pdecl))))
+      {
+         CmmSimpleDecl * var = nullptr;
+         bool ok = true;
+         nrvo_scan (body, var, ok);
+         if (ok && var != nullptr && complete_class (class_of_type (var->item_type)) == rc) nrvo_decl = var;
+      }
    }
    if (with_this)
    {
@@ -1201,13 +1380,14 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
             params.add (s);
             param_src.add (src);
          }
+   frame_stack_args = nstack;   // (a_func_sret)
    // a function with ... : the place for the registers of the arguments and for its va_list
    va_save_off = 0;
    if (pdecl != nullptr && ov_has_dots (pdecl))
    {
       offset -= 176;
       va_save_off = offset;
-      offset -= 24;
+      offset -= 32;   // (24 bytes of System V x86-64, 32 of AAPCS64)
       va_struct_off = offset;
       va_gp = ngp;
       va_fp = nxmm;
@@ -1350,6 +1530,15 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
                   if (fc != nullptr && is_cpp_class (fc) && simple_init (field) == nullptr &&
                       field->construction_list.size () == 0 && ! is_pointer_type (field->item_type))
                      cpp_temp_size += 32;
+                  // the same member with a value in the class (std::string lang = "x";): the
+                  // temporaries of the constructor that takes the value
+                  else if (fc != nullptr && is_cpp_class (fc) && ! is_pointer_type (field->item_type) && ! is_ref_decl (field))
+                  {
+                     Sequence <CmmExpr *> fargs;
+                     bool found = false;
+                     lib_field_args (nullptr, field, fargs, found);
+                     if (found) cpp_temp_size += cpp_plan_temp_bytes (cpp_plan_ctor (complete_class (fc), fargs)) + 16;
+                  }
                }
    }
    min_offset -= cpp_flag_size;
@@ -1361,7 +1550,7 @@ long AsmModule::frame_of (CmmSimpleDecl * pdecl, CmmItem * body, bool with_this,
    cpp_temp_used = 0;
    cpp_live_off.clear ();
    cpp_live_cls.clear ();
-   cpp_live_desc.clear ();
+   cpp_live_managed.clear ();
    cpp_live_flag.clear ();
    return (- min_offset + 15) / 16 * 16;
 }
@@ -1497,12 +1686,11 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
    func_local = is_static_decl (decl) || is_inline_decl (decl);   // static void usage (), inline - v kazdem souboru zvlast
    // a source of C: inline uint32_t rgb (...) { ... } in the source itself, declared in its header
    // without inline (lib/graphics.c of ToaruOS) - the definition of the function for the others
-   if (func_local && ! is_static_decl (decl) && cmm_lib_main.length () > 2 && cmm_lib_main.substr (cmm_lib_main.length () - 2) == ".c" &&
+   if (func_local && ! is_static_decl (decl) && cmm_c_source () &&
        recallFileName (decl->src_file) == cmm_lib_main)
       func_local = false;
-   func_weak = cm_weak_decl (decl);   // instance funkcni sablony (--weak-instances)
+   func_weak = cm_weak_decl (decl);   // an instance of a function template: a weak symbol
    if (cmm_lib_main != "" && cmm_weak_names.contains (decl->item_name)) func_weak = true;   // __attribute__ ((weak))
-   if (cm_local_instance (decl)) func_local = true;   // jinak jen v souboru
    if (unit_init) func_local = true;
    func_prologue (func_label (decl->item_name), decl->item_name);
    store_params (params, false);
@@ -1524,7 +1712,7 @@ void AsmModule::code_function (CmmSimpleDecl * decl)
             sm.label = static_field_label (static_object_field.get (d));
             loc.mem = sm;
          }
-         else loc.mem = var_mem (var_of (d));
+         else loc.mem = var_mem (own_var (d));
          Sequence <CmmExpr *> args;
          for (int k = 0; k < d->construction_list.size (); k++)
             args.add (d->construction_list.get (k));

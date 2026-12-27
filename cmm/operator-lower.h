@@ -17,7 +17,6 @@ public:
    void name_dummy (CmmSimpleDecl * d);
    void name_ctor_params (CmmSimpleDecl * d);
    void collect_class (CmmClass * cls);
-   void collect (CmmItemSect * list);
    void methods (CmmClass * cls, string name, int params, Sequence <CmmSimpleDecl *> & result);
 
    static void place (CmmBasic * node, CmmBasic * from)

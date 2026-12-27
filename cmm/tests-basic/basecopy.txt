@@ -1,0 +1,14 @@
+Base copy 101
+Part copy 15
+b 101 15 3
+Base copy 101
+Part copy 15
+u 101 15 9
+Part copy 15
+w 2 202 15
+Part copy 15
+pass 2202
+~Base 101
+~Base 1
+~Base 101
+~Base 1

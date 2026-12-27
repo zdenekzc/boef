@@ -19,7 +19,7 @@ name=$(basename $f .cpp)
 mkdir -p $out
 rm -f $out/$name.o
 cd $(dirname $f) || exit 2
-timeout ${CMM_TIMEOUT:-300} $CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers --mangle=itanium $CMM_OPTIONS --pasm $out/$name.asm \
+timeout ${CMM_TIMEOUT:-300} $CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers $CMM_OPTIONS --pasm $out/$name.asm \
    -D _REENTRANT -D QT_NO_QWS_MULTIPROCESS -D QT_NO_USING_NAMESPACE -D QT_NO_CAST_TO_ASCII -D QT_ASCII_CAST_WARNINGS \
    -D QT_MOC_COMPAT -D QT_NO_DEBUG -D _LARGEFILE64_SOURCE -D _LARGEFILE_SOURCE $defs \
    -I $SRC/mkspecs/qws/linux-x86_64-g++ -I $SRC/src/$mod -I $REF/include -I $REF/include/QtCore -I $REF/include/QtGui \

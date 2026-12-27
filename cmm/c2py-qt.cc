@@ -25,7 +25,8 @@ void ToQtPy::custom_prefix (CmmDecl * obj)
     if (ctx != nullptr && ctx->kind != classDecl && ! ctx->independent_scope) // !?
     {
         CmmSimpleDecl * simple = ctx->toSimpleDecl ();
-        if (simple != nullptr && simple->is_function)
+        // (a parameter of a constructor: is_constructor, not is_function)
+        if (simple != nullptr && (simple->is_function || simple->is_constructor || simple->is_destructor))
         {
             ctx = nullptr;
         }
@@ -162,11 +163,13 @@ void ToQtPy::put_place (CmmSimpleDecl * var)
         custom_prefix (var->item_place);
         put_name (var);
     }
-    #endif
-    if (var->item_place != nullptr)
-    {
-       put_owner_scope (var->item_place);
-    }
+    #endif 
+    // (a variable placed directly in the class: the object itself, as this in c2cpp-qt.cc)
+    CmmScope * place = var->item_place;
+    if (place != nullptr && (place->owner_var != nullptr || place->owner_expr != nullptr))
+       put_owner_scope (place);
+    else
+       send ("self");
 }
 
 void ToQtPy::put_variable (CmmSimpleDecl * var)
@@ -665,6 +668,22 @@ bool ToQtPy::call_expr (CmmCallExpr * expr)
         send (quoteString (""));
         send (")");
         return true;
+    }
+
+    // QString::number (x) => str (x)   (PyQt5 has no QString)
+
+    if (CmmCompoundName * comp = expr->left->toCompoundName ())
+    {
+        CmmSimpleName * cls_name = comp->left != nullptr ? comp->left->toSimpleName () : nullptr;
+        CmmSimpleName * func_name = comp->right != nullptr ? comp->right->toSimpleName () : nullptr;
+        if (cls_name != nullptr && func_name != nullptr && cls_name->id == "QString" && func_name->id == "number" && cnt == 1)
+        {
+            send ("str");
+            send ("(");
+            put_param (params->first);
+            send (")");
+            return true;
+        }
     }
 
     CmmAccessExpr * left = expr->left->toAccessExpr();

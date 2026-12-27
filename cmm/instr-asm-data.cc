@@ -43,6 +43,19 @@ void AsmModule::rt_finish (string name, int count)
    call_aligned (target);
 }
 
+/* the same for a function of the unit */
+void AsmModule::rt_label (int label, int count)
+{
+   for (int i = count; i > 0; i--)
+   {
+      a_pop (PARAM_REGS [i - 1]); depth --;
+   }
+   CallTarget target;
+   target.kind = CALL_LABEL;
+   target.label = label;
+   call_aligned (target);
+}
+
 CLOSE_NAMESPACE
 
 // kate: indent-width 1; show-tabs true; replace-tabs true; remove-trailing-spaces all

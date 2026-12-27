@@ -1,13 +1,15 @@
 /* cmm-front.cc - text programu pred parserem (z cmm_main.cc, spolecne pro cmm.bin a qview):
-   for ( : ) nad tridou, vyjimky (exc_lower), --plain-classes (cls_lower), pak parser;
-   sablony rozviji parser v AST (comp.cc tpl_instantiate_class, tpl_instantiate_functions). */
+   for ( : ) nad tridou, vyjimky (exc_lower), pak parser;
+   sablony rozviji parser v AST (comp-tpl.cc tpl_instantiate_class; instances of function templates
+   at their calls, tpl_call in on_new_expr). */
 
-#include <time.h>
 #include "std.h"
 #include "str.h"
 #include "conv.h"
 #include "inf.h"
 #include "cmm-classes.h"
+
+extern "C" void cm_host_date (char * date_text, char * time_text, int size);   // cminirt-host.cc: __DATE__, __TIME__
 #include "cmm-front.h"
 #include "cpp-common.h"
 
@@ -52,7 +54,7 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       for (int k = 0; k < cmm_lib_dirs.size (); k++)
          if (cmm_lib_dirs.get (k) != cxx_dir)
             parser->incl_directories.addInclDir (cmm_lib_dirs.get (k).substr (0, cmm_lib_dirs.get (k).length () - 1));
-      parser->incl_directories.addInclDir (sys_dir + "/cxx", system_incl);
+      if (! cmm_sw.nostdinc) parser->incl_directories.addInclDir (sys_dir + "/cxx", system_incl);
       if (cmm_imacros == "") {
       parser->symbols.defineSymbol ("__GNUC__", "5");
       parser->symbols.defineSymbol ("__GNUC_MINOR__", "0");
@@ -73,10 +75,8 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       // known to the lexer)
       {
          // __DATE__ ("Dec 19 2026") and __TIME__ ("09:07:31") of the compilation
-         time_t now = time (nullptr);
          char date_text [40], time_text [40];
-         strftime (date_text, sizeof (date_text), "\"%b %e %Y\"", localtime (& now));
-         strftime (time_text, sizeof (time_text), "\"%H:%M:%S\"", localtime (& now));
+         cm_host_date (date_text, time_text, 40);
          parser->symbols.defineSymbol ("__DATE__", date_text);
          parser->symbols.defineSymbol ("__TIME__", time_text);
       }
@@ -105,7 +105,7 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
       parser->symbols.defineSymbol ("char16_t", "unsigned short");
       parser->symbols.defineSymbol ("char32_t", "unsigned int");
    }
-   parser->incl_directories.addInclDir (sys_dir, system_incl);
+   if (! cmm_sw.nostdinc) parser->incl_directories.addInclDir (sys_dir, system_incl);   // (-nostdinc: only -I, -isystem)
    parser->opt.tolerateIncludes = true; // nenalezene hlavicky <...> se ignoruji (<string>, <cassert>, ...)
    parser->opt.macroTokensAtUse = cmm_lib_main != "";   // --lib-headers: Q_GLOBAL_STATIC (T, name) in the source
    parser->opt.tolerateOnlySystemIncludes = ! cmm_tolerant; // nenalezeny "..." je chyba (jako gcc); --uses: only read
@@ -116,8 +116,15 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
    else parser->symbols.defineSymbol ("__CMM_LIB_CONTAINERS__", "1");
    parser->symbols.defineSymbol ("__CMM__", "1");
    parser->symbols.defineSymbol ("__cplusplus", "201103L");   // C-- je podmnozina C++ (#ifdef __cplusplus v hlavickach)
-   parser->symbols.defineSymbolWithParams ("__attribute", "x", "");    // (libstdc++: _GLIBCXX_ABI_TAG_CXX11 is __attribute ((__abi_tag__ ("cxx11"))))
-   parser->symbols.defineSymbolWithParams ("__attribute__", "x", "");   // atributy GNU se vynechaji (Qt 2: qDebug (...) __attribute__ ((format ...)))
+   // The attributes of GNU: left out in a source of C-- (Qt 2: qDebug (...) __attribute__ ((format
+   // ...)); libstdc++: _GLIBCXX_ABI_TAG_CXX11 is __attribute ((__abi_tag__ ("cxx11")))). With
+   // --lib-headers cmm reads them (gcc_attribute of comp-token.cc: packed and aligned (N) of a
+   // class, weak, constructor) - struct { char c; int i; } __attribute__ ((packed)) of the
+   // compiled source was 8 bytes, 5 in g++ (it was read only when -imacros defined the macro
+   // so, as the predef.h of ToaruOS does).
+   string attr_text = cmm_lib_main != "" ? "__cm_lib_attribute__ x" : "";
+   parser->symbols.defineSymbolWithParams ("__attribute", "x", attr_text);
+   parser->symbols.defineSymbolWithParams ("__attribute__", "x", attr_text);
    // va_start / va_arg / va_end of <stdarg.h> of gcc (library headers): the va_list is a pointer to
    // the va_list of the ABI that the function with ... keeps in its frame (gen_va of instr-asm.cc)
    if (cmm_lib_dirs.size () > 0)
@@ -146,20 +153,36 @@ void setup_parser (CmmInitCompiler * parser, Sequence <string> & incl_dirs, Sequ
    }
    if (cmm_wide_int) parser->symbols.defineSymbol ("__CMM_WIDE_INT__", "1");
    parser->symbols.defineSymbol ("__CMM_PLAIN_STRING__", "1");   // string je trida C-- (lib/cmm-containers.h), include/string je prazdna
-   if (cmm_rc_string) parser->symbols.defineSymbol ("__CMM_RC_STRING__", "1");   // lib/cmm-string-rc.h
    // the real libstdc++ (-imacros with --lib-headers): string is the real std::string of the
    // header <string>, the only string type of the program - no class of C-- (lib/cmm-containers.h)
    if (cmm_imacros != "" && cmm_lib_main != "") parser->symbols.defineSymbol ("__CMM_REAL_STD__", "1");
    if (cmm_imacros != "") parser->symbols.defineSymbol ("__null", "0");   // NULL of the headers of gcc
    // (qconfig.h of Qt tests it before any header of glibc defines it)
    if (cmm_imacros != "") parser->symbols.defineSymbol ("__WORDSIZE", "64");
+   // __DATE__ ("Dec 24 2026") and __TIME__ ("13:05:09") of the day and time of the compilation, as gcc
+   {
+      char date_text [40], time_text [40];
+      cm_host_date (date_text, time_text, 40);
+      parser->symbols.defineSymbol ("__DATE__", date_text);
+      parser->symbols.defineSymbol ("__TIME__", time_text);
+   }
    for (int k = 0; k < defines.size (); k++)
    {
       string d = defines.get (k);
       string::size_type eq = d.find ('=');
-      if (eq == string::npos) parser->symbols.defineSymbol (d, "1");
+      if (d.substr (0, 2) == "-U") parser->symbols.undefineSymbol (d.substr (2));   // -U NAME
+      else if (eq == string::npos) parser->symbols.defineSymbol (d, "1");
       else parser->symbols.defineSymbol (d.substr (0, eq), d.substr (eq + 1));
    }
+}
+
+/* -include FILE: the files are read before the first line of the source, in the order of the
+   options (a file put in later is read sooner, so the last one is put in first; the headers
+   of the compiler put in after this are read before them) */
+void parser_forced_includes (CmmInitCompiler * parser)
+{
+   for (int k = cmm_sw.includes.size () - 1; k >= 0; k --)
+      parser->include (cmm_sw.includes.get (k));
 }
 
 /* prvni pruchod sablon: parser a typy => argumenty volani funkcnich sablon */
@@ -178,8 +201,8 @@ public:
    CmmDeclSect * parse (string text)
    {
       if (last_list != nullptr && text == last_text) return last_list;
-      if (getenv ("CMM_TPL_FIRST") != nullptr)   // ladeni: text prvniho pruchodu sablon
-         if (FILE * ff = fopen (getenv ("CMM_TPL_FIRST"), "w"))
+      if (cmm_sw.tpl_first != "")   // --dump-tpl-first: the text of the first pass of the templates
+         if (FILE * ff = fopen (cmm_sw.tpl_first.c_str (), "w"))
          {
             fputs (text.c_str (), ff);
             fclose (ff);
@@ -187,24 +210,18 @@ public:
       CmmInitCompiler * parser = new_parser (* incl_dirs, * defines, sys_dir);
       parser->openString (text);
       parser->setFileName (inp_name);
+      parser_forced_includes (parser);
       parser->include (plain_header (sys_dir));
       parser->include (sys_dir + "/cmm.h");
       if (cmm_imacros != "") parser->include (cmm_imacros);   // (as the parser of the program: read first)
       parser->nextToken ();
       CmmDeclSect * list = parser->parse_declaration_list ();
       parser->checkEnd ();
-      resolve_types (list);
+      // (the types of the expressions are those of the parser - before, resolve_types went
+      //  through the whole tree once more)
       last_text = text;
       last_list = list;
       return list;
-   }
-   void throw_types (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      exc_throw_types (parse (text), inp_name, keys, values);
-   }
-   void range_fors (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      range_for_list (parse (text), inp_name, keys, values);
    }
    /* exc_lower: local variables with destructors (cleanup blocks) and the types of values
       returned from try blocks; restored 2026-12-10 - removed by mistake in step S6b
@@ -213,19 +230,10 @@ public:
    {
       exc_cleanup_decls (parse (text), inp_name, keys, values);
    }
-   /* --plain-classes (cls_lower): tree of the first pass with overloads and types */
-   CmmItemSect * tree (string text, string & main_file) override
-   {
-      main_file = inp_name;
-      CmmDeclSect * list = parse (text);
-      if (getenv ("CMM_NO_OVERLOAD") == nullptr) resolve_overloads (list, sys_dir);
-      resolve_types (list);
-      return list;
-   }
 };
 
 
-/* cely zdrojovy soubor (textove pruchody: for ( : ), vyjimky, --plain-classes) */
+/* cely zdrojovy soubor (textove pruchody: for ( : ), vyjimky) */
 string read_source (string name)
 {
    string result = "";
@@ -281,17 +289,7 @@ string cmm_source_text (TplParser * first, string inp_name, bool basic, bool & r
       rewritten = true;
       cmm_time ("exceptions");
    }
-   // tridy => struktury a funkce (cmm-classes.cc cls_lower, --plain-classes)
-   if (cmm_plain_classes && cls_check (source))
-   {
-      string c_err = "";
-      int c_line = 0;
-      int c_col = 0;
-      string lowered = cls_lower (source, first, c_err, c_line, c_col);
-      if (c_err != "") error (c_err, inp_name, c_line, c_col);
-      if (lowered != source) { source = lowered; rewritten = true; }
-   }
-   if (rewritten && getenv ("CMM_TEMPLATE_TEXT") != nullptr) printf ("%s", source.c_str ());
+   if (rewritten && cmm_sw.tpl_text) printf ("%s", source.c_str ());
    return source;
 }
 
@@ -299,6 +297,10 @@ string cmm_source_text (TplParser * first, string inp_name, bool basic, bool & r
    parser (the end of cmm_parse_source; cmm --dcl: in the process of one source) */
 void cmm_parse_finish (CmmInitCompiler * parser, CmmDeclSect * decl_list, string sys_dir, string inp_name)
 {
+   hook_report ();   // --debug=hooks
+   if (cmm_sw.time && guard_skipped > 0)
+      fprintf (stderr, "time: %d #include of headers whose guard is defined were not opened\n", guard_skipped);
+   cmm_time ("parse");   // (-ftime-report: the reading of the text; the steps below each on its own)
    if (parser->use_ast_templates ())   // sablony v AST
    {
       if (cmm_ti_emit)   // --instances: tela metod z pozadavku jednotek (.ti, bod 7.17)
@@ -316,20 +318,27 @@ void cmm_parse_finish (CmmInitCompiler * parser, CmmDeclSect * decl_list, string
             parser->ti_function_request (cm_ti_functions.get (k));
       parser->tpl_late_definitions ();   // template <class T> bool f (T *); ... f (& x) ... template <class T> bool f (T *) { }
       parser->tpl_explicit_bodies ();   // template class Box <int>; - vsechny metody (bod 7.19)
+      // (the instances of function templates, also as values, are made when the parser reads the
+      //  call or the name - docs/single-pass.md S7; no walk over the declarations here)
       parser->tpl_parse_lazy ();   // tela pouzitych metod instanci
-      parser->tpl_instantiate_functions (decl_list);
-      parser->tpl_parse_lazy ();
+      cmm_time ("tpl-lazy");
+      parser->tpl_values_later = cmm_lib_main != "";   // (f <T> as a value in the bodies read now: after them)
       parser->lib_lazy_run ();        // --lib-headers: bodies of inline functions of the headers of the program
+      cmm_time ("lib-lazy");
       parser->tpl_parse_lazy ();      // (methods of instances their code uses)
-      if (cmm_lib_main != "") parser->tpl_bind_values (decl_list);   // (f <T> as a value in those bodies)
+      cmm_time ("tpl-lazy");
+      parser->tpl_later_values_bind ();   // f <T> as a value in those bodies (S7)
       parser->tpl_extern_finish ();   // extern template - jen deklarace (bod 7.19)
-      if (! cmm_ti_emit) tpl_ast_drop_unused (decl_list, parser->tpl_inst_names);   // --instances: tela z pozadavku
+      cmm_time ("tpl-extern");
+      // (the bodies of the methods of instances are read on demand, tpl_parse_lazy: an unused
+      //  method has none - nothing to drop, docs/single-pass.md S7)
    }
    parser_checks_finish ();      // kontroly typu a operatoru (bod 7.8) - hlaseni se zdrojovymi jmeny funkci
+   cmm_time ("checks");
    parser->ti_finish (inp_name, sys_dir, plain_header (sys_dir));   // --ti: instance do .ti, jen deklarace
    parser_overloads_finish ();   // jmena f__i / _Z1fi, id jmen (bod 7.4)
    if (cmm_ti_emit) parser->ti_drop_others (decl_list);   // --instances: objekt jen s instancemi
-   cmm_time ("parse");
+   cmm_time ("overloads");
 }
 
 /* text programu inp_name => deklarace (parser je pripraveny: new_parser nebo setup_parser);
@@ -355,6 +364,7 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
    }
    else
       parser->open (inp_name);
+   parser_forced_includes (parser);
    parser->include (plain_header (sys_dir));   // hash, sablony (neprekladaji se)
    parser->include (sys_dir + "/cmm.h"); // deklarace behove knihovny
    if (cmm_imacros != "") parser->include (cmm_imacros);   // read first: macros of the host compiler
@@ -362,6 +372,8 @@ CmmDeclSect * cmm_parse_source (CmmInitCompiler * parser, Sequence <string> & in
    parser_overloads_reset (sys_dir);   // pretizene funkce v parseru (bod 7.4)
    parser_defaults_reset ();   // implicitni hodnoty v parseru (bod 7.5)
    parser_checks_reset ();     // kontroly typu a operatoru (bod 7.8)
+   parser_classes_reset ();    // the classes and globals the parser writes for nested-classes, global-inits
+   parser_globals_reset ();
    if (rewritten) cpp_collect_reset ();   // classes of C++ collected by the auxiliary parsing
    parser->nextToken ();
    CmmDeclSect * decl_list = parser->parse_declaration_list ();

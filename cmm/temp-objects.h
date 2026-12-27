@@ -48,6 +48,9 @@ public:
 
    void ref_args (CmmCallExpr * call);
    CmmInitList * literal_list (Sequence <CmmExpr *> & args, int first);   // compound literal: its values
+   int cond_depth;   // in a branch of ?: or after && ||: only compound literals (cond_literal)
+   CmmExpr * cond_literal (CmmSimpleDecl * d, CmmInitList * values, CmmInitializer * init, CmmCallExpr * call);
+   void init_values (CmmInitList * list);
    CmmExpr * temp_name (CmmSimpleDecl * d, CmmExpr * old);
    CmmExpr * expr (CmmExpr * e);
    void list (CmmItemSect * items);
@@ -55,6 +58,10 @@ public:
    CmmItem * stat (CmmItem * s, bool in_list);
    CmmItem * stat_inner (CmmItem * s, bool in_list);
    CmmItem * wrap_stat (CmmItem * s);
+   void decl_value (CmmSimpleDecl * d);
+   static CmmSimpleStat * cond_use (CmmSimpleDecl * d);
+   CmmItem * cond_decl (CmmItem * s, CmmSimpleDecl * d, CmmItem * & cond);
+   CmmItem * cond_value (CmmItem * s, CmmSimpleStat * cs, CmmType * type);
    void block (CmmItemSect * items);
 };
 

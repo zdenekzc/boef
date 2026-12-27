@@ -23,23 +23,20 @@ link_prog ()
    gcc -no-pie $OUT/$1.o ../cminirt/cminirt.c -I ../cminirt -o $OUT/$1 -lm 2> $OUT/$1.err
 }
 
-# phase 1 (printed text, CMM_PASM=text) gives the same object and listing as phase 2 (nodes)
+# phase 1 (printed text, --pasm-text) gives the same object and listing as phase 2 (nodes)
 same_phases ()
 {
    mkdir -p $OUT/text
-   CMM_PASM=text $CMM --pasm $OUT/text/$1.asm $2 > /dev/null 2>&1 &&
+   $CMM --pasm-text --pasm $OUT/text/$1.asm $2 > /dev/null 2>&1 &&
       cmp -s $OUT/$1.o $OUT/text/$1.o && cmp -s $OUT/$1.lst $OUT/text/$1.lst
 }
 
 ok=0; fail=0
 for p in $PROGRAMS
 do
-   # tests-cmm/x.skip: generators that skip the test; token "plain" = skipped with --plain-classes
+   # tests-cmm/x.skip: generators that skip the test
    if [ -f tests-cmm/$p.skip ] && grep -qw "pasm" tests-cmm/$p.skip
    then printf "  %-11s %s\n" $p "skipped (pasm - tests-cmm/$p.skip)"; continue
-   fi
-   if [ -n "$CMM_PLAIN_CLASSES" ] && [ -f tests-cmm/$p.skip ] && grep -qw plain tests-cmm/$p.skip
-   then printf "  %-11s %s\n" $p "skipped (plain-classes - tests-cmm/$p.skip)"; continue
    fi
    if [ -f tests-nasm/$p.c ]
    then src=tests-nasm/$p.c; exp=tests-nasm/$p.txt
@@ -57,7 +54,7 @@ do
          if timeout 10 ./$OUT/$p > $OUT/$p.out 2>&1 && same $OUT/$p.out $exp
          then r="OK"
             if ! same_phases $p $src
-            then r="FAIL  phase 1 (CMM_PASM=text) != phase 2: .o or .lst"
+            then r="FAIL  phase 1 (--pasm-text) != phase 2: .o or .lst"
             fi
          else r="FAIL  output (diff $OUT/$p.out $exp)"
          fi

@@ -148,6 +148,8 @@ struct AsmNode
    const char * comment;      /* poznamka za ; (NULL = zadna) */
    int          cfi;          /* AN_CFI: AsmCfiKind */
    Register     cfi_reg;      /* AN_CFI: registr (RAX .. R15) */
+   char *       text_cache;   /* the text of the line, made once (AsmPrint, the listing) */
+   int          text_len;
 };
 
 struct AsmLabel

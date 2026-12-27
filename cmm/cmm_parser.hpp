@@ -244,9 +244,11 @@ public:
    virtual void on_close_compound_statement (CmmCompoundStat * item);
    virtual void on_declaration (CmmItemSect * item);
    virtual void on_open_if_statement (CmmIfStat * item);
+   virtual void on_else_statement (CmmIfStat * item);
    virtual void on_close_if_statement (CmmIfStat * item);
    virtual void on_open_while_statement (CmmWhileStat * item);
    virtual void on_close_while_statement (CmmWhileStat * item);
+   virtual void on_open_do_statement (CmmDoStat * item);
    virtual void on_open_for_statement (CmmForStat * item);
    virtual void on_close_for_statement (CmmForStat * item);
    virtual void on_open_switch_statement (CmmSwitchStat * item);

@@ -60,12 +60,19 @@ SemType * sem_qualified (SemType * t, bool is_const, bool is_volatile);   // pri
 SemType * sem_of (CmmType * type);    // most z AST (nullptr => nullptr)
 string sem_text (SemType * t);        // zapis pro hlaseni: const char *, int (*) (double)
 
+/* the type as the checks and the choice of an overload compare it (docs/sem-types-plan.md steps
+   2 and 3): no reference, no const / volatile at any level, an array as a pointer */
+SemType * sem_plain (CmmType * t);
+string sem_plain_text (SemType * t);          // int, unsigned char, Box *
+bool sem_settled (SemType * t);               // nothing read later changes the type
+bool sem_same (SemType * a, SemType * b);     // the same type (not settled: by the texts)
+
+string sem_code (SemType * t, bool with_ref);   // the text code of the type: i, Pc, RBox (see sem-types.cc)
+
 bool sem_integral (SemType * t);      // bool, char, short, int, long, vycet
 bool sem_real (SemType * t);
 
 int check_parser_types (CmmItemSect * list);
-string sem_itanium (SemType * t);                 // typ podle Itanium ABI (--mangle=itanium)
-string sem_itanium_params (CmmSimpleDecl * d);    // parametry funkce podle Itanium ABI   // CMM_CHECK_TYPES=1: rozdily na stderr
 
 CLOSE_NAMESPACE
 

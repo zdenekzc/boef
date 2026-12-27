@@ -150,8 +150,6 @@
 #endif
 
 #include "instr-asm.h"
-#ifdef USE_ASM_JIT
-#endif
 
 #ifdef USE_CLANG_AST
    #include "clang-ast.h"
@@ -271,13 +269,14 @@ static CmmDeclSect * cecko_parse (CmmInitCompiler * parser, string fileName, str
    Sequence <string> defines;
    setup_parser (parser, incl_dirs, defines, sys_dir);
    cmm_import_classes = true;   // IDE: i komponenty Qt (cmm.bin jen s --import-classes)
+   lowering_in_parser (true, true, true, true);   // each function lowered when it is read (cmm-passes.cc)
    CmmDeclSect * decl_list = cmm_parse_source (parser, incl_dirs, defines, sys_dir, fileName, false);
    // stejne pruchody jako cmm.bin (cmm-passes.cc); lifetime: CmmDestroyStat / CmmReturnCleanStat
    // (basic, C, pasm, LLVM je zpracovavaji)
    run_semantic_passes (decl_list, sys_dir);
    // the whole lowering phase as cmm.bin (temps, copy-ctors, ctors, cond-temps, lifetime);
    // since plan step 7.11 (2026-12-06) the IDE ran only the last two - C output differed
-   run_lowering (decl_list, true, true, true);   // cmm-passes.cc
+   run_lowering (decl_list, true, true, true);   // cmm-passes.cc: what the parser wrote down
    return decl_list;
 }
 #endif
@@ -522,7 +521,6 @@ Window::Window (WindowIfc * parent) :
       addMenuItem (runMenu, "C-- to Python", this, SLOT (runCmmToPy ()), "F8");
       addMenuItem (runMenu, "C-- to C", this, SLOT (runCmmToC ()), "F9");
       addMenuItem (runMenu, "LLVM IR", this, SLOT (runLlvmIR ()),  "F11");
-      addMenuItem (runMenu, "Asm Jit", this, SLOT (runAsmJit ()),  "");
       addMenuItem (runMenu, "NASM", this, SLOT (runNasm ()),  "F12");
       runMenu->addSeparator ();
    #endif
@@ -1943,40 +1941,6 @@ void Window::runLlvmIR ()
          }
       }
    #endif // USE_INSTRUCTIONS
-   #endif // USE_CMM
-}
-
-void Window::runAsmJit ()
-{
-   #ifdef USE_CMM
-   #ifdef USE_ASM_JIT
-      Edit * edit = getEditor ();
-      if (edit != NULL)
-      {
-         string fileName = getEditorFileName (edit).toStdString ();
-         clearTabs ();
-
-         CmmErrorGuard guard;
-         if (setjmp (error_jump) != 0)
-         {
-            showCompilerError (info, edit);
-            return;
-         }
-
-         {
-            CmmInitCompiler parser;
-            parser.open (fileName);
-            parser.nextToken ();
-
-            CmmDeclSect * decl_list = parser.parse_declaration_list ();
-            editor_scope = parser.global_scope; // necessary for showTabs
-
-            asm_jit_test (decl_list);
-
-            showTabs (parser);
-         }
-      }
-   #endif // USE_ASM_JIT
    #endif // USE_CMM
 }
 

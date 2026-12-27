@@ -9,12 +9,13 @@
 #   2. <QtWidgets> on top of the real libstdc++ (needs the Qt 5 development files)
 #   3. the application ../qview with --uses (names of std are found now)
 #   4. - 6. programs compiled by cmm with the real library, linked and run (see below)
-# Results in ../_build/test/libstdcxx; CMM_LIB_VERBOSE=1 prints every skipped declaration there.
+# Results in ../_build/test/libstdcxx; CMM_FLAGS=-v prints every skipped declaration there.
 # Without g++ the test is skipped.
 
 cd "$(dirname "$0")" || exit 2
 CMM=${CMM:-./cmm.bin}
 case $CMM in /*) ;; *) CMM=$(pwd)/$CMM ;; esac
+CMM="$CMM ${CMM_FLAGS:-}"   # CMM_FLAGS: options added to every call of cmm
 MAX_PERCENT=${MAX_PERCENT:-8}       # skipped declarations of one standard header
 MAX_QT_SKIPPED=${MAX_QT_SKIPPED:-300}
 mkdir -p ../_build/test/libstdcxx
@@ -167,12 +168,15 @@ then
    for src in ../tests/std-real/*.cc
    do
       p=$(basename $src .cc)
+      # (a program that needs the classes of the source as classes of C++ - several bases - is
+      #  not run the old way, CMM_FLAGS=-fno-one-class of make test-no-one-class)
+      case "${CMM_FLAGS:-}" in *-fno-one-class*) grep -q '^// cmm-needs: one-class' $src && continue ;; esac
       rm -f $OUT/real-$p.o $OUT/real-$p.bin
       grep '^// cmm-support:' $src | sed 's/^\/\/ cmm-support://' > $OUT/real-$p-body.inc
       { grep '^#include <' $src; cat $OUT/real-$p-body.inc; } > $OUT/real-$p-support.cc
       if ! g++ -std=c++11 -w $src -o $OUT/real-$p.ref.bin 2> $OUT/real-$p.gcc
       then r="FAIL  g++: $(grep -m1 error $OUT/real-$p.gcc | cut -c1-100)"
-      elif ! $CMM --lib-headers --mangle=itanium -imacros $OUT/predef.h $OVERRIDE $STD --pasm $OUT/real-$p.asm $src > $OUT/real-$p.log 2>&1 || [ ! -f $OUT/real-$p.o ]
+      elif ! $CMM --lib-headers -imacros $OUT/predef.h $OVERRIDE $STD --pasm $OUT/real-$p.asm $src > $OUT/real-$p.log 2>&1 || [ ! -f $OUT/real-$p.o ]
       then r="FAIL  cmm: $(grep -a -m1 ' error: \|^error: \|Signal' $OUT/real-$p.log | cut -c1-110)"
       elif ! g++ -std=c++11 -w -fkeep-inline-functions -c $OUT/real-$p-support.cc -o $OUT/real-$p-support.o 2> $OUT/real-$p.sup
       then r="FAIL  g++ support: $(grep -m1 error $OUT/real-$p.sup | cut -c1-100)"
@@ -202,7 +206,7 @@ for f in $USRC main
 do
    src=../utils/$f.cc; [ $f = main ] && src=../tests/std-real-utils/main.cc
    rm -f $U/$f.o $U/$f.uses
-   $CMM --lib-headers --mangle=itanium -imacros $OUT/predef.h $OVERRIDE $STD $UFLAGS --lib-uses $U/$f.uses --pasm $U/$f.asm $src > $U/$f.log 2>&1
+   $CMM --lib-headers -imacros $OUT/predef.h $OVERRIDE $STD $UFLAGS --lib-uses $U/$f.uses --pasm $U/$f.asm $src > $U/$f.log 2>&1
    [ -f $U/$f.o ] || { r="FAIL  cmm $f: $(grep -a -m1 ' error: \|^error: \|Signal' $U/$f.log | cut -c1-100)"; break; }
 done
 if [ -z "$r" ]
@@ -242,7 +246,7 @@ do
    rm -f $V/$p.o $V/$p.bin
    if ! g++ -std=c++11 -w -I ../utils $src -o $V/$p.ref.bin 2> $V/$p.ref.err
    then r="FAIL  g++: $(grep -m1 error $V/$p.ref.err | cut -c1-100)"
-   elif ! $CMM --lib-headers --lib-inline --mangle=itanium -imacros $OUT/predef.h $OVERRIDE $STD -I ../utils --pasm $V/$p.asm $src > $V/$p.log 2>&1 || [ ! -f $V/$p.o ]
+   elif ! $CMM --lib-headers --lib-inline -imacros $OUT/predef.h $OVERRIDE $STD -I ../utils --pasm $V/$p.asm $src > $V/$p.log 2>&1 || [ ! -f $V/$p.o ]
    then r="FAIL  cmm: $(grep -a -m1 ' error: \|^error: \|Signal' $V/$p.log | cut -c1-110)"
    elif ! g++ -no-pie $V/$p.o $OUT/cminirt.o -o $V/$p.bin -lm 2> $V/$p.link.err
    then r="FAIL  link: $(grep -m1 'undefined\|error' $V/$p.link.err | cut -c1-110)"

@@ -12,7 +12,7 @@
 #include "cpp-lib.h"    // classes of library headers: symbols, layout
 
 extern "C" void * cm_host_symbol (const char * name);   // cminirt-host.cc
-void * asm_extern_symbol (string name);   // instr-asm.cc: cminirt, libc, knihovny CMM_LOAD
+void * asm_extern_symbol (string name);   // instr-asm.cc: cminirt, libc, knihovny --load
 
 OPEN_NAMESPACE
 
@@ -97,9 +97,10 @@ class AsmVar;
 struct ObjLoc
 {
     bool in_this;
+    bool in_ptr;      // the address of the object is in the frame at off (a variable made in the place of the result)
     long off;
     Memory mem;
-    ObjLoc () : in_this (false), off (0) { }
+    ObjLoc () : in_this (false), in_ptr (false), off (0) { }
 };
 
 /* prvni (skryty) argument volani: this, adresa objektu */
@@ -183,6 +184,13 @@ protected:
     virtual void a_call_r (int r) = 0;
     virtual bool a_variadic_real_gp () { return false; }  // double after ... in a general register (instr-riscv64.cc)
     virtual void a_call_args (int nstack) { }             // before a call: number of arguments on the stack (instr-arm64.cc)
+    virtual void a_call_sret (bool sret) { }              // before a call: the first argument is the address of the result object
+    virtual void a_func_sret (int nstack) { }             // after a_func_begin: the function gets the address of its result object (nstack: its arguments on the stack)
+    virtual bool a_sret_in_x8 () { return false; }        // ARM64: the address of the result in x8, this stays the first argument
+    virtual bool a_va_aapcs () { return false; }
+    /* the address of a static member of a class (its data label): pasm --far-externs takes it
+       from the GOT (a program over libQtCore.so: no copy of QString::shared_null) */
+    virtual void a_lea_static (int r, int label) { Memory m; m.base = NO_REG; m.label = label; a_lea (r, m); }          // ARM64: va_list of AAPCS64 (__stack, __gr_top, __vr_top, __gr_offs, __vr_offs)
     virtual void a_lea_extern (int r, string name) = 0;   // adresa funkce z libc
     // address of a function of a shared library as that library sees it (pasm: from the global
     // offset table; QObject::connect compares the address of a signal - docs/lambda.md)
@@ -258,7 +266,7 @@ protected:
     long cpp_temp_used;         // pridelene v teto funkci
     Sequence <long> cpp_live_off;          // zive docasne objekty: posun, trida
     Sequence <CmmClass *> cpp_live_cls;
-    Sequence <int> cpp_live_desc;          // objekt C-- / kontejner s popisem cm_Type: cm_drop
+    Sequence <int> cpp_live_managed;          // 1: a managed object of the source (obj_drop at the end)
     Sequence <long> cpp_live_flag;         // podmineny objekt (&&, ||, ?:): posun priznaku "vytvoren", 0 = vzdy
     long cpp_flag_base = 0;                // oblast priznaku (nuluje se pri vstupu do funkce)
     long cpp_flag_size = 0;
@@ -304,7 +312,7 @@ protected:
     long cpp_ctor_init_bytes (CmmSimpleDecl * pdecl, CmmClass * cls);
     bool cpp_return (CmmExpr * e, CmmItemSect * cleanup);   // cleanup: CmmReturnCleanStat
     void cpp_arg_addr (CmmExpr * arg, CmmClass * copy_cls, CmmClass * ref_cls, int r, int avail);
-    long cpp_ref_param_bytes (CmmSimpleDecl * f);   // temporaries of converted arguments for const T &
+    long cpp_ref_param_bytes (CmmSimpleDecl * f, bool values = false);   // temporaries of converted arguments for const T &
     long cpp_ctor_param_bytes (CmmClass * cls);
     void cpp_global (CmmSimpleDecl * decl, ObjLoc loc);
     long cpp_sret_ptr = 0;             // cpp_call_node: the frame slot with the address of the place of the result
@@ -341,6 +349,11 @@ protected:
     void store (Memory m, int r, CmmType * type);
     void gen (CmmExpr * e, int t, int avail);
     void gen_va (bool start, CmmCallExpr * call, int t, int avail);   // __cm_va_start, __cm_va_arg_addr
+    AsmVar * own_var (CmmSimpleDecl * d);   // var_of, also a variable of the unit with --pic
+    long second_base_adj (CmmType * to, CmmType * from);   // D * => I * of class D : A, I (--lib-headers)
+    long second_base_adj_expr (CmmType * to, CmmExpr * e);
+    void add_base_adj (int r, long adj);
+    void gen_va_aapcs (bool start, CmmCallExpr * call, int t, int avail);   // the same with the va_list of ARM64
     void emit_op (CmmKind kind, int ra, int rb, CmmExpr * right_operand, bool uns);
     void emit_special (CmmKind kind, int ra, int rb, CmmExpr * right, bool uns, CmmType * ltype = nullptr);
     void normalize (int r, CmmType * type);   // int: vysledek v rozsahu typu (ne --wide-int)
@@ -368,28 +381,30 @@ protected:
     /* objekty hodnotou */
     bool is_value_type (CmmType * type);
     long value_size (CmmType * type);
-    bool needs_rt_copy (CmmType * type);
+    bool copy_is_call (CmmType * type);
     void copy_value (int dst, int src, CmmType * type, int tmp);
     void move_value (int dst, int src, CmmType * type, int tmp);   // bitova kopie docasne hodnoty
-    /* popisy typu cm_Type (cminirt): uvolneni a kopie objektu */
-    int desc_new (string key, long kind, long size);
-    int desc_class (CmmClass * cls);
-    int desc_decl (CmmSimpleDecl * decl);
-    int desc_value (CmmType * type);                // hodnota typu (objekt s popisem)
-    void desc_arg (int desc);                       // adresa popisu jako argument cminirt (rt_arg)
-    void emit_descs ();
+    /* managed objects (instr-asm-class.cc): their copy, assignment and end */
+    void obj_parts (CmmClass * cls, Sequence <long> & offs, Sequence <CmmClass *> & classes);
+    void obj_dtor_parts (CmmClass * cls, bool old, Sequence <long> & offs, Sequence <CmmClass *> & classes);
+    long obj_part_offset (ObjPart * p);
+    void obj_drop (Memory m, CmmClass * cls);
+    int obj_helper (CmmClass * cls, int kind);
+    int obj_copy_label (CmmClass * cls);            // copy (dst, src)
+    Sequence <CmmSimpleDecl *> src_assign_methods;   // operators = of classes of the source named by src_assign_parts ("@N")
+    int obj_assign_label (CmmClass * cls);          // assign (dst, src): a = b as C++
+    void copy_range (int dst, int src, long from, long to, int tmp);
+    void assign_range (int dst, int src, long from, long to, CmmClass * cls, int tmp);
+    void code_obj_helpers ();
+    void rt_label (int label, int count);           // as rt_finish, a function of the unit
+    Dictionary <CmmClass *, int> obj_copy_labels;
+    Dictionary <CmmClass *, int> obj_assign_labels;
+    Sequence <CmmClass *> obj_pending;
+    Sequence <int> obj_pending_kind;
+    int obj_done = 0;
+    bool moves_bytes (CmmType * type);              // a moved result may be copied as bytes
     bool moves_from (CmmExpr * e);                  // docasna hodnota (vysledek volani) - presun
     void unlive_slot (CmmExpr * e);                 // presunuty vysledek volani: bez uvolneni na konci vyrazu
-    Dictionary <string, int> desc_keys;
-    Sequence <int> desc_label;
-    Sequence <long> desc_kind;
-    Sequence <long> desc_size;
-    Sequence <int> desc_elem;
-    Sequence <int> desc_dtor;
-    Sequence <int> desc_first;     // polozky: desc_foff / desc_flab [desc_first .. desc_first + desc_nf)
-    Sequence <int> desc_nf;
-    Sequence <long> desc_foff;
-    Sequence <int> desc_flab;
     void copy_fields (int dst, int src, long base, CmmClass * cls);
     int class_info_label (CmmClass * cls);
     void gen_modern_cast (CmmModernCastExpr * m, int t, int avail, bool want_addr);
@@ -406,6 +421,14 @@ protected:
     void obj_calls_stat (CmmItem * stat, Sequence <CmmCallExpr *> & out);
     AsmVar * ret_var;                           // adresa mista pro vysledek objekt
     Dictionary <CmmCallExpr *, long> ret_slots;   // volani vracejici objekt: misto v ramci
+    CmmSimpleDecl * nrvo_decl = nullptr;          // the local object that every return of the function gives: made in the place of the result (nrvo_scan; a class of C++, a class of the source that is not moved as bytes)
+    bool src_result_var (CmmSimpleDecl * decl);   // nrvo_decl of a class of the source
+    bool nrvo_made = false;
+    void nrvo_scan (CmmItem * stat, CmmSimpleDecl * & var, bool & ok);
+    void cpp_local_result (CmmSimpleDecl * decl);
+    CmmCallExpr * ret_direct_call = nullptr;      // T x = f (); - this call makes its result in the variable (direct_result)
+    long ret_direct_off = 0;                      // the place of that variable in the frame
+    CmmCallExpr * direct_result (CmmExpr * e, CmmClass * cls);
     void self_into (SelfArg & self, int r, int avail);
     CmmExpr * default_value (CmmSimpleDecl * func, int inx);
 
@@ -426,6 +449,7 @@ protected:
     /* bit fields of library classes: e is a bit field (o.f, p->f, f in a method); the address of
        such an expression (gen_addr) is the address of its unit */
     CmmSimpleDecl * bit_field_of (CmmExpr * e);
+    void narrow_bits (int r, CmmSimpleDecl * field);
     void load_bits (int t, Memory m, CmmSimpleDecl * field);     // value of the bit field at m (its unit)
     void store_bits (Memory m, int r, CmmSimpleDecl * field);    // changes r10, r11
     void load_lv (int t, Memory m, CmmType * type, CmmExpr * e);    // load, or load_bits when e is a bit field
@@ -494,6 +518,8 @@ protected:
     Dictionary <CmmClass *, int> lib_vt_labels;
     Dictionary <CmmClass *, int> lib_ti_labels;
     Sequence <CmmClass *> lib_tables_pending;
+    Sequence <CmmClass *> lib_here_classes;   // code_lib_tables: classes of headers with methods of this unit
+    bool lib_here_scanned = false;
     int lib_tables_of (CmmClass * cls);
     void lib_lea_vtable (int r, CmmClass * cls);
     void lib_lea_typeinfo (int r, CmmClass * cls);
@@ -507,6 +533,8 @@ protected:
     void code_implicit_dtors ();
     Sequence <CmmClass *> implicit_ctor_pending;
     Dictionary <CmmClass *, bool> implicit_ctor_refused;
+    Dictionary <CmmClass *, bool> implicit_ctor_body;      // made as T () { } (a member object with a value in the class)
+    bool implicit_ctor_valued (CmmClass * cls);
     bool implicit_ctor_parts (CmmClass * cls, Sequence <long> & base_offsets, Sequence <string> & base_symbols,
                               Sequence <long> & offsets, Sequence <string> & symbols);
     bool implicit_ctor_args (CppNode * plan, string & text);
@@ -519,12 +547,20 @@ protected:
     Dictionary <CmmSimpleDecl *, CmmClass *> lib_lazy_class;      // the class of the definition (none: a function)
     Dictionary <CmmSimpleDecl *, CmmSimpleDecl *> lib_lazy_decl_of;   // definition => the declaration in the class
     void lib_lazy_register (CmmClass * cls, CmmSimpleDecl * decl, CmmSimpleDecl * defn);
+    bool one_class_done = false;   // -fone-class: the labels of the classes of the source are made
+    void one_class_label (CmmClass * cls, string symbol, int label);
+    void one_class_labels ();
     bool lib_local_class_symbol (string symbol);
     Dictionary <CmmSimpleDecl *, string> lib_lazy_by_decl;        // declaration of a method in its class => its symbol
+    Dictionary <CmmClass *, bool> symbol_indexed;                 // classes whose methods are in member_symbols
+    Dictionary <string, CmmSimpleDecl *> member_symbols;           //   the symbol of a method => its declaration in the class
+    CmmSimpleDecl * member_by_symbol (CmmClass * cls, string sym, CmmSimpleDecl * defn);
     Dictionary <CmmSimpleDecl *, bool> lib_lazy_used;
     Sequence <CmmSimpleDecl *> lib_lazy_pending;
     int lib_lazy_done = 0;
     int late_coded = 0;                                    // cpp_late_functions with code
+    int late_scanned = 0;                                  // cpp_late_functions looked at by code_late_functions
+    bool late_retry = false;                               // a late function was taken back (code_lib_lazy)
     Dictionary <CmmSimpleDecl *, bool> late_coded_set;
     Sequence <CmmSimpleDecl *> late_coded_now;             // those made since the last mark of code_lib_lazy (taken back with it)
     CmmSimpleDecl * late_current = nullptr;                // the one whose code is made now
@@ -532,7 +568,7 @@ protected:
     bool lib_lazy_coding = false;                          // code_lib_lazy makes the code of a function of a header
     int lib_lazy_failed = 0;                               // functions whose code could not be made (taken back)
     Sequence <string> lib_not_compiled;                    // the same and the methods skipped: the summary at the end
-    void not_compiled (string what);                       // one of them (CMM_LIB_VERBOSE=1: printed at once)
+    void not_compiled (string what);                       // one of them (-v: printed at once)
     void report_not_compiled ();
     /* the atomic integer of Qt (QBasicAtomicInteger <T>, QBasicAtomicPointer <T>: std::atomic in
        templates cmm does not read): its methods are made by the generator itself */
@@ -587,7 +623,8 @@ protected:
     void test_value (int t, CmmType * type, bool jump_if, int label);
     void code_local (CmmSimpleDecl * decl);
     void code_local_inner (CmmSimpleDecl * decl);
-    void local_value (CmmSimpleDecl * decl, AsmVar * v);   // inicializace na miste promenne
+    void local_value (CmmSimpleDecl * decl, AsmVar * v);
+    void local_end (CmmSimpleDecl * decl, int mark);   // the temporaries of the value of a local declaration   // inicializace na miste promenne
     void init_local (Memory m, CmmType * type, CmmInitItem * init);
     void init_local_string (Memory m, CmmType * type, CmmStringValue * sv, long size);
     void code_return (CmmExpr * expr, CmmItemSect * cleanup);
@@ -598,6 +635,8 @@ protected:
     Dictionary <CmmItem *, int> nested_case_labels;   // case in a loop of a switch (Duff's device)
     void alloc_local (CmmSimpleDecl * decl, long & offset);
     long data_align;      // alignment of the data of the next a_data_begin (8: the usual one)
+    bool frame_sret = false;   // frame_of: the function has the address of its result object (func_prologue: a_func_sret)
+    int frame_stack_args = 0;  // frame_of: the number of its arguments on the stack
     long global_align (CmmSimpleDecl * decl);   // alignment of a global variable: its attribute, its type
     void case_compare (CmmCaseStat * c, long long v, int label);   // case v: / case v ... high:
     Dictionary <CmmSimpleDecl *, bool> nested_funcs;   // functions defined in bodies of functions (a source of C)
@@ -624,7 +663,7 @@ protected:
     long va_save_off = 0;      // 0 = not a function with ...
     long va_struct_off = 0;
     int va_gp = 0, va_fp = 0, va_stack = 0;   // registers and stack slots of the named parameters
-    bool func_weak = false;    // --weak-instances: slaby globalni symbol (instance sablony)
+    bool func_weak = false;    // a weak global symbol (an instance of a template)
     Dictionary <string, int> goto_labels;           // navesti goto ve funkci (again:)
     Dictionary <CmmSimpleDecl *, AsmVar *> pic_vars;   // --pic: global variables of this unit, used as extern ones (the data: code_program)
     Dictionary <CmmSimpleDecl *, bool> extern_vars; // extern int x; (definice v jinem souboru)
@@ -689,9 +728,8 @@ CmmExpr * get_index (CmmIndexExpr * expr);
 
 /* ------------------------------------------------------------------------ */
 
-void asm_jit_test (CmmItemSect * decl_list);
-long long asmjit_run (CmmItemSect * decl_list, string system_dir); // vraci vysledek main
 void pasm_compile (CmmItemSect * decl_list, string output_file_name, string system_dir); // x.asm, x.o, x.lst
+void pasm_compile_files (CmmItemSect * decl_list, string system_dir, string asm_name, string obj_name, string lst_name);   // "" - not written
 
 /* ------------------------------------------------------------------------ */
 

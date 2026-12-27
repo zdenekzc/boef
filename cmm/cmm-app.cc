@@ -163,9 +163,36 @@ static int scan_includes = 0;
 
 /* ---------------------------------------------------------------------- */
 
+/* --dcl-shared DIR: the headers of the program in DIR are shared too - the sources of a library
+   are compiled (Qt), its headers are read by all of them and belong to no -isystem directory.
+   (A source included in a source - "moc_x.cpp", "x.moc", "qchar.cpp" - is no library header for
+   cmm_lib_file and stays a part of the source.) */
+Sequence <string> cmm_app_shared_dirs;
+static Sequence <int> app_shared_state;   // by file index: 0 = unknown, 1 = no, 2 = in a directory of --dcl-shared
+
+static bool app_shared_dir (int file)
+{
+   while (app_shared_state.size () <= file) app_shared_state.add (0);
+   int st = app_shared_state.get (file);
+   if (st == 0)
+   {
+      string name = recallFileName (file);
+      st = 1;
+      for (int i = 0; i < cmm_app_shared_dirs.size (); i ++)
+      {
+         string dir = cmm_app_shared_dirs.get (i);
+         if (name.length () > dir.length () && name.substr (0, dir.length ()) == dir) st = 2;
+      }
+      app_shared_state.change (file, st);
+   }
+   return st == 2;
+}
+
 static bool app_shared (int file)
 {
-   return file > 0 && cmm_lib_file (file) && ! cmm_lib_own_file (file);
+   if (file <= 0 || ! cmm_lib_file (file)) return false;
+   if (! cmm_lib_own_file (file)) return true;
+   return cmm_app_shared_dirs.size () > 0 && app_shared_dir (file);
 }
 
 bool cmm_app_program_file (int file)
@@ -643,9 +670,7 @@ static void unpack_texts (string text, Sequence <string> & list)
 /* A pass over the text of a source needs the types of the program (for ( : ), exceptions): a
    copy of the child reads the text and writes the answer to a file. */
 
-const int queryThrow = 1;
-const int queryRange = 2;
-const int queryCleanup = 3;
+const int queryCleanup = 3;   // (1 the types of throw, 2 for ( : ): no longer asked)
 
 static jmp_buf app_query_jump;
 static int app_query_kind = 0;
@@ -682,14 +707,6 @@ static void app_query (int kind, string text, Sequence <string> & keys, Sequence
 class AppTplParser : public TplParser
 {
 public:
-   void throw_types (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      app_query (queryThrow, text, keys, values);
-   }
-   void range_fors (string text, Sequence <string> & keys, Sequence <string> & values) override
-   {
-      app_query (queryRange, text, keys, values);
-   }
    void cleanup_decls (string text, Sequence <string> & keys, Sequence <string> & values) override
    {
       app_query (queryCleanup, text, keys, values);
@@ -701,11 +718,8 @@ static void app_query_answer (CmmDeclSect * list)
 {
    Sequence <string> keys;
    Sequence <string> values;
-   string main_file = app_sources.get (app_source);
-   resolve_types (list);
-   if (app_query_kind == queryThrow) exc_throw_types (list, main_file, keys, values);
-   else if (app_query_kind == queryRange) range_for_list (list, main_file, keys, values);
-   else if (app_query_kind == queryCleanup) exc_cleanup_decls (list, main_file, keys, values);
+   string main_file = app_sources.get (app_source);   // (the types of the parser: no resolve_types)
+   if (app_query_kind == queryCleanup) exc_cleanup_decls (list, main_file, keys, values);   // (with the types of throw)
    Sequence <string> all;
    for (int i = 0; i < keys.size () && i < values.size (); i ++)
    {
@@ -791,9 +805,13 @@ static void unit_wait ()
 }
 
 /* the parent: one source is compiled by a copy */
+static int app_names_compacted = 0;
+
 static void unit_run (CmmCompiler * p, int k)
 {
    while (run_pids.size () >= cmm_app_jobs && run_pids.size () > 0) unit_wait ();
+   app_names_compacted = p->lazy_names_compact (app_names_compacted);   // (once for all the copies)
+   parser_lower_shared ();   // (cmm-passes.cc: what the headers gave to the lowering, once for all the copies)
    double t0 = cm_host_now ();
    int pid = cm_host_fork ();
    if (pid < 0) error ("cmm --dcl: no new process");
@@ -907,7 +925,7 @@ static void dcl_write (CmmCompiler * p)
       if (! used && old_valid && old_units.contains (unit_key (app_units.get (n)))) { used = true; before ++; }
       if (used) keep_unit (n, keep);
    }
-   if (getenv ("CMM_APP_DEBUG") != nullptr)
+   if (cmm_sw.dbg_app)
    {
       int k = 0; long b = 0;
       for (int n = 1; n < count; n ++) if (keep [n]) { k ++; b = b + app_units.get (n)->end - app_units.get (n)->start; }
@@ -941,7 +959,7 @@ static void dcl_write (CmmCompiler * p)
       }
    }
 
-   if (getenv ("CMM_APP_DEBUG") != nullptr)
+   if (cmm_sw.dbg_app)
    {
       int kinds [4]; long sizes [4];
       for (int i = 0; i < 4; i ++) { kinds [i] = 0; sizes [i] = 0; }
@@ -975,7 +993,7 @@ static void dcl_write (CmmCompiler * p)
          kept ++;
          bytes = bytes + (u->end - u->start);
          fprintf (f, "//! unit %s\n", unit_key (u).c_str ());
-         if (u->skips != 0 && getenv ("CMM_APP_DEBUG") != nullptr) printf ("unit-skips %d %s\n", u->skips, unit_key (u).c_str ());
+         if (u->skips != 0 && cmm_sw.dbg_app) printf ("unit-skips %d %s\n", u->skips, unit_key (u).c_str ());
       }
    for (int i = 0; i < old_skip_list.size (); i ++)
       if (old_valid && ! app_skip_keys.contains (old_skip_list.get (i))) fprintf (f, "//! skip %s\n", old_skip_list.get (i).c_str ());
@@ -1121,7 +1139,7 @@ static void parent_end (CmmCompiler * p)
       if (app_results.get (i) == 3) again ++;
    }
    if (! app_dcl_mode) dcl_write (p);
-   if (getenv ("CMM_TIME") != nullptr)
+   if (cmm_sw.time)
       app_note ("time cmm --dcl " + LongToStr ((long) ((cm_host_now () - app_start) * 1000)) + " ms");
    if (again > 0) cm_host_exit (4);
    cm_host_exit (failed > 0 ? 1 : 0);
@@ -1180,7 +1198,7 @@ void cmm_app_finish (int err_code)
                 " (" + app_dcl_name + (app_dcl_mode ? ".read.log)" : ".log)"));
       cm_host_exit (app_dcl_mode ? 5 : err_code);   // (an error of the headers or of the driver)
    }
-   if (getenv ("CMM_APP_DEBUG") != nullptr)
+   if (cmm_sw.dbg_app)
       for (int i = 0; i < 3; i ++) printf ("used units, phase %d: %d units, %ld KB\n", i, app_mark_count [i], app_mark_bytes [i] / 1024);
    string sig = IntToStr (app_skip_count) + " " + LongToStr (app_skip_hash);
    string inp = app_sources.get (app_source);
@@ -1247,7 +1265,7 @@ CmmDeclSect * cmm_app_parse (CmmInitCompiler * & parser, Sequence <string> & sou
          for (int i = 0; i < app_sources.size (); i ++)
             if (i >= lines.size () || first_number (lines.get (i)) != 1) rest.add (app_sources.get (i));
          if (rest.size () == 0) cm_host_exit (0);
-         if (getenv ("CMM_APP_ONLY_DCL") != nullptr) cm_host_exit (1);   // (tests: the logs of the sources are kept)
+         if (cmm_sw.dcl_only) cm_host_exit (1);   // (tests: the logs of the sources are kept)
          app_note ("cmm --dcl: " + IntToStr (rest.size ()) + " of " + IntToStr (app_sources.size ()) + " sources with the real headers");
          app_sources.clear ();
          app_results.clear ();
@@ -1279,6 +1297,7 @@ CmmDeclSect * cmm_app_parse (CmmInitCompiler * & parser, Sequence <string> & sou
    app_parser = parser;
    parser->openString (text);
    parser->setFileName (cmm_app_main_name);
+   parser_forced_includes (parser);   // (-include: before the shared headers)
    parser->include (plain_header (sys_dir));
    parser->include (sys_dir + "/cmm.h");
    if (cmm_imacros != "") parser->include (cmm_imacros);
@@ -1286,6 +1305,8 @@ CmmDeclSect * cmm_app_parse (CmmInitCompiler * & parser, Sequence <string> & sou
    parser_overloads_reset (sys_dir);
    parser_defaults_reset ();
    parser_checks_reset ();
+   parser_classes_reset ();    // the classes and globals the parser writes for nested-classes, global-inits
+   parser_globals_reset ();
    parser->nextToken ();
    CmmDeclSect * decl_list = parser->parse_declaration_list ();
    if (app_role == roleQuery) app_query_answer (decl_list);

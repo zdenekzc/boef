@@ -18,7 +18,7 @@ result ()   # name, text (OK or FAIL ...)
    printf "  %-14s %s\n" "$1" "$2"
 }
 
-if CMM_LIB_VERBOSE=1 $CMM -isystem tests-lib/include --dump-decl --dump-out $OUT/shapes.dump tests-lib/shapes.c > $OUT/shapes.log 2>&1
+if $CMM -v -isystem tests-lib/include --dump-decl --dump-out $OUT/shapes.dump tests-lib/shapes.c > $OUT/shapes.log 2>&1
 then
    line=$(grep '^library headers:' $OUT/shapes.log)
    case "$line" in

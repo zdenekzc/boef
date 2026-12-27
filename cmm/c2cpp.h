@@ -58,6 +58,7 @@ public:
     void put_name (CmmDecl * decl);
 
     void send_nested_stat (CmmItem * stat) override;
+    void send_case_stat (CmmCaseStat * param) override;   // case low ... high: with spaces
     void send_tail_stat (CmmItem * stat) override;
 
     void send_word_stat (CmmWordStat * param) override;
@@ -143,6 +144,9 @@ public:
     virtual void custom_variable_setup (CmmSimpleDecl * var) { };
 
     void custom_default_constructor (CmmClass * cls) override;
+    void send_constructor_declaration (CmmConstructorDecl * param) override;
+    void send_flexible_stat (CmmItem * param) override;
+    void send_member_visibility (CmmMemberVisibility * param) override;
     void default_constructor (CmmClass * cls);
     void initialize_function (CmmClass * cls);
     void additional_statements (CmmDeclSect * block);

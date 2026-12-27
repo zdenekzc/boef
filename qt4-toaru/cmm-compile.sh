@@ -4,6 +4,8 @@
 # libstdc++ of the cross gcc for ToaruOS (TOARU_GCC_LOCAL), the configuration of config/.
 # (From ../qt4-x11/cmm-compile.sh.)
 # Usage: sh qt4-toaru/cmm-compile.sh corelib/kernel/qobject.cpp [OUTDIR]
+#   QT_ISA=arm64: for ToaruOS of aarch64 (cmm --arm64, GNU as => OUTDIR, default
+#   _build/qt4-toaru/cmm-arm64; the predefined macros with __aarch64__ in the place of x86_64)
 
 set -u
 TOP=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,10 +32,23 @@ then
    [ -s "$OUT/predef.$$.h" ] || { echo "no predefined macros from the cross g++"; exit 2; }
    mv -f "$OUT/predef.$$.h" "$OUT/predef.h"
 fi
+PREDEF=$OUT/predef.h
+QT_ISA=${QT_ISA:-x86_64}
+if [ "$QT_ISA" = arm64 ]
+then
+   # (the macros of the processor: those of x86_64 out, __aarch64__ in; long double is double for cmm)
+   PREDEF=$OUT/predef-arm64.h
+   if [ ! -s "$PREDEF" ] || [ "$OUT/predef.h" -nt "$PREDEF" ]
+   then
+      grep -v -E '^#define (__MMX__|__MMX_WITH_SSE__|__SSE[0-9_A-Z]*__|__amd64|__amd64__|__x86_64|__x86_64__|__k8|__k8__|__SEG_FS|__SEG_GS|__code_model_small__|__FXSR__) ' "$OUT/predef.h" > "$PREDEF.$$"
+      printf '#define __aarch64__ 1\n#define __AARCH64EL__ 1\n' >> "$PREDEF.$$"
+      mv -f "$PREDEF.$$" "$PREDEF"
+   fi
+fi
 # (toaru-compile/include before the headers of the port: its _cheader.h - __redirect (stat,
 #  __statns) as cmm reads it - and its syscall.h without inline assembly)
 STD="-isystem $CXXINC -isystem $CXXINC/x86_64-pc-toaru -isystem $CXXINC/backward -isystem $GCC_LOCAL/lib/gcc/x86_64-pc-toaru/10.3.0/include -isystem $TOP/toaru-compile/include -isystem $TOP/qt4-toaru/sysroot/include"
-CMM_OPTIONS="$CMM_OPTIONS -imacros $OUT/predef.h -isystem $TOP/cminirt/include/cxx-std $STD -D __linux__=1"
+CMM_OPTIONS="$CMM_OPTIONS -imacros $PREDEF -isystem $TOP/cminirt/include/cxx-std $STD -D __linux__=1"
 rel=$1
 f=$SRC/src/$rel
 # moc/gui/kernel/moc_qwidget.cpp: the output of moc for gui/kernel/qwidget.h, a source of its
@@ -64,7 +79,7 @@ esac
 mod=${rel%%/*}
 name=$(basename "$f" .cpp)
 name=${name%.c}   # (a source of C: gui/painting/qgrayraster.c => qgrayraster.o)
-out=${2:-$OUT/cmm}
+if [ "$QT_ISA" = arm64 ]; then out=${2:-$OUT/cmm-arm64}; else out=${2:-$OUT/cmm}; fi
 # (3rdparty/zlib, 3rdparty/libpng: parts of QtGui; 3rdparty/harfbuzz, plugins/codecs: of QtCore)
 case $rel in 3rdparty/zlib/*|3rdparty/libpng/*) mod=gui ;; esac
 [ "$mod" = gui ] || mod=corelib
@@ -124,10 +139,17 @@ case $rel in
       f=$OUT/kr/$(basename "$f") ;;
 esac
 cd "$(dirname "$f")" || exit 2
-$CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers $LIB_INLINE --mangle=itanium $CMM_OPTIONS --pasm "$out/$name.asm" \
+GEN="--pasm $out/$name.asm"
+[ "$QT_ISA" = arm64 ] && GEN="--arm64 $out/$name.s"
+$CMM_WRAP ${CMM:-$TOP/cmm/cmm.bin} --lib-headers $LIB_INLINE $CMM_OPTIONS $GEN \
    -D _REENTRANT -D QT_NO_USING_NAMESPACE -D QT_NO_CAST_TO_ASCII -D QT_ASCII_CAST_WARNINGS \
    -D QT_MOC_COMPAT -D QT_NO_DEBUG -D _LARGEFILE64_SOURCE -D _LARGEFILE_SOURCE $defs \
    $COPY_INC -I $OUT/moc/$dir $MOC_SRC_DIR $QT_INC $OUT/include $QT_INC $OUT/include/QtCore $QT_INC $OUT/include/QtGui \
    -I $SRC/src/$mod -I $SRC/src/3rdparty/zlib -I $SRC/src/3rdparty/libpng -I $SRC/src/3rdparty/harfbuzz/src \
    -I $SRC/src/gui/dialogs -I $SRC/src/plugins/codecs/cn -I $SRC/src/plugins/codecs/jp -I $SRC/src/plugins/codecs/kr -I $SRC/src/plugins/codecs/tw -I $SRC/include/QtNetwork -I $SRC/include -I $SRC/mkspecs/qws/linux-toaru-g++ "$f" > "$out/$name.log" 2>&1
+if [ "$QT_ISA" = arm64 ]
+then
+   [ -s "$out/$name.s" ] && ! grep -q -a ' error: \|^error: ' "$out/$name.log" &&
+      aarch64-linux-gnu-as -o "$out/$name.o" "$out/$name.s" 2>> "$out/$name.log" || { rm -f "$out/$name.o"; exit 1; }
+fi
 [ -f "$out/$name.o" ]

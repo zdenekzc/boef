@@ -71,6 +71,13 @@ qview_OBJECTS = \
    $(BUILD)/qview/cmm_product.o \
    $(BUILD)/qview/cmm_decl.o \
    $(BUILD)/qview/comp.o \
+   $(BUILD)/qview/comp-lib.o \
+   $(BUILD)/qview/comp-tpl.o \
+   $(BUILD)/qview/comp-token.o \
+   $(BUILD)/qview/comp-lambda.o \
+   $(BUILD)/qview/comp-foreign.o \
+   $(BUILD)/qview/cmm-text-passes.o \
+   $(BUILD)/qview/foreign-symbols.o \
    $(BUILD)/qview/comp-passes.o \
    $(BUILD)/qview/comp-lower.o \
    $(BUILD)/qview/cmm-classes.o \
@@ -237,6 +244,34 @@ $(BUILD)/qview/cmm_decl.o: $(top_srcdir)/cmm/cmm_decl.cc
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/qview/comp.o: $(top_srcdir)/cmm/comp.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/comp-lib.o: $(top_srcdir)/cmm/comp-lib.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/comp-tpl.o: $(top_srcdir)/cmm/comp-tpl.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/comp-token.o: $(top_srcdir)/cmm/comp-token.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/comp-lambda.o: $(top_srcdir)/cmm/comp-lambda.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/comp-foreign.o: $(top_srcdir)/cmm/comp-foreign.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/cmm-text-passes.o: $(top_srcdir)/cmm/cmm-text-passes.cc
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/qview/foreign-symbols.o: $(top_srcdir)/cmm/foreign-symbols.cc
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(qview_FLAGS) -MMD -MP -c $< -o $@
 

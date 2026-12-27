@@ -7,6 +7,7 @@
 #include "inf.h"      // error
 #include "c2cpp.h"    // ToCpp (--dump-lowered)
 #include "cpp-lib.h"  // cmm_lib_tpl_bodies
+#include <ctype.h>   // isalpha, isalnum (the C of cmm --c needs the declaration)
 
 OPEN_NAMESPACE
 
