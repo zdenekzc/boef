@@ -121,6 +121,7 @@ CmmExpr * cpp_unary_call (CmmExpr * e);        // *obj, ++ obj, obj ++ with an o
 void cpp_fix_arrow (CmmAccessExpr * access);   // obj->member with an object: (obj.operator-> ())->member
 CmmSimpleDecl * cpp_resolve_index (CmmIndexExpr * ix);   // a [i]: operator [] of a C++ class, nullptr = none
 CmmSimpleDecl * cpp_resolve_op_common (CmmBinaryExpr * b, bool & member);
+CmmSimpleDecl * cpp_resolve_source_op (CmmExpr * e, Sequence <CmmSimpleDecl *> & ops);   // an operator outside of classes in the compiled source
 CmmClass * cpp_object_class_common (CmmExpr * obj, bool ptr);
 CmmSimpleDecl * cpp_user_result_func (CmmCallExpr * call);
 CmmSimpleDecl * cpp_dtor (CmmClass * cls);

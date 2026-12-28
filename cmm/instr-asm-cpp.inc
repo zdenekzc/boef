@@ -1320,6 +1320,9 @@ bool AsmModule::cpp_new (CmmNewExpr * n, int t, int avail)
 {
    if (cpp_classes.size () == 0 || n->type1 == nullptr || n->type1->type_spec == nullptr) return false;
    if (n->type1->ptr != nullptr && n->type1->ptr->first != nullptr) return false;
+   // new T [n] of a class without a constructor and a destructor (the other ones are the call of
+   // cm_new_objects <T>): the memory of n elements, gen_new - the memory of one object was made
+   if (n->type1->first != nullptr) return false;
    CmmName * name = n->type1->type_spec->toName ();
    CmmClass * cls = cpp_new_class (name);
    if (! is_cpp_class (cls)) return false;

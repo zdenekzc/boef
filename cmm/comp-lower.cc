@@ -894,6 +894,16 @@ static bool lib_source_operator (CmmSimpleDecl * f, Sequence <CmmExpr *> & args)
    return p == nullptr;
 }
 
+/* an object of a class of C++ (of a header, or of the source with -fone-class), not a pointer */
+static bool cpp_object_operand (CmmExpr * e)
+{
+   if (e == nullptr) return false;
+   CmmType * t = e->item_type;
+   if (t != nullptr && (is_pointer_type (t) || is_array_type (t))) return false;
+   CmmClass * cls = t != nullptr ? class_of_type (t) : cpp_object_class_common (e, false);
+   return cls != nullptr && is_cpp_class (cls);
+}
+
 CmmExpr * OperatorLower::lower (CmmExpr * e)
 {
    if (e == nullptr) return e;
@@ -939,7 +949,23 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
    // (QDataStream & operator<< (QDataStream & s, const BMP_FILEHDR & bf) of qbmphandler.cpp,
    // with no declaration in a header): the function of the source with these classes
    bool lib_free = false;
-   if (cls == nullptr && ! other && cmm_lib_main != "" && e->toBinaryExpr () != nullptr && rest.size () == 1)
+   CmmSimpleDecl * source_op = nullptr;
+   // the classes of the source are classes of C++ (-fone-class): an operator of the source with
+   // such an object, e < 4, 2 * s, - s, s + "text"
+   if (cls == nullptr && ! other && cmm_sw.one_class && cmm_lib_main != "" && e->kind != indexExpr &&
+       e->kind != postIncExpr && e->kind != postDecExpr && name != "operator_assign" &&
+       (cpp_object_operand (obj) || (rest.size () == 1 && cpp_object_operand (rest.get (0)))))
+   {
+      Sequence <CmmSimpleDecl *> ops;
+      for (int i = 0; i < free_ops.size (); i ++)
+      {
+         CmmSimpleDecl * f = free_ops.get (i);
+         if (f->item_name == name && op_param_count (f) == rest.size () + 1 && ! cmm_lib_file (f->src_file) && f->template_decl == nullptr)
+            ops.add (f);
+      }
+      source_op = cpp_resolve_source_op (e, ops);
+   }
+   if (source_op == nullptr && cls == nullptr && ! other && cmm_lib_main != "" && e->toBinaryExpr () != nullptr && rest.size () == 1)
    {
       Sequence <CmmExpr *> both;
       both.add (obj);
@@ -950,7 +976,7 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
          if (f->item_name == name && op_param_count (f) == 2 && lib_source_operator (f, both)) lib_free = true;
       }
    }
-   if (cls == nullptr && ! other && ! lib_free) return e;
+   if (cls == nullptr && ! other && ! lib_free && source_op == nullptr) return e;
 
    // metoda leve strany
    CmmSimpleDecl * fm = nullptr;
@@ -972,7 +998,8 @@ CmmExpr * OperatorLower::lower (CmmExpr * e)
    // funkce mimo tridu
    CmmSimpleDecl * ff = nullptr;
    int sf = -1;
-   if (e->kind != indexExpr)
+   if (source_op != nullptr) { ff = source_op; sf = 0; }
+   else if (e->kind != indexExpr)
    {
       Sequence <CmmExpr *> all;
       all.add (obj);

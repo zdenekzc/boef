@@ -854,7 +854,7 @@ void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr 
    {
       // member array of objects of a class of C++ (QBrush br [3] [20]): the default constructor
       // of every element
-      if (! loc.in_this && cmm_lib_main != "" && args.size () == 0 && acount <= 256)
+      if (! loc.in_this && cmm_lib_main != "" && args.size () == 0)
       {
          // a local array of objects of a class of C++ (QPointF pts [4]; QString ampm [2]; - the
          // destructors are called by destruct_object at the end of the variable):
@@ -864,6 +864,23 @@ void AsmModule::construct_object (ObjLoc loc, CmmType * type, Sequence <CmmExpr 
          if (plan->symbol == "") return;   // a class without constructors: the memory as it is
          if (plan->args.size () > 0)
             fail ("Unsupported array of objects of C++ class " + ac->item_name + ": default values of its constructor (asm)");
+         if (acount > 16)
+         {
+            // QRgbMap table [1021]; a loop: the address of the element in rbx, the number of
+            // the elements in r12 (kept by the called function, as below for the classes of C--)
+            lea_loc (rbx, loc);
+            a_mov_ri (r12, acount);
+            int l = new_label ();
+            a_bind (l);
+            a_mov_rr (rdi, rbx);
+            a_op_ri (OP_SUB, rsp, 8);
+            cpp_call_symbol (plan->symbol);
+            a_op_ri (OP_ADD, rsp, 8);
+            a_op_ri (OP_ADD, rbx, cpp_class_exact (complete_class (ac)));
+            a_op_ri (OP_SUB, r12, 1);
+            a_jcc (C_NE, l);
+            return;
+         }
          for (long long k = 0; k < acount; k ++)
          {
             Memory em = loc.mem;

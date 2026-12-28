@@ -962,12 +962,13 @@ static void infer_arg_type (CmmExpr * e)
    types.visit (e);
 }
 
-/* operator op with nparams parameters declared in a class of a library header (or its bases) */
+/* operator op with nparams parameters declared in a class of a library header, or of the source
+   with --lib-headers (cpp_header_kind), or in its bases */
 static CmmSimpleDecl * lib_member_operator (CmmClass * cls, string op, int nparams)
 {
    for (int guard = 0; cls != nullptr && guard < 20; guard ++)
    {
-      if (cls->members == nullptr || ! cmm_lib_file (cls->src_file)) return nullptr;
+      if (cls->members == nullptr || ! cpp_header_kind (cls)) return nullptr;
       for (CmmItem * m = cls->members->first; m != nullptr; m = m->next)
          if (CmmSimpleDecl * f = m->toSimpleDecl ())
             if (f->is_function && cpp_decl_op (f) == op)
@@ -1181,7 +1182,7 @@ void ExprTypes::infer (CmmExpr * e)
          CmmClass * cls = complete_class (class_of_type (lt));
          for (int guard = 0; cls != nullptr && guard < 20 && found == nullptr; guard ++)
          {
-            if (cls->members == nullptr || ! cmm_lib_file (cls->src_file)) break;
+            if (cls->members == nullptr || ! cpp_header_kind (cls)) break;
             for (CmmItem * m = cls->members->first; m != nullptr && found == nullptr; m = m->next)
                if (CmmSimpleDecl * f = m->toSimpleDecl ())
                   if (f->is_function && cpp_decl_op (f) == op)

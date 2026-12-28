@@ -1139,6 +1139,7 @@ void CmmCompiler::gcc_attribute ()
    // it is an error.
    bool header = tokenTxt == "__cm_lib_attribute__" && cmm_lib_file (getTokenFileInx ());
    Sequence <string> words;
+   int head_symbol = prev_raw_symbol;
    CmmParser::getToken ();
    int depth = 0;
    while (symbol == LPAREN || depth > 0)
@@ -1151,13 +1152,23 @@ void CmmCompiler::gcc_attribute ()
       if (tokenKind == eofToken) error ("__attribute__: missing )");
    }
    CmmParser::getToken ();   // the token after the attribute
+   // class __attribute__ ((packed)) T { ... } (class Q_PACKED QPFGlyphMetrics of Qt 4): kept for
+   // on_open_class of the class with that name (a declaration without a body opens no class)
+   bool head = head_symbol == KEYWORD_class || head_symbol == KEYWORD_struct || head_symbol == KEYWORD_union;
+   if (head)
+   {
+      cls = nullptr;
+      attr_head = 0;
+      attr_head_name = symbol == IDENT ? token_text () : string ("");
+   }
    for (int k = 0; k < words.size (); k ++)
    {
       string w = words.get (k);
       if (w.length () > 4 && w.substr (0, 2) == "__" && w.substr (w.length () - 2) == "__") w = w.substr (2, w.length () - 4);
       if (w == "packed")
       {
-         if (cls == nullptr && prev_raw_symbol != RBRACE)
+         if (head) attr_head |= 1;
+         else if (cls == nullptr && prev_raw_symbol != RBRACE)
          {
             if (! header) error ("__attribute__ ((packed)) is supported only after } of a struct or union");
          }
@@ -1189,6 +1200,7 @@ void CmmCompiler::gcc_attribute ()
             ok = false;
          }
          if (! ok) { }
+         else if (head) attr_head = (attr_head & 1) | (n * 2);
          else if (cls != nullptr) cmm_class_aligned.store (cls, n);
          else if (prev_raw_symbol == RBRACE)
          {

@@ -1827,6 +1827,36 @@ bool CmmCompiler::tpl_arg_count_fits (CmmSimpleDecl * pattern, CmmCallExpr * cal
    return true;
 }
 
+/* The body of an instance is opened: the instance is known from its declaration on, as in C++ -
+   a recursive call in the body (qSortHelper, qMerge of qalgorithms.h, (::f <T>) (...)) is a call
+   of this instance. It stayed a call of the pattern before: the parser asks for an instance only
+   when it reads the call. */
+void CmmCompiler::tpl_open_instance (CmmSimpleDecl * decl)
+{
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   int n = root->tpl_open_keys.size ();
+   if (n == 0 || decl == nullptr || decl->item_name == "" || decl->item_name != root->tpl_open_names.get (n - 1)) return;
+   string key = root->tpl_open_keys.get (n - 1);
+   if (root->tpl_func_inst.contains (key) && root->tpl_func_inst.get (key) == nullptr) root->tpl_func_inst.store (key, decl);
+}
+
+int CmmCompiler::tpl_open_size () { return (tpl_root != nullptr ? tpl_root : this)->tpl_open_keys.size (); }
+
+/* the texts of instances over size are read; failed: left by an error, they have no instance */
+void CmmCompiler::tpl_open_cut (int size, bool failed)
+{
+   if (tpl_root != nullptr) { tpl_root->tpl_open_cut (size, failed); return; }
+   if (tpl_open_keys.size () <= size) return;
+   Sequence <string> keys;
+   Sequence <string> names;
+   for (int k = 0; k < tpl_open_keys.size (); k ++)
+      if (k < size) { keys.add (tpl_open_keys.get (k)); names.add (tpl_open_names.get (k)); }
+      else if (failed) tpl_func_inst.store (tpl_open_keys.get (k), nullptr);
+   tpl_open_keys.clear ();
+   tpl_open_names.clear ();
+   for (int k = 0; k < keys.size (); k ++) { tpl_open_keys.add (keys.get (k)); tpl_open_names.add (names.get (k)); }
+}
+
 /* instance funkcni sablony (vzor template <class T> T sq (T x)) pred polozkou before */
 CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Sequence <string> & args, CmmItem * before)
 {
@@ -1880,7 +1910,11 @@ CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Seq
    // sablona metody (template <class T> void add (T x) ve tride): instance je metoda tridy
    if (CmmClass * cls = convClass (pattern->item_context))
    {
+      int open_size = root->tpl_open_keys.size ();
+      root->tpl_open_keys.add (key);
+      root->tpl_open_names.add (alias);
       CmmItemSect * members = parse_nested_members (text, recallFileName (pattern->src_file), cls);
+      root->tpl_open_cut (open_size, false);
       CmmSimpleDecl * inst = nullptr;
       while (members != nullptr && members->first != nullptr)
       {
@@ -1933,7 +1967,11 @@ CmmSimpleDecl * CmmCompiler::tpl_function_instance (CmmSimpleDecl * pattern, Seq
       if (lerr == "") text = lowered;
    }
    nested_app_unit = pattern->item_unit != 0 ? pattern->item_unit : (pattern->template_decl != nullptr ? cmm_app_unit_of (pattern->template_decl) : 0);   // cmm --dcl
+   int open_size = root->tpl_open_keys.size ();
+   root->tpl_open_keys.add (key);
+   root->tpl_open_names.add (alias);
    CmmDeclSect * list = parse_nested (text, recallFileName (pattern->src_file));
+   root->tpl_open_cut (open_size, false);
    CmmSimpleDecl * inst = nullptr;
    if (ns_depth > 0)
    {
@@ -2970,6 +3008,7 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       jmp_buf s_jump;
       memcpy (s_jump, error_jump, sizeof (jmp_buf));
       int s_optional_4 = lib_optional_depth;
+      int s_open_4 = tpl_open_size ();
       bool s_ready = error_jump_ready;
       disable_error_messages ();
       noMessages ++;
@@ -2979,6 +3018,7 @@ bool CmmCompiler::tpl_call (CmmCallExpr * call, CmmItem * top)
       else { inst = nullptr; hook_cut (s_hooks); }
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
       lib_optional_depth = s_optional_4;
+      tpl_open_cut (s_open_4, true);   // (nothing is left there after a read that ended)
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
@@ -3387,6 +3427,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
             jmp_buf s_jump;
             memcpy (s_jump, error_jump, sizeof (jmp_buf));
             int s_optional_5 = lib_optional_depth;
+            int s_open_5 = tpl_open_size ();
             bool s_ready = error_jump_ready;
             disable_error_messages ();
             noMessages ++;
@@ -3396,6 +3437,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
                dl = parse_nested ("typedef " + result + " __cm_tpl_alias_" + IntToStr (++ alias_count) + ";", recallFileName (alias->src_file), false);
             memcpy (error_jump, s_jump, sizeof (jmp_buf));
             lib_optional_depth = s_optional_5;
+            tpl_open_cut (s_open_5, true);   // (nothing is left there after a read that ended)
             error_jump_ready = s_ready;
             noMessages --;
             enable_error_messages ();
@@ -3499,6 +3541,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          jmp_buf s_jump;
          memcpy (s_jump, error_jump, sizeof (jmp_buf));
          int s_optional_6 = lib_optional_depth;
+         int s_open_6 = tpl_open_size ();
          bool s_ready = error_jump_ready;
          disable_error_messages ();
          noMessages ++;
@@ -3508,6 +3551,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
             dl = parse_nested ("typedef " + inner + " __cm_tpl_pod_" + IntToStr (++ pod_count) + ";", recallFileName (pattern->src_file), false);
          memcpy (error_jump, s_jump, sizeof (jmp_buf));
          lib_optional_depth = s_optional_6;
+         tpl_open_cut (s_open_6, true);   // (nothing is left there after a read that ended)
          error_jump_ready = s_ready;
          noMessages --;
          enable_error_messages ();
@@ -3544,6 +3588,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          jmp_buf s_jump;
          memcpy (s_jump, error_jump, sizeof (jmp_buf));
          int s_optional_7 = lib_optional_depth;
+         int s_open_7 = tpl_open_size ();
          bool s_ready = error_jump_ready;
          disable_error_messages ();
          noMessages ++;
@@ -3564,6 +3609,7 @@ void CmmCompiler::tpl_instantiate_class (CmmTemplateName * tn)
          }
          memcpy (error_jump, s_jump, sizeof (jmp_buf));
          lib_optional_depth = s_optional_7;
+         tpl_open_cut (s_open_7, true);   // (nothing is left there after a read that ended)
          error_jump_ready = s_ready;
          noMessages --;
          enable_error_messages ();

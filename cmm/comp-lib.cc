@@ -769,6 +769,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
    int s_optional_1 = lib_optional_depth;   // (an error leaves the requests of optional instances open)
+   int s_open_1 = tpl_open_size ();
    bool s_ready = error_jump_ready;
    int s_hooks = hook_depth ();
 
@@ -785,6 +786,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
       else result = CmmParser::parse_declaration ();
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
       lib_optional_depth = s_optional_1;
+      tpl_open_cut (s_open_1, true);   // (nothing is left there after a read that ended)
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
@@ -797,6 +799,7 @@ CmmItem * CmmCompiler::lib_parse (int rule)
       hook_cut (s_hooks);
       memcpy (error_jump, s_jump, sizeof (jmp_buf));
       lib_optional_depth = s_optional_1;
+      tpl_open_cut (s_open_1, true);   // (nothing is left there after a read that ended)
       error_jump_ready = s_ready;
       noMessages --;
       enable_error_messages ();
@@ -1076,6 +1079,7 @@ void CmmCompiler::lib_member_value (CmmDeferredBody * d)
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
    int s_optional_2 = lib_optional_depth;
+   int s_open_2 = tpl_open_size ();
    bool s_ready = error_jump_ready;
    disable_error_messages ();
    noMessages ++;
@@ -1088,6 +1092,7 @@ void CmmCompiler::lib_member_value (CmmDeferredBody * d)
    }
    memcpy (error_jump, s_jump, sizeof (jmp_buf));
    lib_optional_depth = s_optional_2;
+   tpl_open_cut (s_open_2, true);   // (nothing is left there after a read that ended)
    error_jump_ready = s_ready;
    noMessages --;
    enable_error_messages ();
@@ -1528,6 +1533,7 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
    jmp_buf s_jump;
    memcpy (s_jump, error_jump, sizeof (jmp_buf));
    int s_optional_3 = lib_optional_depth;
+   int s_open_3 = tpl_open_size ();
    int s_reading = lib_lazy_reading;
    bool s_ready = error_jump_ready;
    disable_error_messages ();
@@ -1572,6 +1578,7 @@ void CmmCompiler::lib_lazy_body (CmmDeferredBody * d)
    memcpy (error_jump, s_jump, sizeof (jmp_buf));
    lib_lazy_reading = s_reading;   // (also after an error in the body)
    lib_optional_depth = s_optional_3;
+   tpl_open_cut (s_open_3, true);   // (nothing is left there after a read that ended)
    error_jump_ready = s_ready;
    noMessages --;
    enable_error_messages ();

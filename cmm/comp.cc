@@ -158,6 +158,8 @@ CmmCompiler::CmmCompiler ()
    embed_pending = nullptr;
    attr_class = nullptr;
    prev_raw_symbol = 0;
+   attr_head = 0;
+   attr_head_name = "";
    rq_pos = 0;
    attr_ident = "";
    attr_brackets = 0;
@@ -951,6 +953,15 @@ void CmmCompiler::on_open_class (CmmClass * cls)
 {
    qt_signals_on = false;
    qt_signals_pending = false;
+   if (attr_head != 0)
+   {
+      if (cls->item_name == attr_head_name)
+      {
+         if (attr_head & 1) cmm_class_packed.store (cls, true);
+         if (attr_head / 2 > 0) cmm_class_aligned.store (cls, attr_head / 2);
+      }
+      attr_head = 0;
+   }
    if (embed_pending != nullptr)
    {
       // struct A { struct B; ... } of C with the extensions of Plan 9 (getToken): B is the base
@@ -2474,6 +2485,7 @@ void CmmCompiler::on_open_function (CmmSimpleDecl * simple_item_base)
    // vsechna volani jsou z pravidel typu CmmSimpleDecl
    CmmSimpleDecl * simple_item = simple_item_base->toSimpleDecl ();
    hook_open_function (simple_item);
+   tpl_open_instance (simple_item);
    if ((attr_weak || attr_ctor) && func_depth == 0 && simple_item != nullptr && isSymbol (LBRACE))
    {
       if (attr_weak) cmm_weak_names.store (simple_item->item_name, true);

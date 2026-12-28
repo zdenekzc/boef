@@ -407,6 +407,13 @@ void cpp_base_type (CmmItem * spec, CppType & t)
       else break;
    }
    if (spec == nullptr) return;
+   // typedef struct Vec_ { ... } Vec; - the class is written in the typedef
+   if (CmmClass * sc = spec->toClass ())
+   {
+      if (sc->template_decl != nullptr) return;
+      t.kind = T_CLASS; t.cls = complete_class (sc); t.base = t.cls->item_name;
+      return;
+   }
    if (CmmSimpleType * st = spec->toSimpleType ())
    {
       if (st->a_void) { t.kind = T_VOID; t.base = "void"; return; }
@@ -442,6 +449,24 @@ void cpp_base_type (CmmItem * spec, CppType & t)
       if (decl == nullptr)
          if (CmmCompoundName * cn = n->toCompoundName ())
             if (cn->right != nullptr) decl = cn->right->item_decl;
+      // a typedef of the source (typedef struct Vec_ { long x, y; } Vec; as the type of a
+      // parameter): its type, as in cpp_from_type for the argument
+      if (decl != nullptr && cmm_sw.one_class && cmm_lib_main != "" && ! cmm_lib_file (decl->src_file))
+         if (CmmTypedef * td = decl->toTypedef ())
+         {
+            static int source_depth = 0;
+            bool td_func = false;
+            for (CmmDeclarator * fdc = td->declarator; fdc != nullptr && ! td_func; fdc = fdc->inner_declarator)
+               if (fdc->toFunctionDeclarator () != nullptr) td_func = true;
+            if (! td_func && td->template_decl == nullptr && td->type_spec != nullptr && source_depth < 20)
+            {
+               source_depth ++;
+               cpp_base_type (td->type_spec, t);
+               source_depth --;
+               cpp_declarators (td->declarator, t);
+               return;
+            }
+         }
       // library headers: typedef => its type, enum => int, QFlags <E> => int (the same in the ABI)
       if (decl != nullptr && cmm_lib_dirs.size () > 0 && cmm_lib_file (decl->src_file))
       {
@@ -1984,11 +2009,11 @@ static void cpp_friend_ops (CmmClass * cls, string op, Sequence <CmmSimpleDecl *
 
 /* operator s objektem tridy C++: metoda leve strany (a.operator+= (b)) nebo funkce
    (operator+ (a, b)) - lepsi shoda argumentu; member = metoda */
-static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member)
+static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member, Sequence <CmmSimpleDecl *> * source = nullptr)
 {
    member = false;
    string op = cpp_kind_op (b->kind);
-   if (op == "" || cpp_classes.size () == 0) return nullptr;
+   if (op == "" || (cpp_classes.size () == 0 && source == nullptr)) return nullptr;
    CppArg la = cpp_arg (b->left);
    CppArg ra = cpp_arg (b->right);
    bool lobj = la.kind == A_OBJ && is_cpp_class (la.cls);
@@ -2035,6 +2060,8 @@ static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member)
       for (int i = 0; i < cpp_operators.size (); i++)
          if (cpp_decl_op (cpp_operators [i]) == op)
             cands.add (cpp_operators [i]);
+      if (source != nullptr)
+         for (int i = 0; i < source->size (); i ++) cands.add (source->get (i));
       // operators declared as friends in the classes of the operands (Qt 5: friend bool
       // operator== (const QString & s1, const QString & s2) in QString): functions too
       if (cmm_lib_main != "")
@@ -2063,6 +2090,45 @@ static CmmSimpleDecl * cpp_resolve_op_compute (CmmBinaryExpr * b, bool & member)
       cpp_late_functions.add (fg);
    }
    return fg;
+}
+
+/* An operator defined outside of classes in the compiled source (bool operator < (const Entry &,
+   int)) for the expression e with an object of a class of C++: chosen by the rules of C++ among
+   the operators of the class, the ones of the headers and the ones of the source - ops, the
+   functions with the operator and the number of operands of e. nullptr: none of the source is
+   the best one. (OperatorLower::lower writes the call; the operators of the source are not in
+   cpp_operators, they have no symbol of a library.) */
+CmmSimpleDecl * cpp_resolve_source_op (CmmExpr * e, Sequence <CmmSimpleDecl *> & ops)
+{
+   if (e == nullptr || ops.size () == 0) return nullptr;
+   CmmSimpleDecl * f = nullptr;
+   if (CmmBinaryExpr * b = e->toBinaryExpr ())
+   {
+      if (cpp_kind_op (b->kind) != "")
+      {
+         bool member = false;
+         f = cpp_resolve_op_compute (b, member, & ops);
+         if (member) return nullptr;
+      }
+      else
+      {
+         // a && b, a || b
+         Sequence <CmmExpr *> args;
+         args.add (b->left);
+         args.add (b->right);
+         f = cpp_select (ops, args);
+      }
+   }
+   else if (CmmUnaryExpr * u = e->toUnaryExpr ())
+   {
+      if (CmmExpr * uc = cpp_unary_call (e))
+         if (uc != e) return nullptr;   // an operator of the class or of a header
+      Sequence <CmmExpr *> args;
+      args.add (u->param);
+      f = cpp_select (ops, args);
+   }
+   for (int i = 0; i < ops.size (); i ++) if (ops.get (i) == f) return f;
+   return nullptr;
 }
 
 /* a [i] with an object of a C++ class: its operator [] (chosen by the argument and by const

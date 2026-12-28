@@ -233,6 +233,11 @@ public:
    Sequence <string> tpl_inst_names;              // jmena instanci v poradi vzniku
    Dictionary <string, string> tpl_inst_args;     // instance tridy => argumenty (\t) - odvozeni Box <T>
    Dictionary <string, CmmSimpleDecl *> tpl_func_inst;   // instance funkci
+   Sequence <string> tpl_open_keys;                      // instances of functions whose text is read now (keys of tpl_func_inst)
+   Sequence <string> tpl_open_names;                     //   and their names
+   int tpl_open_size ();
+   void tpl_open_cut (int size, bool failed);
+   void tpl_open_instance (CmmSimpleDecl * decl);
    Sequence <CmmSimpleDecl *> tpl_member_defs;    // metody sablon trid definovane mimo tridu (Box <T>::f)
    Sequence <CmmTemplate *> tpl_member_tpl_defs;  // sablony metod sablon trid mimo tridu (bod 7.23)
    void tpl_member_tpl_instance (CmmTemplate * outer, string inst_name);
@@ -651,6 +656,8 @@ public:
    int last_symbol;         // symbol of the previous token (track_token)
    CmmClass * attr_class;   // class whose } is the current or the previous token (__cm_attribute__ after it)
    int prev_raw_symbol;     // symbol of the previous token of raw_token
+   long attr_head;          // class __attribute__ ((packed)) T { ... }: 1 packed + 2 N for the class T that is opened next
+   string attr_head_name;   //   its name, "" for a class without a name
    string attr_ident;       // the last name outside of [ ] (the variable of T name [n] __attribute__ ((aligned (N))))
    int attr_brackets;       // ... the depth of [ ]
    int prev_raw_file, prev_raw_line, prev_raw_col;   // place of the previous token of raw_token

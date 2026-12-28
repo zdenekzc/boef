@@ -11,6 +11,8 @@ ROOT=$(cd .. && pwd)
 [ "${qt_env_ok:-0}" = 1 ] || exit 1
 
 GRM_ROOT=${GRM_ROOT:-/abc/grm}
+CMM_RUN=$GRM_ROOT/cmm/cmm_run.py   # (the directory was cmm-example for a time)
+[ -f "$CMM_RUN" ] || CMM_RUN=$GRM_ROOT/cmm-example/cmm_run.py
 OUT=$ROOT/_build/test/basic-qt
 GEN=$OUT/generated
 DRIVERS=$OUT/drivers
@@ -22,7 +24,7 @@ result () { case $2 in OK*) ok=$((ok+1)) ;; *) fail=$((fail+1)) ;; esac; printf 
 
 for name in application button component window
 do
-   if (cd "$ROOT" && python3 "$GRM_ROOT/cmm-example/cmm_run.py" -o "$GEN" "tests/t-examples/$name.t") > "$OUT/$name-generate.log" 2>&1
+   if (cd "$ROOT" && python3 "$CMM_RUN" -o "$GEN" "tests/t-examples/$name.t") > "$OUT/$name-generate.log" 2>&1
    then result "$name-c2cpp" OK
    else result "$name-c2cpp" "FAIL ($OUT/$name-generate.log)"; exit 1
    fi
