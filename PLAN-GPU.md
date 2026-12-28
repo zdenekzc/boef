@@ -3,7 +3,9 @@
 > Poznámky a plán, 2026-12-28. Vzor: tutoriál násobení matic
 > https://cnugteren.github.io/tutorial/pages/page1.html (stránka 10 = kernel 8),
 > zdrojáky v `/abc/gibbon/mix/cuda-matrix` (`cuGEMM.cu`, `kernels.cl`, `settings.h`,
-> `cl_to_cuda.h`). Zatím jen návrh, nic není naprogramováno.
+> `cl_to_cuda.h`). Druhý vzor: Jacobiho iterace pro rovnici vedení tepla,
+> `/abc/gibbon/mix/cuda-owl/Heat_Equation_2D_Jacobi.cu`. Zatím jen návrh, nic není
+> naprogramováno.
 
 ## TL;DR
 
@@ -14,6 +16,9 @@
 - **Kernel:** funkce označená `kernel` se vypíše do `.cu` a přeloží `nvcc`.
 - **Dlaždice:** rozdělení na bloky a vlákna píše programátor sám; jazyk dává jen
   pohodlná jména indexů, vícerozměrné indexování, `local` pole a `barrier`.
+- **Kernel „pro každý bod“:** `each (j : 1 .. NY-2, i : 1 .. NX-2)` místo ručního dělení
+  tam, kde každé vlákno počítá jeden prvek. Vzorec je v programu jednou a stejný kernel
+  jde zavolat i na CPU.
 - **Stavba:** `cmm` tu slouží jen jako převodník zdrojáku. Načte program do AST, přepíše
   nové konstrukce a vypíše C++ pro `g++` nebo `clang++` a `.cu` pro `nvcc`. Vlastní výstupy
   (`--pasm`, `--basic`, `--c2py`) se pro GPU nepoužívají.
@@ -35,6 +40,8 @@ Rozhodnuto v rozhovoru (2026-12-28):
 - upřesnění: pro GPU se používá `g++` (nebo `clang++`), `nvcc` a další standardní nástroje
   Linuxu; vlastní asm, LLVM IR, c2c a basic se v této situaci nepoužívají. Zdrojáky se
   načtou do AST, transformují a vypíšou jako C++.
+- úlohy jako Jacobiho iterace zjednodušit tak, aby byl lépe vidět matematický postup:
+  kernel `each` (2.6) jako druhá podoba vedle ručního dělení na bloky a vlákna.
 
 Vše ostatní níže jsou moje návrhy; kde jde o volbu, je označená **(návrh)**.
 
@@ -42,6 +49,8 @@ Vše ostatní níže jsou moje návrhy; kde jde o volbu, je označená **(návrh
 
 - `myGEMM1`, `myGEMM2`, `myGEMM3` a pomocný `transpose` z `kernels.cl` zapsané v C--,
   s výsledkem shodným s násobením na CPU.
+- Jacobiho iterace z `Heat_Equation_2D_Jacobi.cu` (základní kernel a výpočet na CPU)
+  se vzorcem napsaným jednou, s výsledkem shodným na CPU i GPU.
 - Hostitelský kód bez jediného volání CUDA API.
 - Převod nezávislý na tom, zda je cílem CUDA nebo OpenCL.
 - Výstup je čitelné C++, které se dá otevřít, krokovat a upravit běžnými nástroji.
@@ -51,7 +60,9 @@ Vše ostatní níže jsou moje návrhy; kde jde o volbu, je označená **(návrh
 - Vektorové typy `float2/4/8` (kernely 4, 7 až 10), `__ldg`, `__shfl` (stránka 10).
 - Výstup pro OpenCL (viz 7).
 - Automatické odvození mřížky nebo dlaždic (rozhodnuto: píše programátor).
-- Běh kernelu na CPU bez karty.
+- Běh kernelu s `local` a `barrier` na CPU bez karty (kernel `each` na CPU běží, viz 2.6).
+- Zvláštní zápis pro sousedy ve stencilu a automatická sdílená paměť: verze v1 až v3
+  z `Heat_Equation_2D_Jacobi.cu` zůstávají na úrovni `local` a `barrier`.
 - Překlad hostitelské části vlastními výstupy `cmm` (`--pasm`, `--basic`, `--c2py`).
 - Překlad nepřevedeného zdrojáku přímo `g++` (viz 6.3).
 
@@ -171,6 +182,151 @@ run f (argumenty) blocks (bx, by) threads (tx, ty);
   `<` a `>` se v gramatice perou s porovnáním a se šablonami, příkaz s klíčovými slovy je
   jednoznačný a čte se sám. Ke schválení.
 
+### 2.6 Kernel „pro každý bod“ (`each`)
+
+Pro úlohy, kde každé vlákno spočítá jeden prvek a nepotřebuje sdílenou paměť. V souboru
+`Heat_Equation_2D_Jacobi.cu` (696 řádků) je matematika jediný řádek,
+`T_new[P] = 0.25 * (E + W + N + S)` pro vnitřní body, a je tam napsaná sedmkrát.
+
+```cpp
+kernel void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
+   each (j : 1 .. NY-2, i : 1 .. NX-2)
+{
+   Tnew [j][i] = 0.25f * (T [j][i+1] + T [j][i-1] + T [j+1][i] + T [j-1][i]);
+}
+
+int main ()
+{
+   const int NX = 32*256, NY = 256, MAX_ITER = 100;
+   float T [NY][NX], Told [NY][NX], R [NY][NX];
+   for (int j = 0; j < NY; j++) T [j][0] = 1;          // levá stěna
+   Told = T;
+
+   gpu float gT [NY][NX], gTold [NY][NX];
+   gT = T;  gTold = T;
+
+   for (int k = 0; k < MAX_ITER; k += 2) {             // na GPU
+      run jacobi (gT, gTold) threads (16, 16);
+      run jacobi (gTold, gT) threads (16, 16);
+   }
+   R = gT;
+
+   for (int k = 0; k < MAX_ITER; k += 2) {             // tentýž vzorec na CPU
+      jacobi (T, Told);
+      jacobi (Told, T);
+   }
+   // ... porovnání R a T ...
+}
+```
+
+Pravidla **(vše návrh, zápis je pracovní)**:
+
+- Záhlaví `each (index : od .. do, ...)` stojí mezi parametry a tělem; jeden až tři indexy,
+  meze včetně. Meze jsou výrazy z parametrů a vázaných mezí.
+- Indexy jsou v těle `const int`. Poslední index se mění nejrychleji (osa `x` vláken,
+  vnitřní smyčka na CPU), aby sousední vlákna četla sousední paměť.
+- Výpočty pro jednotlivé body jsou nezávislé a nemají pořadí. Zápis do téhož prvku ze dvou
+  bodů je chyba programu (překladač ji nepozná).
+- V kernelu `each` nejsou dovolené `local`, `barrier` ani jména `thread_x`, `block_x`, ...:
+  jen díky tomu jde přeložit i pro CPU.
+- **Na GPU:** `run f (gpu pole...) threads (tx, ty);`. Počet bloků se dopočítá z rozsahu
+  (`iDivUp` odpadá); `blocks` se nepíše. Bez `threads` platí výchozí 256, 16×16, 8×8×8.
+- **Na CPU:** obyčejné volání `f (pole...)` s poli na CPU. Vygenerují se vnořené smyčky.
+  Míchat pole na CPU a na GPU v jednom volání je chyba překladu.
+
+Co z původního souboru odpadá: `if (i>0 && i<NX-1 && ...)` (je vidět jako rozsah),
+přepočet z `blockIdx`, indexy `P`, `N`, `S`, `E`, `W`, funkce `Jacobi_Iterator_CPU`
+a `iDivUp`. Časovače nejsou věc jazyka; do `gpurt.h` patří malý `GpuTimer`.
+
+### 2.7 Kam `each` dál (směry, nerozhodnuto)
+
+Z rozhovoru 2026-12-28: `each` se osvědčil, podobnou formu lze použít i u dlaždic a je
+dobré počítat s 3D. Jednotlivé varianty se budou řešit, až na ně narazí konkrétní příklad.
+Náčrty níže jsou moje a žádný není schválený zápis.
+
+Společné pravidlo, které by mělo zůstat: každá varianta se převede na „rozsah indexů
+a tělo“, tedy na to, co umí etapy 4 a 5. Pak jde vždy přeložit pro GPU i pro CPU.
+
+**Co je za hranicí pole.** Klasická otázka u 2D polí; tři obvyklé odpovědi se dají
+napsat u parametru:
+
+```cpp
+kernel void blur (gpu float A [NY][NX] outside 0, ...)        // nula nebo jiná konstanta
+kernel void blur (gpu float A [NY][NX] outside mirror, ...)   // zrcadlení vnitřních hodnot
+kernel void blur (gpu float A [NY][NX] outside edge, ...)     // nejbližší krajní hodnota
+```
+
+Čtení `A [j-1][i]` se pak vypíše přes malou funkci, která index upraví nebo vrátí
+konstantu. Stojí to podmínku při každém čtení; rozsah `each` může být celé pole.
+
+**Automatické zmenšení rozsahu.** Místo mezí se napíše jen pole a překladač z indexů
+v těle (`i+1`, `j-1`, tedy index plus konstanta) spočítá, o kolik rozsah zmenšit, aby
+žádný příkaz nešel mimo pole:
+
+```cpp
+kernel void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
+   each (j, i : inside T)          // zde vyjde 1 .. NY-2, 1 .. NX-2
+```
+
+Jde to jen pro indexy tvaru „index ± konstanta“; u jiných výrazů chyba překladu
+s výzvou napsat meze ručně.
+
+**Sekce pro okraje.** Vedle těla pro vnitřek zvláštní těla pro stěny, hrany a rohy
+(2D: 4 hrany a 4 rohy; 3D: 6 stěn, 12 hran, 8 rohů). Každá sekce je vlastní rozsah
+o rozměr nižší, takže se převede na další malé kernely nebo smyčky:
+
+```cpp
+   each (j, i : inside T) { Tnew [j][i] = 0.25f * (...); }
+   border left            { Tnew [j][i] = 1; }          // okrajová podmínka
+   border                 { Tnew [j][i] = T [j][i]; }   // ostatní okraje
+```
+
+Sem patří i dnešní `Initialize` (levá stěna = 1).
+
+**3D kvádry.** `each` už tři indexy má; `inside`, `outside` i sekce se přenášejí beze
+změny pravidel.
+
+**Jehlany (čtyřstěny).** Upřesněno 2026-12-28: nejde o rozsahy indexů, ale o sítě
+z jehlanů, nejspíše čtyřstěnů, kde se ze čtyřstěnu přechází na sousední přes stěnu,
+hranu nebo vrchol. Návrh postupu ve dvou fázích:
+
+1. *Čtyřstěny z pravidelné sítě hranolů.* Každý kvádr se rozdělí na 6 čtyřstěnů kolem
+   tělesové úhlopříčky (Kuhnovo dělení): čtyřstěn odpovídá pořadí os, ve kterém se jde
+   z rohu `(0,0,0)` do `(1,1,1)`. Všechny kvádry se dělí stejně a úhlopříčky na společných
+   stěnách si samy odpovídají. Dělení na 5 čtyřstěnů by vyžadovalo střídat orientaci
+   kvádrů a čtyřstěny by nebyly stejné.
+   Čtyřstěn má adresu `(k, j, i, t)`, `t = 0 .. 5`, a data jsou obyčejné pole
+   `gpu float U [NZ][NY][NX][6]`. Soused přes stěnu se nemusí ukládat: dva sousedé jsou
+   ve stejném kvádru, dva v sousedním, a dá je pevná tabulka 6 × 4 položek (posun kvádru,
+   číslo čtyřstěnu). Přes hranu sousedí 4 nebo 6 čtyřstěnů, kolem vrcholu 24; i to jsou
+   pevné tabulky. Pro jazyk to znamená `each` se čtvrtým indexem a konstantní tabulky
+   dostupné v kernelu; okraje řeší `outside` nebo sekce jako u kvádrů.
+   Pro obecné hranoly (i trojboké, 3 čtyřstěny) platí pravidlo: úhlopříčku čtyřúhelníkové
+   stěny vést z vrcholu s nejmenším číslem, pak si sousední hranoly odpovídají.
+2. *Obecná síť čtyřstěnů.* `each (e : 0 .. NT-1)` přes prvky a sousedé v polích:
+   `gpu int stena [NT][4]` (−1 na okraji), sousedé přes hranu a vrchol mají proměnný
+   počet, tedy pole začátků a seznam. Čtení `U [stena [e][f]]` umí už základní plán.
+   Kernel smí zapisovat jen do svého prvku; zápis do sousedů by znamenal souběh a
+   vyžadoval by obarvení sítě.
+
+Před fází 1 ujasnit, kde leží hodnoty (ve čtyřstěnech, nebo ve vrcholech) a které
+sousedství úloha potřebuje.
+
+**Dlaždice ve formě `each`.** Blok je dlaždice, vlákno je bod v dlaždici. Záhlaví by
+dalo globální index i index uvnitř dlaždice a `local` pole by patřilo dlaždici:
+
+```cpp
+kernel void gemm2 (gpu float A [K][M], gpu float B [N][K], gpu float C [N][M])
+   each (n : 0 .. N-1, m : 0 .. M-1) tile (TS, TS) as (col, row)
+```
+
+Otevřené je, co s `barrier`: buď zůstane ruční, nebo se tělo rozdělí na fáze a mezi
+fázemi je synchronizace sama. Největší kus návrhu z tohoto oddílu; řešit až nad
+příkladem (gemm2, Jacobi v2).
+
+Odhad pracnosti od nejmenší: zmenšení rozsahu, sekce pro okraje, `outside`, jehlany,
+dlaždice.
+
 ---
 
 ## 3. Převod: AST → C++
@@ -194,6 +350,9 @@ ve stromu je malý:
 | `kernel void f (...) {...}` | v `prog-host.cpp` jen prototyp `void f_launch (...)`, tělo jde do `.cu` |
 | `run f (a, b, c) blocks (...) threads (...);` | `f_launch (GpuGrid (...), GpuGrid (...), a, b, c);` |
 | `g [i][j]` na hostiteli | chyba překladu (`GpuArray` nemá `operator []`) |
+| `kernel void f (...) each (...) {...}` | do `.cu` kernel a spouštěcí funkce, do `prog-host.cpp` navíc `void f (HostArray ...)` se smyčkami |
+| `run f (a, b) threads (...);` u kernelu `each` | `f_launch (GpuGrid (...), a, b);` počet bloků dopočítá spouštěcí funkce |
+| `f (A, B);` s poli na CPU | beze změny (volání vygenerované funkce se smyčkami) |
 
 Převod tedy potřebuje vědět jen to, co je vidět v deklaracích: které jméno je pole s
 dynamickými mezemi, které je `gpu` a co jsou parametry kernelu. Plná sémantika typů není
@@ -233,6 +392,35 @@ void gemm2_launch (GpuGrid blocks, GpuGrid threads,
 
 Uvnitř kernelu zůstávají holé ukazatele a ruční výpočet indexu, aby text odpovídal tomu,
 co by se psalo ručně, a nezávisel na tom, co `nvcc` dovolí v šablonách na zařízení.
+
+### Výpis kernelu `each`
+
+Z příkladu 2.6 vznikne v `prog-gpu.cu`:
+
+```cpp
+__global__ void jacobi (float * T, float * Tnew, int NY, int NX)
+{
+   const int j = 1 + blockIdx.y * blockDim.y + threadIdx.y;
+   const int i = 1 + blockIdx.x * blockDim.x + threadIdx.x;
+   if (j > NY-2 || i > NX-2) return;
+   Tnew [j * NX + i] = 0.25f * (T [j * NX + i+1] + ...);
+}
+```
+
+a v `prog-host.cpp`:
+
+```cpp
+void jacobi (HostArray <float, 2> & T, HostArray <float, 2> & Tnew)
+{
+   int NY = T.size (0), NX = T.size (1);
+   /* kontrola vázaných mezí jako ve spouštěcí funkci */
+   for (int j = 1; j <= NY-2; j++)
+      for (int i = 1; i <= NX-2; i++)
+         Tnew [j][i] = 0.25f * (T [j][i+1] + ...);
+}
+```
+
+Tělo se vypisuje dvakrát ze stejného podstromu, liší se jen indexování polí.
 
 ### Co dnes `--cpp` umí a co chybí
 
@@ -322,25 +510,28 @@ g++  prog-host.o prog-gpu.o gpurt-cuda.o -L $CUDA_DIR/lib64 -lcudart -o prog.bin
 
 ### 6.1 Etapy
 
-Každá etapa je samostatně ověřitelná; 1 až 3 nepotřebují kartu.
+Každá etapa je samostatně ověřitelná; 1 až 4 nepotřebují kartu.
 
 1. **Výstup C++ pro úplný program.** `#include` (a případně `#define`) beze změny do
    výstupu, aby převedený zdroják bez nových konstrukcí přeložil `g++` a dával stejný
    výstup jako originál. Ověření: příklady z `tests/examples/` přes `--gpu` a `g++`
    proti `tests/examples/expected/`.
 2. **Gramatika.** Klíčová slova `gpu`, `kernel`, `device`, `local`, `barrier`, `run`,
-   `blocks`, `threads` v `cmm/cmm.g`, platná jen s `--gpu`.
+   `blocks`, `threads`, `each` v `cmm/cmm.g`, platná jen s `--gpu`.
    Ověření: `make -C cmm quick`, `test-self`, regrese Qt beze změny.
 3. **Pole a běhová knihovna.** `gpurt.h`, `gpurt-stub.cpp`, převod deklarací podle tabulky
    v 3. Ověření s `g++` a náhradní knihovnou: násobení matic na CPU s `float A [K][M]`,
    pole poslané na „GPU“ a zpět, hlášení při neshodě mezí.
-4. **Kernel a `run`.** Vyjmutí funkce, výpis `.cu`, spouštěcí funkce s vázanými mezemi,
+4. **Kernel `each` na CPU.** Záhlaví `each`, výpis funkce se smyčkami, kontroly toho, co
+   kernel `each` smí použít. Ověření s `g++` a náhradní knihovnou: `tests/gpu/jacobi.cc`
+   počítaný jen na CPU, výsledek proti očekávanému výstupu.
+5. **Kernel a `run`.** Výpis kernelu `each` pro GPU s dopočtem bloků. Vyjmutí funkce, výpis `.cu`, spouštěcí funkce s vázanými mezemi,
    kontroly toho, co kernel smí použít. Ověření tady: porovnání `.cu` s očekávaným textem;
    kde je `nvcc`, i překlad.
-5. **`gpurt-cuda.cu` a příklady.** `tests/gpu/gemm1.cc`, `gemm2.cc`, `gemm3.cc`,
-   `transpose.cc` podle `kernels.cl`, každý porovná výsledek s násobením na CPU.
-   Ověření na stroji s kartou.
-6. **Dokumentace.** Oddíl o GPU v `LANGUAGE.md`, řádek v `README.md`.
+6. **`gpurt-cuda.cu` a příklady.** `tests/gpu/gemm1.cc`, `gemm2.cc`, `gemm3.cc`,
+   `transpose.cc` podle `kernels.cl`, každý porovná výsledek s násobením na CPU;
+   `jacobi.cc` porovná GPU a CPU. Ověření na stroji s kartou.
+7. **Dokumentace.** Oddíl o GPU v `LANGUAGE.md`, řádek v `README.md`.
 
 ### 6.2 Soubory
 
@@ -366,8 +557,12 @@ a mají vlastní adresář `tests/gpu/`.
   `get_local_id`) a `gpurt-opencl.cpp`. Kernel se překládá až za běhu, takže text kernelu
   se uloží do `prog-host.cpp` jako řetězec a spouštěcí funkce nastaví argumenty přes
   `clSetKernelArg`. Převod ve stromu zůstává, `nvcc` není potřeba.
-- **Běh kernelu na CPU** pro ladění bez karty (smyčky přes bloky a vlákna; `barrier`
-  vyžaduje rozdělit tělo na úseky).
+- **Běh kernelu s `local` a `barrier` na CPU** pro ladění bez karty (smyčky přes bloky
+  a vlákna; `barrier` vyžaduje rozdělit tělo na úseky).
+- **Kernel `each` na CPU ve více vláknech** (`#pragma omp parallel for` před vnější smyčkou).
+- **Redukce** (součet, maximum přes pole na GPU), např. pro chybu mezi dvěma iteracemi.
+- **Rozvoj `each`** podle 2.7: hodnoty za hranicí pole, automatické zmenšení rozsahu,
+  sekce pro okraje, 3D, jehlany, dlaždice.
 
 ---
 
@@ -391,6 +586,8 @@ a mají vlastní adresář `tests/gpu/`.
 - Jména `thread_x`, `block_x`, `global_x`, `threads_x`, `blocks_x` (2.4).
 - Vázané meze v parametrech kernelu místo předávání `M, N, K` (2.4).
 - Pole na CPU s dynamickými mezemi na haldě, ne na zásobníku (2.2).
+- Zápis `each (j : 1 .. NY-2, i : 1 .. NX-2)`, meze včetně, poslední index nejrychlejší (2.6).
+- Výchozí `threads` u kernelu `each` a zákaz `local`, `barrier` a jmen vláken v něm (2.6).
 - Dva výstupy `prog-host.cpp` a `prog-gpu.cu` místo jednoho souboru pro `nvcc` (3).
 - Jak dostat `#include` a `#define` do výstupu C++ (3, etapa 1).
 - `g = 0` jako vyplnění a `a2 = a1` jako kopie celého pole (2.3).
