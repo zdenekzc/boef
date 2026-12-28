@@ -14,6 +14,7 @@
 #   wrappers in ../_build/qt4/bin; patches/*.patch fix what even that mode refuses.
 #
 #   sh build-ref.sh          configure (once) and build
+#   TOOLS_ONLY=1 ...         only bin/moc, bin/rcc, bin/uic
 #   JOBS=4 sh build-ref.sh   number of parallel jobs (default: number of processors)
 
 cd "$(dirname "$0")" || exit 2
@@ -25,8 +26,9 @@ JOBS=${JOBS:-$(nproc 2> /dev/null || echo 2)}
 
 if [ ! -d $SRC ]
 then
-   if [ -f $SRC.tar.gz ]
-   then (cd $TOP/_import && tar xzf $SRC.tar.gz) || exit 2
+   ARCHIVE=$TOP/_import/qt-embedded-linux-opensource-src-4.4.3.tar.gz
+   if [ -f $ARCHIVE ]
+   then mkdir -p $SRC.tmp && tar xzf $ARCHIVE -C $SRC.tmp --strip-components=1 && mv $SRC.tmp $SRC || exit 2
    else
       echo "!!! missing $SRC"
       echo "!!! download qt-embedded-linux-opensource-src-4.4.3.tar.gz from"
@@ -76,6 +78,13 @@ fi
 # (a log for every run: census.sh, cmm-census.sh and build-weak.sh take the commands of all the
 # sources from make*.log, and a later run compiles only what changed)
 LOG=make-$(date +%Y%m%d-%H%M%S).log
+if [ -n "$TOOLS_ONLY" ]
+then
+   make -j$JOBS sub-moc sub-rcc sub-uic > $LOG 2>&1 ||
+      { grep -m5 ' error\| Error ' $LOG; echo "!!! make failed ($REF/$LOG)"; exit 1; }
+   ls -l bin/moc bin/rcc bin/uic
+   exit
+fi
 make -j$JOBS sub-moc sub-rcc sub-uic > $LOG 2>&1 &&
 make -j$JOBS sub-corelib sub-gui >> $LOG 2>&1 ||
    { grep -m5 ' error\| Error ' $LOG; echo "!!! make failed ($REF/$LOG)"; exit 1; }

@@ -16,8 +16,8 @@ START=headless TOARU_GUI=0 CHECK=1 sh tests/build-toaru-cmm.sh    # boot, uname,
 sh toaru-compile/check.sh                                         # a step of the work: the tests below
 ```
 
-The script (the counterpart of `tests/build-toaru-cmini.sh` of `/abc/cmini`) seeds
-`_import/toaruos-src` and `_import/toaruos-2.3.2.iso` from `/abc/tiny/_import/download`,
+The script (the counterpart of `tests/build-toaru-cmini.sh` of `/abc/cmini`) needs
+`_import/toaruos-src` and `_import/toaruos-2.3.2.iso` downloaded from GitHub (`tests/toaru-import.sh`),
 builds pasm and cmm, runs `toaru-compile/build-kernel.sh` and starts QEMU with
 `_build/toaru-kernel/kernel.mb`, builds what cmm compiles of the userland (below) and starts
 QEMU with the ramdisk of the release ISO where those files replace the stock ones.

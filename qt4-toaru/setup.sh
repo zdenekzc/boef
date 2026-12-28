@@ -35,6 +35,14 @@ do
    [ -f "$stamp" ] && continue
    if patch -p1 -N -s -d "$SRC" --dry-run < "$p" > /dev/null 2>&1; then patch -p1 -N -s -d "$SRC" < "$p"; echo "applied" > "$stamp"; else echo "not applied" > "$stamp"; fi
 done
+# what a current g++ refuses (../qt4/patches): the sources that cmm does not compile go to g++
+# (gxx-compile.sh); the changes that ../qt4-x11/patches made already do not apply
+for p in "$TOP"/qt4/patches/*.patch
+do
+   stamp=$SRC/.gxx-$(basename "$p" .patch)
+   [ -f "$stamp" ] && continue
+   if patch -p1 -N -s -d "$SRC" --dry-run < "$p" > /dev/null 2>&1; then patch -p1 -N -s -d "$SRC" < "$p"; echo "applied" > "$stamp"; else echo "not applied" > "$stamp"; fi
+done
 # the mkspec of the port (qplatformdefs.h of linux-g++)
 mkdir -p "$SRC/mkspecs/qws/linux-toaru-g++"
 cp "$TOP"/qt4-toaru/mkspec/* "$SRC/mkspecs/qws/linux-toaru-g++/"

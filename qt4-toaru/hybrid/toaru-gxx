@@ -6,13 +6,13 @@
 #   TOARU_GCC_LOCAL=/abc/tiny/_library/gcc_local
 #   TOARU_SYSROOT=/tmp/toaru-exp/sysroot-flat     (flat: include/, libc.a, crt0.o, crti.o, crtn.o,
 #                                                  libtoaru-compat.a - see qt4-toaru/README.md)
-#   TOARU_ELFPAD=/abc/tiny/scripts/toaru-elfpad.py
+#   TOARU_ELFPAD=...    (default ../scripts/toaru-elfpad.py)
 #
 # Compile:  toaru-gxx -c file.cpp -o file.o      (host g++ with target headers)
 # Link:     toaru-gxx a.o ... -o prog            (target crt/libc/libstdc++, static, 0x3F000000)
 TC=${TOARU_GCC_LOCAL:-/abc/tiny/_library/gcc_local}
 SF=${TOARU_SYSROOT:?set TOARU_SYSROOT to the flat ToaruOS sysroot (include/, libc.a, crt*.o)}
-ELFPAD=${TOARU_ELFPAD:-/abc/tiny/scripts/toaru-elfpad.py}
+ELFPAD=${TOARU_ELFPAD:-$(dirname "$0")/../scripts/toaru-elfpad.py}
 CXXVER=${TOARU_CXXVER:-10.3.0}
 HOSTINC=${TOARU_HOSTINC:-$(gcc -print-file-name=include)}
 CXXINC=$TC/x86_64-pc-toaru/include/c++/$CXXVER

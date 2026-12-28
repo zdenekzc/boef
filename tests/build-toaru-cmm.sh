@@ -18,9 +18,10 @@
 #                          with it
 #   _build/toaru-cmm-vm/   QEMU monitor/FIFO/log of the running VM
 #
-# Needs: _import/toaruos-src + _import/toaruos-2.3.2.iso (seeded from
-# /abc/tiny/_import/download when present),
-# qemu-system-x86_64, isoinfo, python3, gcc, make, binutils (ld, nm).
+# _import/toaruos-src (the sources, with the submodules kuroko and bim) and
+# _import/toaruos-2.3.2.iso are downloaded from GitHub when they are missing (toaru-import.sh);
+# so is libstdc++.a of the host (Fedora: package libstdc++-static) when it is not installed.
+# Needs: git, curl, qemu-system-x86_64, isoinfo, python3, gcc, make, binutils (ld, nm).
 # TCC=, START=, TOARU_GUI=, WORK=, CHECK= can be overridden in the environment; TCC_ONLY=,
 # TCC_ALL=, CMM_ONLY= are passed to build-kernel.sh.
 set -e
@@ -44,23 +45,10 @@ need isoinfo genisoimage
 need qemu-system-x86_64 qemu-system-x86
 
 # ---- 1. the ToaruOS sources and ISO (_import is not part of git) ----
-mkdir -p "$TOP/_import"
-if [ ! -d "$TOP/_import/toaruos-src" ]; then
-   if [ -d /abc/tiny/_import/download/toaruos-src ]; then
-      say "copying ToaruOS 2.3.2 sources from /abc/tiny/_import/download/toaruos-src"
-      cp -a /abc/tiny/_import/download/toaruos-src "$TOP/_import/toaruos-src"
-   else
-      die "missing _import/toaruos-src (git clone --depth 1 --branch v2.3.2 https://github.com/klange/toaruos.git _import/toaruos-src)"
-   fi
-fi
-if [ ! -f "$TOP/_import/toaruos-2.3.2.iso" ]; then
-   if [ -f /abc/tiny/_import/download/image.iso ]; then
-      say "copying the ToaruOS 2.3.2 ISO from /abc/tiny/_import/download/image.iso"
-      cp /abc/tiny/_import/download/image.iso "$TOP/_import/toaruos-2.3.2.iso"
-   else
-      die "missing _import/toaruos-2.3.2.iso (image.iso of https://github.com/klange/toaruos/releases/tag/v2.3.2)"
-   fi
-fi
+. "$TOP/tests/toaru-import.sh"
+import_src
+import_iso
+import_libstdcxx
 
 # ---- 2. cmm and pasm of this repository (host binaries) ----
 say "building pasm and cmm (make -C asm, make -C cmm)"

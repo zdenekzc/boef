@@ -11,7 +11,7 @@
 TC=${TOARU_GCC_LOCAL:-/abc/tiny/_library/gcc_local}
 SF=${TOARU_SYSROOT:?set TOARU_SYSROOT to the flat ToaruOS sysroot}
 DYN=$SF/dyn
-ELFPAD=${TOARU_ELFPAD:-/abc/tiny/scripts/toaru-elfpad.py}
+ELFPAD=${TOARU_ELFPAD:-$(dirname "$0")/../scripts/toaru-elfpad.py}
 CXXVER=${TOARU_CXXVER:-10.3.0}
 HOSTINC=${TOARU_HOSTINC:-$(gcc -print-file-name=include)}
 CXXINC=$TC/x86_64-pc-toaru/include/c++/$CXXVER

@@ -5,7 +5,8 @@
 #
 # What it does (everything can be deleted and run again at any time):
 #   1. checks the tools/packages; missing ones are listed with an install hint,
-#   2. downloads the ToaruOS 2.3.2 ISO into _import/ (md5 checked) if missing,
+#   2. downloads into _import/ what is missing (tests/toaru-import.sh, sha256 checked): the
+#      ToaruOS 2.3.2 ISO, the sources of Qt 4.4.3, the cross gcc runtime (gcc_local),
 #   3. builds the flat ToaruOS sysroot (_build/toaru-sysroot) from the ISO: crt0.o,
 #      crti.o, crtn.o, libc.a (with our qsort), the headers of qt4-toaru/sysroot/include
 #      and libtoaru-compat.a,
@@ -24,8 +25,8 @@
 #
 # Optional environment:
 #   TOARU_ISO=/path/image.iso   use this ISO instead of the download
-#   QT_SRC=/path/qt-4.4.3       Qt source tree (default /abc/qt-headers/_import/...)
-#   TOARU_GCC_LOCAL=/path       cross gcc runtime (default /abc/tiny/_library/gcc_local)
+#   QT_SRC=/path/qt-4.4.3       Qt source tree (default _build/qt-toaru-src, unpacked from _import)
+#   TOARU_GCC_LOCAL=/path       cross gcc runtime (default _import/gcc_local, downloaded)
 #   VISIBLE=0                   no window (only the artifacts and the VM start message)
 #   QEMU_DISPLAY=gtk|sdl        display backend (default gtk)
 set -euo pipefail
@@ -33,12 +34,11 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TOARU_QT=$REPO_ROOT/qt4-toaru
 BUILD=$REPO_ROOT/_build
-IMPORT=$REPO_ROOT/_import/download
-ISO=${TOARU_ISO:-$IMPORT/image.iso}
-ISO_URL=https://github.com/klange/toaruos/releases/download/v2.3.2/image.iso
-ISO_MD5=0043dba93a361b908814a03be2ba7ab2
-QT_SRC=${QT_SRC:-/abc/qt-headers/_import/qt-embedded-linux-opensource-src-4.4.3}
-GCC_LOCAL=${TOARU_GCC_LOCAL:-/abc/tiny/_library/gcc_local}
+TOP=$REPO_ROOT
+. "$TOP/tests/toaru-import.sh"
+ISO=${TOARU_ISO:-$IMPORT_ISO}
+QT_SRC_GIVEN=${QT_SRC:-}
+QT_SRC=${QT_SRC:-$BUILD/qt-toaru-src}
 SYSROOT=$BUILD/toaru-sysroot
 QTB=$BUILD/qt-toaru
 TOARU_SRC=$BUILD/toaru-src
@@ -54,7 +54,7 @@ QEMU_DISPLAY=${QEMU_DISPLAY:-gtk}
 die() { echo "error: $*" >&2; exit 1; }
 note() { echo "== $*"; }
 
-mkdir -p "$BUILD" "$IMPORT"
+mkdir -p "$BUILD"
 
 # ---------------------------------------------------------------- packages
 MISSING=()
@@ -68,9 +68,10 @@ need gzip       "sudo dnf install gzip"
 need isoinfo    "sudo dnf install genisoimage (apt install genisoimage)"
 need qemu-system-x86_64 "sudo dnf install qemu-system-x86 (apt install qemu-system-x86)"
 need fakeroot   "sudo dnf install fakeroot (apt install fakeroot) - without it sudo in the guest loses setuid"
-if [ ! -f "$ISO" ]; then need curl "sudo dnf install curl"; fi
-[ -d "$QT_SRC" ] || MISSING+=("Qt 4.4.3 source tree: set QT_SRC (expected $QT_SRC)")
-[ -d "$GCC_LOCAL" ] || MISSING+=("gcc_local (cross gcc runtime): set TOARU_GCC_LOCAL (expected $GCC_LOCAL)")
+need curl       "sudo dnf install curl"
+need patch      "sudo dnf install patch"
+[ -z "$QT_SRC_GIVEN" ] || [ -d "$QT_SRC" ] || MISSING+=("Qt 4.4.3 source tree: QT_SRC=$QT_SRC does not exist")
+[ -z "${TOARU_ISO:-}" ] || [ -f "$ISO" ] || MISSING+=("ToaruOS ISO: TOARU_ISO=$ISO does not exist")
 if [ ${#MISSING[@]} -gt 0 ]; then
    echo "missing packages/prerequisites:" >&2
    printf '  %s\n' "${MISSING[@]}" >&2
@@ -81,12 +82,22 @@ if [ "$VISIBLE" = 1 ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
    die "no graphical display (DISPLAY is not set); use VISIBLE=0 for the artifacts only"
 fi
 
-# ---------------------------------------------------------------- 1) ISO
-if [ ! -f "$ISO" ]; then
-   note "downloading ToaruOS 2.3.2 ISO (about 7.5 MB)"
-   curl -fL --retry 2 -o "$ISO.part" "$ISO_URL" || die "download failed: $ISO_URL"
-   [ "$(md5sum "$ISO.part" | cut -d' ' -f1)" = "$ISO_MD5" ] || { rm -f "$ISO.part"; die "md5 mismatch"; }
-   mv "$ISO.part" "$ISO"
+# ---------------------------------------------------------------- 1) downloads
+[ -n "${TOARU_ISO:-}" ] || import_iso
+import_gcc
+GCC_LOCAL=$TOARU_GCC_LOCAL
+if [ ! -d "$QT_SRC" ]; then
+   # (a tree of its own: build-qt.sh patches it)
+   import_qt
+   note "unpacking Qt 4.4.3 into $QT_SRC"
+   rm -rf "$QT_SRC.part"
+   mkdir -p "$QT_SRC.part"
+   tar -xzf "$IMPORT_QT" -C "$QT_SRC.part" --strip-components=1 || die "cannot unpack $IMPORT_QT"
+   # what a current g++ refuses in the sources of 2008 (the patches of qt4/build-ref.sh)
+   for p in "$REPO_ROOT"/qt4/patches/*.patch; do
+      patch -p1 -N -s -d "$QT_SRC.part" < "$p" || die "patch failed: $p"
+   done
+   mv "$QT_SRC.part" "$QT_SRC"
 fi
 note "ISO: $ISO"
 

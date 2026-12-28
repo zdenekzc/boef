@@ -1728,6 +1728,7 @@ void Window::runBasicProcess (bool wait)
           if (! line.startsWith ("debug: ")) panel->append (line);
        }
     };
+    #if QT_VERSION >= 0x050000 || defined (USE_LAMBDA)
     connect (proc, &QProcess::readyRead, this, show);
     // (not the signal finished: it has two overloads, and qOverload <...> (& QProcess::finished)
     //  is not read by cmm - the build of qview by cmm; this signal also comes when the
@@ -1744,6 +1745,20 @@ void Window::runBasicProcess (bool wait)
              });
     proc->start (cmm, args);
     if (wait) proc->waitForFinished (60000);
+    #else
+    // (Qt 4 compiled by g++ has no functions as slots: the output is read here, the window stays alive)
+    (void) wait;
+    proc->start (cmm, args);
+    while (proc->state () != QProcess::NotRunning)
+    {
+       proc->waitForFinished (50);
+       show ();
+       QCoreApplication::processEvents ();
+    }
+    show ();
+    panel->append ("basic (process): exit code " + QString::number (proc->exitCode ()));
+    proc->deleteLater ();
+    #endif
     #else
     info->append ("basic (process): not run (no QProcess)");
     #endif

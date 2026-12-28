@@ -52,8 +52,11 @@ cmm/cmm.bin $(pkg-config --cflags-only-I Qt5Widgets | sed 's/-I/-isystem/') \
 
 ## Qt 4.4.3 pro X11 a ToaruOS prelozene cmm
 
-Prevzato z `/abc/compiler` (2026-12-19). Zdroje Qt nejsou v Gitu: archivy
-`_import/qt-x11-opensource-src-4.4.3.tar.gz` a `qt-embedded-linux-opensource-src-4.4.3.tar.gz`.
+Prevzato z `/abc/compiler` (2026-12-19). Zdroje Qt nejsou v Gitu: pro X11
+archiv `_import/qt-x11-opensource-src-4.4.3.tar.gz` (https://download.qt.io/archive/qt/4.4/).
+Pro ToaruOS si `tests/build-toaru-cmm.sh`, `tests/build-toaru-qt4.sh` a `tests/run-toaru.sh` stahnou
+do `_import`, co chybi (`tests/toaru-import.sh`): ISO a zdroje ToaruOS 2.3.2, Qt Embedded 4.4.3,
+cross gcc (`gcc_local`) a `libstdc++.a`; moc, uic a rcc se prelozi ze zdroju Qt.
 
 ```sh
 # X11: cele Qt (509 zdroju) cmm --pasm, qview s prekladacem uvnitr (menu Examples, Project)
@@ -67,8 +70,7 @@ APP=qview sh tests/build-toaru-qt4.sh          # qview na plose ToaruOS
 ```
 
 Podrobnosti: `qt4-x11/README.md`, `qt4-toaru/README.md` (starsi varianta s Qt z g++:
-`qt4-toaru/README-hybrid.md`), `toaru-compile/README.md`. Potrebuje zdroje a ISO ToaruOS,
-cross gcc a tcc z `/abc/tiny` a moc / uic Qt 4 (`_build/qt4/ref/bin` nebo zaloha v `/big/backup`).
+`qt4-toaru/README-hybrid.md`), `toaru-compile/README.md`.
 
 ## kpascal - jazykova podpora Pascalu v KDevelopu
 

@@ -17,9 +17,10 @@
 #                                          (qt4-toaru/build-qt-so.sh), the program linked with them
 #   APP=qview ...                          qview (../qview: the editor with the compiler cmm inside,
 #                                          the menus Examples and Project) in place of qedit
-# Needs: the userland of tests/build-toaru-cmm.sh (run with START=none first), the cross gcc
-# for ToaruOS with its libstdc++ (TOARU_GCC_LOCAL, default /abc/tiny/_build/gcc_local), moc /
-# uic / rcc of Qt 4.4.3 (MOC, UIC, RCC or BOEF), _import/qt-embedded-linux-opensource-src-4.4.3.tar.gz.
+# Needs: the userland of tests/build-toaru-cmm.sh (run with START=none first).
+# Downloaded into _import when missing (toaru-import.sh): the sources of Qt 4.4.3 and the cross gcc
+# for ToaruOS with its libstdc++ (or TOARU_GCC_LOCAL=its directory); moc, uic, rcc of Qt 4.4.3 are
+# compiled from the sources (or MOC, UIC, RCC, BOEF).
 set -e
 cd "$(dirname "$0")/.." || exit 2
 TOP=$(pwd)
@@ -28,6 +29,10 @@ APP=${APP:-qedit}
 export APP
 say() { echo "== $*"; }
 [ -f $U/lib/libc.so ] && [ -f $U/exec.ld ] || { echo "missing $U (START=none sh tests/build-toaru-cmm.sh)" >&2; exit 2; }
+. "$TOP/tests/toaru-import.sh"
+import_qt
+import_gcc
+import_qt_tools
 say "Qt 4.4.3 for ToaruOS by cmm (the objects that are up to date are kept)"
 REUSE=1 JOBS=${JOBS:-4} bash qt4-toaru/build-cmm-classes.sh || true
 failed=$(awk '/^FAIL/{print $2}' _build/qt4-toaru/cmm-classes.txt)
