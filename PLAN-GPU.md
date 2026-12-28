@@ -1,4 +1,4 @@
-# PLAN: rozšíření C-- pro GPU (CUDA, později OpenCL)
+# PLAN: rozšíření C-- pro GPU (CUDA, OpenCL) a slabé formulace (MFEM)
 
 > Poznámky a plán, 2026-12-28. Vzor: tutoriál násobení matic
 > https://cnugteren.github.io/tutorial/pages/page1.html (stránka 10 = kernel 8),
@@ -13,9 +13,12 @@
   `cudaMemcpy`, `cudaFree`, bez ručního `k*M + m` a bez předávání rozměrů.
 - **Pole:** `float A [K][M]` s dynamickými mezemi na CPU, `gpu float gA [K][M]` na GPU,
   přiřazení `gA = A` a `C = gC` místo alokace a kopírování.
-- **Kernel:** funkce označená `kernel` se vypíše do `.cu` a přeloží `nvcc`.
+- **Kernel:** funkce označená `__global__` se vypíše do `.cu` a přeloží `nvcc`.
+- **Klíčová slova:** kde to jde, stejná jako v CUDA (`__global__`, `__device__`,
+  `__shared__`, `__syncthreads ()`, `threadIdx`); vlastní jen `gpu`, `each` a spuštění
+  `f [bloky] [vlákna] (...)` místo `<<< >>>`.
 - **Dlaždice:** rozdělení na bloky a vlákna píše programátor sám; jazyk dává jen
-  pohodlná jména indexů, vícerozměrné indexování, `local` pole a `barrier`.
+  vícerozměrné indexování, pole `__shared__` s více rozměry a `globalIdx`.
 - **Kernel „pro každý bod“:** `each (j : 1 .. NY-2, i : 1 .. NX-2)` místo ručního dělení
   tam, kde každé vlákno počítá jeden prvek. Vzorec je v programu jednou a stejný kernel
   jde zavolat i na CPU.
@@ -24,6 +27,29 @@
   (`--pasm`, `--basic`, `--c2py`) se pro GPU nepoužívají.
 - Na vývojovém stroji není `nvcc` ani OpenCL: tady se ověří vygenerovaný text a hostitelská
   část přeložená `g++` s náhradní knihovnou, skutečný běh kernelu až na stroji s kartou.
+
+---
+
+## Tři cílové příklady
+
+Určeno 2026-12-28. Tyto tři příklady vymezují, co má být hotové; vše ostatní v plánu
+jim slouží.
+
+| | příklad | vzor | co z plánu potřebuje |
+|---|---|---|---|
+| 1 | **Dlaždice:** násobení matic na CUDA a OpenCL | `/abc/gibbon/mix/cuda-matrix` | pole (2.2, 2.3), `__global__`, `__shared__`, `__syncthreads`, spuštění `f [...] [...] (...)` (2.4, 2.5); výstup pro OpenCL |
+| 2 | **Parciální diferenciální rovnice** ve 2D (3D) na CPU a GPU | `/abc/gibbon/mix/cuda-owl/Heat_Equation_2D_Jacobi.cu` | kernel `each` (2.6); pro 3D třetí index; podle potřeby okraje z 2.7 |
+| 3 | **Rovnice vedení tepla pomocí MFEM**, nejspíše na „rouře s přírubami“ | zápis `problem` z FreeFEM | zápis `problem` a převod na volání MFEM (oddíl 2.8); síť z gmsh |
+
+Společný základ všech tří je etapa 1 (úplný program vypsaný jako C++ včetně `#include`).
+Dál jsou příklady na sobě nezávislé:
+
+- příklad 2 jde na CPU celý ověřit na vývojovém stroji, proto je první na řadě,
+- příklad 1 a část příkladu 2 pro GPU potřebují stroj s kartou,
+- příklad 3 nepoužívá `__global__` ani `each`; GPU v něm zapíná MFEM sám (`Device`).
+
+Stav nástrojů na vývojovém stroji (2026-12-28): `gmsh` 4.7.1, `FreeFem++` a `paraview`
+jsou nainstalované; MFEM, `nvcc` a OpenCL (ani `pocl` pro CPU) nejsou.
 
 ---
 
@@ -36,6 +62,7 @@ Rozhodnuto v rozhovoru (2026-12-28):
 - kernel je funkce označená klíčovým slovem, zkopírovaná do `.cu` a přeložená např. `nvcc`,
 - dlaždice: syntaktické zápisy pro pohodlnější práci s poli,
 - rozdělení na bloky a vlákna zůstává na programátorovi, jen s pohodlnějšími jmény,
+- klíčová slova: kde to bude možné, stejná jako v CUDA,
 - cesta 1 (převod ve stromu a běhová knihovna),
 - upřesnění: pro GPU se používá `g++` (nebo `clang++`), `nvcc` a další standardní nástroje
   Linuxu; vlastní asm, LLVM IR, c2c a basic se v této situaci nepoužívají. Zdrojáky se
@@ -52,24 +79,25 @@ Vše ostatní níže jsou moje návrhy; kde jde o volbu, je označená **(návrh
 - Jacobiho iterace z `Heat_Equation_2D_Jacobi.cu` (základní kernel a výpočet na CPU)
   se vzorcem napsaným jednou, s výsledkem shodným na CPU i GPU.
 - Hostitelský kód bez jediného volání CUDA API.
-- Převod nezávislý na tom, zda je cílem CUDA nebo OpenCL.
+- Stejný zdroják kernelu pro CUDA i OpenCL (příklad 1 běží na obou).
+- Rovnice vedení tepla na síti z gmsh zapsaná jako `problem` a spočítaná přes MFEM.
 - Výstup je čitelné C++, které se dá otevřít, krokovat a upravit běžnými nástroji.
 
 ### Mimo rozsah první verze
 
 - Vektorové typy `float2/4/8` (kernely 4, 7 až 10), `__ldg`, `__shfl` (stránka 10).
-- Výstup pro OpenCL (viz 7).
 - Automatické odvození mřížky nebo dlaždic (rozhodnuto: píše programátor).
-- Běh kernelu s `local` a `barrier` na CPU bez karty (kernel `each` na CPU běží, viz 2.6).
+- Běh kernelu s `__shared__` a `__syncthreads` na CPU bez karty (kernel `each` na CPU běží, viz 2.6).
 - Zvláštní zápis pro sousedy ve stencilu a automatická sdílená paměť: verze v1 až v3
-  z `Heat_Equation_2D_Jacobi.cu` zůstávají na úrovni `local` a `barrier`.
+  z `Heat_Equation_2D_Jacobi.cu` zůstávají na úrovni `__shared__` a `__syncthreads`.
 - Překlad hostitelské části vlastními výstupy `cmm` (`--pasm`, `--basic`, `--c2py`).
 - Překlad nepřevedeného zdrojáku přímo `g++` (viz 6.3).
 
 ### Čemu se vyhnout
 
-- Nová klíčová slova nesmí rozbít dosavadní zdrojáky: `local`, `run`, `threads`, `blocks`
-  jsou běžné identifikátory i v Qt. Rozšíření se proto zapíná jen volbou `--gpu`
+- Nová klíčová slova nesmí rozbít dosavadní zdrojáky. Jména převzatá z CUDA začínají
+  `__` a s běžnými identifikátory se nesrazí; `gpu`, `each`, `threadIdx`, `dim3` a slova
+  kolem `problem` ale ano. Rozšíření se proto zapíná jen volbou `--gpu` (`--fem`)
   a regrese Qt 4.4.3 (588 OK, 0 FAIL) musí zůstat beze změny.
 - Žádné tiché chyby v mezích: neshoda rozměrů při přiřazení polí nebo při spuštění kernelu
   končí hlášením a `abort`, stejně jako index mimo rozsah u `Sequence`.
@@ -83,20 +111,20 @@ Vše ostatní níže jsou moje návrhy; kde jde o volbu, je označená **(návrh
 ```cpp
 const int TS = 32;
 
-kernel void gemm2 (gpu float A [K][M], gpu float B [N][K], gpu float C [N][M])
+__global__ void gemm2 (gpu float A [K][M], gpu float B [N][K], gpu float C [N][M])
 {
-   local float Asub [TS][TS], Bsub [TS][TS];
-   int row = thread_x, col = thread_y;
-   int gRow = global_x, gCol = global_y;
+   __shared__ float Asub [TS][TS], Bsub [TS][TS];
+   int row = threadIdx.x, col = threadIdx.y;
+   int gRow = globalIdx.x, gCol = globalIdx.y;
 
    float acc = 0;
    for (int t = 0; t < K / TS; t++) {
       Asub [col][row] = A [TS*t + col][gRow];
       Bsub [col][row] = B [gCol][TS*t + row];
-      barrier;
+      __syncthreads ();
       for (int k = 0; k < TS; k++)
          acc += Asub [k][row] * Bsub [col][k];
-      barrier;
+      __syncthreads ();
    }
    C [gCol][gRow] = acc;
 }
@@ -110,7 +138,7 @@ int main ()
    // ... naplnění A, B ...
    gA = A;
    gB = B;
-   run gemm2 (gA, gB, gC) blocks (M / TS, N / TS) threads (TS, TS);
+   gemm2 [M / TS, N / TS] [TS, TS] (gA, gB, gC);
    C = gC;
 }
 ```
@@ -145,42 +173,61 @@ int main ()
 
 ### 2.4 Kernel
 
-- `kernel void f (parametry) { ... }`: funkce se do hostitelského programu nepřeloží,
-  vypíše se do `.cu`.
+Klíčová slova jsou stejná jako v CUDA; nové je jen to, co CUDA nemá.
+
+| zápis | původ | význam |
+|---|---|---|
+| `__global__ void f (...)` | CUDA | kernel; do hostitelského programu se nepřeloží, vypíše se do `.cu` |
+| `__device__` | CUDA | pomocná funkce volatelná z kernelu, také jde do `.cu` |
+| `__shared__ T s [C1][C2];` | CUDA | sdílená paměť bloku, meze konstantní |
+| `__syncthreads ();` | CUDA | synchronizace vláken bloku |
+| `threadIdx.x`, `.y`, `.z` | CUDA | index vlákna v bloku |
+| `blockIdx.x`, `.y`, `.z` | CUDA | index bloku |
+| `blockDim.x`, `.y`, `.z` | CUDA | vláken v bloku |
+| `gridDim.x`, `.y`, `.z` | CUDA | počet bloků |
+| `globalIdx.x`, `.y`, `.z` | **naše (návrh)** | `blockIdx * blockDim + threadIdx` |
+| `gpu T p [X][Y]` | **naše** | pole na zařízení s mezemi (parametr i proměnná) |
+| `each (...)` | **naše** | kernel „pro každý bod“ (2.6) |
+
+Pro OpenCL se tatáž jména vypíšou obráceně než v `cl_to_cuda.h`: `__global__` →
+`__kernel`, `__shared__` → `__local`, `__syncthreads ()` → `barrier (CLK_LOCAL_MEM_FENCE)`,
+`threadIdx.x` → `get_local_id (0)`, `blockIdx.x` → `get_group_id (0)`,
+`blockDim.x` → `get_local_size (0)`, `gridDim.x` → `get_num_groups (0)`,
+`globalIdx.x` → `get_global_id (0)`.
+
 - Parametry: skaláry hodnotou a pole `gpu T p [X][Y]`.
 - **Vázané meze (návrh):** jméno v mezích parametru, které není jinak deklarované, se tím
   zavádí jako `const int` s rozměrem předaného pole (`K`, `M`, `N` v příkladu). Opakované
   jméno znamená, že rozměry musí být stejné; kontroluje se při spuštění. Proto odpadají
   parametry `M, N, K` z tutoriálu.
-- Uvnitř kernelu jsou předem deklarované **(návrh jmen)**:
-
-| jméno | význam | CUDA | OpenCL |
-|---|---|---|---|
-| `thread_x`, `_y`, `_z` | index vlákna v bloku | `threadIdx.x` | `get_local_id (0)` |
-| `block_x`, `_y`, `_z` | index bloku | `blockIdx.x` | `get_group_id (0)` |
-| `global_x`, `_y`, `_z` | `block * threads + thread` | výraz | `get_global_id (0)` |
-| `threads_x`, `_y`, `_z` | vláken v bloku | `blockDim.x` | `get_local_size (0)` |
-| `blocks_x`, `_y`, `_z` | počet bloků | `gridDim.x` | `get_num_groups (0)` |
-
-- `local T s [C1][C2];`: sdílená paměť bloku, meze konstantní (`__shared__`).
-- `barrier;`: synchronizace vláken bloku (`__syncthreads ()`).
-- `device` před funkcí: pomocná funkce volatelná z kernelu (`__device__`), také jde do `.cu`.
 - Kernel smí použít: své parametry a lokální proměnné, globální `const` s konstantní
-  hodnotou (`TS`), funkce `device`, matematické funkce. Makra řeší preprocesor ještě před
-  převodem. Cokoli jiného (globální proměnné, třídy, `new`, volání obyčejné funkce) je
-  chyba překladu.
+  hodnotou (`TS`), funkce `__device__`, matematické funkce. Makra řeší preprocesor ještě
+  před převodem. Cokoli jiného (globální proměnné, třídy, `new`, volání obyčejné funkce)
+  je chyba překladu.
 
 ### 2.5 Spuštění
 
+Rozhodnuto 2026-12-28: místo `<<< >>>` hranaté závorky (na výběr byly i `< >`).
+
 ```cpp
-run f (argumenty) blocks (bx, by) threads (tx, ty);
+f [bx, by] [tx, ty] (argumenty);        // první závorka bloky, druhá vlákna v bloku
+
+dim3 blocks (M / TS, N / TS), threads (TS, TS);
+f [blocks] [threads] (argumenty);       // nebo přes proměnné typu dim3
 ```
 
-- Jedna až tři hodnoty v `blocks` i `threads`.
-- Volání se vrací hned; počká až `a = g` nebo `gpu_sync ()`.
-- **Změna proti náčrtu z rozhovoru:** tam bylo `gemm2 <M/TS, N/TS> <TS, TS> (...)`. Znaky
-  `<` a `>` se v gramatice perou s porovnáním a se šablonami, příkaz s klíčovými slovy je
-  jednoznačný a čte se sám. Ke schválení.
+- V každé závorce jedna až tři hodnoty, nebo jedna hodnota typu `dim3`.
+- Proč `[ ]` a ne `< >`: `f [a, b] [c, d] (x)` je už dnes platný tvar výrazu (index, index,
+  volání), takže gramatika se nemění a převod jen pozná, že `f` je kernel. U `< >` by se
+  zápis pletl s porovnáním a se šablonami a výraz obsahující `>` nebo `>>` by nešel napsat
+  bez závorek.
+- `dim3` je na hostiteli vestavěný typ se složkami `x`, `y`, `z` (výchozí 1).
+- Volání se vrací hned; počká až `a = g` nebo `cudaDeviceSynchronize ()`.
+- Argumenty jsou pole `gpu` a skaláry; rozměry polí se nepředávají (vázané meze).
+
+Co zůstává jinak než v CUDA, a proč: `cudaMalloc`, `cudaMemcpy`, `cudaFree` a ukazatele
+na paměť zařízení nahrazují pole `gpu` a přiřazení (to je smysl rozšíření); spuštění
+má hranaté závorky místo `<<< >>>`.
 
 ### 2.6 Kernel „pro každý bod“ (`each`)
 
@@ -189,7 +236,7 @@ Pro úlohy, kde každé vlákno spočítá jeden prvek a nepotřebuje sdílenou 
 `T_new[P] = 0.25 * (E + W + N + S)` pro vnitřní body, a je tam napsaná sedmkrát.
 
 ```cpp
-kernel void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
+__global__ void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
    each (j : 1 .. NY-2, i : 1 .. NX-2)
 {
    Tnew [j][i] = 0.25f * (T [j][i+1] + T [j][i-1] + T [j+1][i] + T [j-1][i]);
@@ -206,8 +253,8 @@ int main ()
    gT = T;  gTold = T;
 
    for (int k = 0; k < MAX_ITER; k += 2) {             // na GPU
-      run jacobi (gT, gTold) threads (16, 16);
-      run jacobi (gTold, gT) threads (16, 16);
+      jacobi [16, 16] (gT, gTold);
+      jacobi [16, 16] (gTold, gT);
    }
    R = gT;
 
@@ -227,10 +274,11 @@ Pravidla **(vše návrh, zápis je pracovní)**:
   vnitřní smyčka na CPU), aby sousední vlákna četla sousední paměť.
 - Výpočty pro jednotlivé body jsou nezávislé a nemají pořadí. Zápis do téhož prvku ze dvou
   bodů je chyba programu (překladač ji nepozná).
-- V kernelu `each` nejsou dovolené `local`, `barrier` ani jména `thread_x`, `block_x`, ...:
+- V kernelu `each` nejsou dovolené `__shared__`, `__syncthreads` ani `threadIdx`, `blockIdx`, ...:
   jen díky tomu jde přeložit i pro CPU.
-- **Na GPU:** `run f (gpu pole...) threads (tx, ty);`. Počet bloků se dopočítá z rozsahu
-  (`iDivUp` odpadá); `blocks` se nepíše. Bez `threads` platí výchozí 256, 16×16, 8×8×8.
+- **Na GPU:** `f [tx, ty] (gpu pole...);` s jedinou závorkou, vlákny v bloku.
+  Počet bloků se dopočítá z rozsahu (`iDivUp` odpadá). Volání `f (gpu pole...)` bez
+  závorky bere výchozí 256, 16×16, 8×8×8.
 - **Na CPU:** obyčejné volání `f (pole...)` s poli na CPU. Vygenerují se vnořené smyčky.
   Míchat pole na CPU a na GPU v jednom volání je chyba překladu.
 
@@ -251,9 +299,9 @@ a tělo“, tedy na to, co umí etapy 4 a 5. Pak jde vždy přeložit pro GPU i 
 napsat u parametru:
 
 ```cpp
-kernel void blur (gpu float A [NY][NX] outside 0, ...)        // nula nebo jiná konstanta
-kernel void blur (gpu float A [NY][NX] outside mirror, ...)   // zrcadlení vnitřních hodnot
-kernel void blur (gpu float A [NY][NX] outside edge, ...)     // nejbližší krajní hodnota
+__global__ void blur (gpu float A [NY][NX] outside 0, ...)        // nula nebo jiná konstanta
+__global__ void blur (gpu float A [NY][NX] outside mirror, ...)   // zrcadlení vnitřních hodnot
+__global__ void blur (gpu float A [NY][NX] outside edge, ...)     // nejbližší krajní hodnota
 ```
 
 Čtení `A [j-1][i]` se pak vypíše přes malou funkci, která index upraví nebo vrátí
@@ -264,7 +312,7 @@ v těle (`i+1`, `j-1`, tedy index plus konstanta) spočítá, o kolik rozsah zme
 žádný příkaz nešel mimo pole:
 
 ```cpp
-kernel void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
+__global__ void jacobi (gpu float T [NY][NX], gpu float Tnew [NY][NX])
    each (j, i : inside T)          // zde vyjde 1 .. NY-2, 1 .. NX-2
 ```
 
@@ -313,19 +361,100 @@ Před fází 1 ujasnit, kde leží hodnoty (ve čtyřstěnech, nebo ve vrcholech
 sousedství úloha potřebuje.
 
 **Dlaždice ve formě `each`.** Blok je dlaždice, vlákno je bod v dlaždici. Záhlaví by
-dalo globální index i index uvnitř dlaždice a `local` pole by patřilo dlaždici:
+dalo globální index i index uvnitř dlaždice a pole `__shared__` by patřilo dlaždici:
 
 ```cpp
-kernel void gemm2 (gpu float A [K][M], gpu float B [N][K], gpu float C [N][M])
+__global__ void gemm2 (gpu float A [K][M], gpu float B [N][K], gpu float C [N][M])
    each (n : 0 .. N-1, m : 0 .. M-1) tile (TS, TS) as (col, row)
 ```
 
-Otevřené je, co s `barrier`: buď zůstane ruční, nebo se tělo rozdělí na fáze a mezi
+Otevřené je, co s `__syncthreads`: buď zůstane ruční, nebo se tělo rozdělí na fáze a mezi
 fázemi je synchronizace sama. Největší kus návrhu z tohoto oddílu; řešit až nad
 příkladem (gemm2, Jacobi v2).
 
 Odhad pracnosti od nejmenší: zmenšení rozsahu, sekce pro okraje, `outside`, jehlany,
 dlaždice.
+
+### 2.8 Slabá formulace: `problem` (příklad 3)
+
+Zápis převzatý z FreeFEM:
+
+```cpp
+problem heat (T, v)
+    = int3d (Th) ( rho*c*T*v )
+    + int3d (Th) ( dt*kappa*( dx(T)*dx(v) + dy(T)*dy(v) + dz(T)*dz(v) ) )
+    - int3d (Th) ( rho*c*Told*v )
+    + on (4, T = Thot)      // Physical Surface ("Inner")
+    + on (5, T = Tcold);    // Physical Surface ("Outer")
+```
+
+- Syntakticky je to skoro obyčejný výraz C++ (`int3d (Th) (...)` je volání výsledku
+  volání, `on (4, T = Thot)` volání s přiřazením). Do gramatiky přibude `problem`,
+  zbytek se načte jako strom výrazu.
+- Převod rozdělí členy: s `T` i `v` do matice, jen s `v` na pravou stranu, `on` jako
+  Dirichletova podmínka na atributu sítě.
+- **Cíl převodu je MFEM (návrh):** členy se přiřazují k hotovým integrátorům
+  (`T*v` → `MassIntegrator`, součet součinů derivací → `DiffusionIntegrator`,
+  `Told*v` → pravá strana z hmotnostní matice), `on` → okrajové atributy, řešení `PCG`.
+  Člen, který žádnému vzoru neodpovídá, je chyba překladu.
+- MFEM dodá síť z gmsh, prvky, sestavení, řešič, výstup pro ParaView a GPU přes `Device`.
+
+Celý příklad 3 **(návrh; držím se FreeFEM, kde to jde, aby byl zápis povědomý)**:
+
+```cpp
+double rho = 7800, c = 500, kappa = 45, dt = 10;
+double Thot = 400, Tcold = 300;
+
+mesh3 Th ("pipe.msh");               // čtyřstěny z gmsh
+fespace Vh (Th, P1);                 // Vh se dál chová jako typ
+Vh T, Told, v;
+
+problem heat (T, v)
+    = int3d (Th) ( rho*c*T*v )
+    + int3d (Th) ( dt*kappa*( dx(T)*dx(v) + dy(T)*dy(v) + dz(T)*dz(v) ) )
+    - int3d (Th) ( rho*c*Told*v )
+    + on (4, T = Thot)
+    + on (5, T = Tcold);
+
+int main ()
+{
+   T = Tcold;
+   for (int step = 1; step <= 100; step++) {
+      Told = T;
+      solve heat;
+      if (step % 10 == 0) save (T, "heat", step);      // ParaView
+   }
+}
+```
+
+- `fespace Vh (...)` zavádí jméno, které se dál píše na místě typu (`Vh T, Told, v;`).
+- `solve heat;` sestaví a vyřeší soustavu s okamžitými hodnotami `dt`, `Told`, ...
+  (FreeFEM píše jen `heat;`). První verze sestavuje matici při každém `solve`; poznat,
+  že se matice mezi kroky nemění, je pozdější zrychlení.
+- `T = Tcold;` a `Told = T;` jsou přiřazení celého pole, stejně jako u polí v 2.3.
+- Geometrie „roury s přírubami“: skript `.geo` pro gmsh s plochami `Inner` (4) a `Outer` (5).
+- Kontrola výsledku: stejná úloha ve FreeFEM (je nainstalovaný).
+
+Vlastní cesta bez MFEM (prvky P1, sestavení a sdružené gradienty jako kernely `each`,
+viz 2.7 fáze 2) by ukázala, jak se z integrálu stane matice; zatím jen jako možný
+čtvrtý příklad.
+
+### 2.9 Společná pravidla zápisu
+
+Tři příklady mají tři nové deklarace: `__global__` s ručním dělením, `__global__ ... each`
+a `problem`. Aby držely pohromadě **(návrh)**:
+
+- Nová konstrukce začíná klíčovým slovem a je to deklarace nebo příkaz; uvnitř jsou
+  obyčejné výrazy C++. Gramatika se tak rozšiřuje málo a všechno ostatní v programu
+  zůstává C++.
+- Každá konstrukce se přepíše ve stromu na C++, které by se dalo napsat ručně, a výstup
+  je určen i ke čtení: je na něm vidět, co zápis znamená.
+- Do výstupu se píšou direktivy `#line`, aby chyby z `g++` a `nvcc` i krokování v debuggeru
+  ukazovaly do původního zdrojáku, ne do vygenerovaného.
+- Přiřazení celého pole (`gA = A`, `Told = T`) a čtení prvku (`A [j][i]`) vypadají ve
+  všech třech příkladech stejně.
+- Klíčová slova platí jen s přepínačem (`--gpu`); zápis `problem` může mít vlastní
+  (`--fem`), aby `mesh3`, `solve`, `on` nepřekážely jinde.
 
 ---
 
@@ -335,7 +464,7 @@ dlaždice.
 (`c2cpp.cc`, dnešní volba `--cpp`). Vzniknou dva soubory:
 
 - `prog-host.cpp`: hostitelská část, překládá `g++` nebo `clang++`,
-- `prog-gpu.cu`: kernely, funkce `device` a spouštěcí funkce, překládá `nvcc`.
+- `prog-gpu.cu`: kernely, funkce `__device__` a spouštěcí funkce, překládá `nvcc`.
 
 Protože cílem je C++, většinu práce s poli převezme knihovna šablon (oddíl 4) a převod
 ve stromu je malý:
@@ -347,11 +476,11 @@ ve stromu je malý:
 | `A [i][j]` na hostiteli | beze změny (`operator []` šablony) |
 | `gA = A;`, `C = gC;`, `g = 0;` | beze změny (`operator =` šablony, kontrola mezí uvnitř) |
 | uvolnění na konci bloku | nic (destruktor šablony) |
-| `kernel void f (...) {...}` | v `prog-host.cpp` jen prototyp `void f_launch (...)`, tělo jde do `.cu` |
-| `run f (a, b, c) blocks (...) threads (...);` | `f_launch (GpuGrid (...), GpuGrid (...), a, b, c);` |
+| `__global__ void f (...) {...}` | v `prog-host.cpp` jen prototyp `void f_launch (...)`, tělo jde do `.cu` |
+| `f [bloky] [vlákna] (a, b, c);` | `f_launch (blocks, threads, a, b, c);` |
 | `g [i][j]` na hostiteli | chyba překladu (`GpuArray` nemá `operator []`) |
-| `kernel void f (...) each (...) {...}` | do `.cu` kernel a spouštěcí funkce, do `prog-host.cpp` navíc `void f (HostArray ...)` se smyčkami |
-| `run f (a, b) threads (...);` u kernelu `each` | `f_launch (GpuGrid (...), a, b);` počet bloků dopočítá spouštěcí funkce |
+| `__global__ void f (...) each (...) {...}` | do `.cu` kernel a spouštěcí funkce, do `prog-host.cpp` navíc `void f (HostArray ...)` se smyčkami |
+| `f [vlákna] (a, b);` u kernelu `each` | `f_launch (threads, a, b);` počet bloků dopočítá spouštěcí funkce |
 | `f (A, B);` s poli na CPU | beze změny (volání vygenerované funkce se smyčkami) |
 
 Převod tedy potřebuje vědět jen to, co je vidět v deklaracích: které jméno je pole s
@@ -377,14 +506,14 @@ __global__ void gemm2 (float * A, float * B, float * C, int K, int M, int N)
    ...
 }
 
-void gemm2_launch (GpuGrid blocks, GpuGrid threads,
+void gemm2_launch (dim3 blocks, dim3 threads,
                    GpuArray <float, 2> & A, GpuArray <float, 2> & B, GpuArray <float, 2> & C)
 {
    int K = A.size (0), M = A.size (1), N = B.size (0);
    gpu_bounds (B.size (1), K, "gemm2: B [N][K]");      // vázané meze
    gpu_bounds (C.size (0), N, "gemm2: C [N][M]");
    gpu_bounds (C.size (1), M, "gemm2: C [N][M]");
-   gemm2 <<< dim3 (blocks.x, blocks.y, blocks.z), dim3 (threads.x, threads.y, threads.z) >>>
+   gemm2 <<< blocks, threads >>>
       (A.data (), B.data (), C.data (), K, M, N);
    gpu_check ("gemm2");
 }
@@ -443,7 +572,9 @@ plánování podle toho, co lexer v tomto režimu umožní.
 `cminirt/gpurt.h`, hlavička pro `g++` i `nvcc`:
 
 ```cpp
-struct GpuGrid { int x, y, z; GpuGrid (int x, int y = 1, int z = 1); };
+#ifndef __CUDACC__          /* nvcc má dim3 vlastní; pro g++ stejně vypadající náhrada */
+struct dim3 { unsigned x, y, z; dim3 (unsigned x = 1, unsigned y = 1, unsigned z = 1); };
+#endif
 
 template <class T, int N> class HostArray {     // pole na CPU, paměť na haldě
 public:
@@ -473,7 +604,7 @@ void   gpu_upload (void * dst, const void * src, long bytes);
 void   gpu_download (void * dst, const void * src, long bytes);
 void   gpu_copy (void * dst, const void * src, long bytes);
 void   gpu_fill (void * dst, const void * value, long size, long count);
-void   gpu_sync (void);
+void   gpu_sync (void);                     /* ve zdrojáku cudaDeviceSynchronize () */
 void   gpu_check (const char * where);                   /* chyba zařízení => hlášení a abort */
 void   gpu_bounds (long a, long b, const char * what);   /* neshoda => hlášení a abort */
 ```
@@ -516,8 +647,9 @@ Každá etapa je samostatně ověřitelná; 1 až 4 nepotřebují kartu.
    výstupu, aby převedený zdroják bez nových konstrukcí přeložil `g++` a dával stejný
    výstup jako originál. Ověření: příklady z `tests/examples/` přes `--gpu` a `g++`
    proti `tests/examples/expected/`.
-2. **Gramatika.** Klíčová slova `gpu`, `kernel`, `device`, `local`, `barrier`, `run`,
-   `blocks`, `threads`, `each` v `cmm/cmm.g`, platná jen s `--gpu`.
+2. **Gramatika.** `__global__`, `__device__`, `__shared__`, `gpu`,
+   `each` v `cmm/cmm.g`; vestavěné `dim3`, `threadIdx`, `blockIdx`, `blockDim`, `gridDim`,
+   `globalIdx`, `__syncthreads`, platná jen s `--gpu`.
    Ověření: `make -C cmm quick`, `test-self`, regrese Qt beze změny.
 3. **Pole a běhová knihovna.** `gpurt.h`, `gpurt-stub.cpp`, převod deklarací podle tabulky
    v 3. Ověření s `g++` a náhradní knihovnou: násobení matic na CPU s `float A [K][M]`,
@@ -525,13 +657,21 @@ Každá etapa je samostatně ověřitelná; 1 až 4 nepotřebují kartu.
 4. **Kernel `each` na CPU.** Záhlaví `each`, výpis funkce se smyčkami, kontroly toho, co
    kernel `each` smí použít. Ověření s `g++` a náhradní knihovnou: `tests/gpu/jacobi.cc`
    počítaný jen na CPU, výsledek proti očekávanému výstupu.
-5. **Kernel a `run`.** Výpis kernelu `each` pro GPU s dopočtem bloků. Vyjmutí funkce, výpis `.cu`, spouštěcí funkce s vázanými mezemi,
+5. **Kernel a spuštění.** Výpis kernelu `each` pro GPU s dopočtem bloků. Vyjmutí funkce, výpis `.cu`, spouštěcí funkce s vázanými mezemi,
    kontroly toho, co kernel smí použít. Ověření tady: porovnání `.cu` s očekávaným textem;
    kde je `nvcc`, i překlad.
 6. **`gpurt-cuda.cu` a příklady.** `tests/gpu/gemm1.cc`, `gemm2.cc`, `gemm3.cc`,
    `transpose.cc` podle `kernels.cl`, každý porovná výsledek s násobením na CPU;
    `jacobi.cc` porovná GPU a CPU. Ověření na stroji s kartou.
-7. **Dokumentace.** Oddíl o GPU v `LANGUAGE.md`, řádek v `README.md`.
+7. **OpenCL.** Druhý výpis kernelu a `gpurt-opencl.cpp` (viz 7); příklad 1 běží na obou.
+   Bez karty lze zkoušet s `pocl`, pokud se doinstaluje.
+8. **`problem` a MFEM.** Gramatika, rozpoznání členů, výpis volání MFEM; geometrie
+   v gmsh; `tests/gpu/heat-pipe.cc` proti výsledku z FreeFEM. Potřebuje přeložený MFEM;
+   na etapách 2 až 7 nezávisí.
+9. **Dokumentace.** Oddíl o GPU v `LANGUAGE.md`, řádek v `README.md`.
+
+Pořadí podle příkladů: etapy 1 až 4 dají příklad 2 na CPU; 5 a 6 příklad 2 na GPU
+a příklad 1 na CUDA; 7 příklad 1 na OpenCL; 8 příklad 3.
 
 ### 6.2 Soubory
 
@@ -557,8 +697,8 @@ a mají vlastní adresář `tests/gpu/`.
   `get_local_id`) a `gpurt-opencl.cpp`. Kernel se překládá až za běhu, takže text kernelu
   se uloží do `prog-host.cpp` jako řetězec a spouštěcí funkce nastaví argumenty přes
   `clSetKernelArg`. Převod ve stromu zůstává, `nvcc` není potřeba.
-- **Běh kernelu s `local` a `barrier` na CPU** pro ladění bez karty (smyčky přes bloky
-  a vlákna; `barrier` vyžaduje rozdělit tělo na úseky).
+- **Běh kernelu s `__shared__` a `__syncthreads` na CPU** pro ladění bez karty (smyčky
+  přes bloky a vlákna; `__syncthreads` vyžaduje rozdělit tělo na úseky).
 - **Kernel `each` na CPU ve více vláknech** (`#pragma omp parallel for` před vnější smyčkou).
 - **Redukce** (součet, maximum přes pole na GPU), např. pro chybu mezi dvěma iteracemi.
 - **Rozvoj `each`** podle 2.7: hodnoty za hranicí pole, automatické zmenšení rozsahu,
@@ -570,7 +710,7 @@ a mají vlastní adresář `tests/gpu/`.
 
 1. **Převod ve stromu a běhová knihovna (zvoleno), výstup jen jako C++.** Původně jsem
    navrhoval převod až na obyčejné C--, aby hostitele přeložil i `--pasm` a `--basic`.
-   Po upřesnění (jen `g++`, `clang++`, `nvcc`) stačí převést deklarace a `run`; pole,
+   Po upřesnění (jen `g++`, `clang++`, `nvcc`) stačí převést deklarace a spuštění; pole,
    kopírování, kontroly mezí a uvolnění řeší šablony v `gpurt.h`. Odpadá zásah do sémantiky
    typů i do generátorů kódu.
 2. **Jen textový výstup do jednoho `.cu`.** S upřesněním se cestě 1 hodně přiblížila;
@@ -582,12 +722,15 @@ a mají vlastní adresář `tests/gpu/`.
 
 ## 9. Otevřené body ke schválení
 
-- Zápis spuštění `run f (...) blocks (...) threads (...)` místo `f <...> <...> (...)` (2.5).
-- Jména `thread_x`, `block_x`, `global_x`, `threads_x`, `blocks_x` (2.4).
+- `globalIdx` jako jediné vlastní jméno mezi indexy vláken (2.4).
+- U kernelu `each` spuštění `f [vlákna] (...)` s jedinou závorkou (2.6).
 - Vázané meze v parametrech kernelu místo předávání `M, N, K` (2.4).
 - Pole na CPU s dynamickými mezemi na haldě, ne na zásobníku (2.2).
+- Zápis kolem `problem`: `mesh3`, `fespace`, `Vh T`, `solve heat;`, `save` (2.8).
+- Direktivy `#line` ve výstupu a společná pravidla zápisu (2.9).
+- Převod `problem` na integrátory MFEM podle vzorů, bez vlastního sestavování (2.8).
 - Zápis `each (j : 1 .. NY-2, i : 1 .. NX-2)`, meze včetně, poslední index nejrychlejší (2.6).
-- Výchozí `threads` u kernelu `each` a zákaz `local`, `barrier` a jmen vláken v něm (2.6).
+- Výchozí `threads` u kernelu `each` a zákaz `__shared__`, `__syncthreads` a indexů vláken v něm (2.6).
 - Dva výstupy `prog-host.cpp` a `prog-gpu.cu` místo jednoho souboru pro `nvcc` (3).
 - Jak dostat `#include` a `#define` do výstupu C++ (3, etapa 1).
 - `g = 0` jako vyplnění a `a2 = a1` jako kopie celého pole (2.3).
