@@ -18,8 +18,7 @@ from toparser import ToParser
 from toproduct import ToProduct
 from cparser  import CParser
 from cproduct import CProduct
-from pparser  import PasParser
-from pproduct import PasProduct
+from code_output import pascal_fixup
 
 
 def installGrammarPlugin (win) :
@@ -134,8 +133,9 @@ def _toValaParser (win) :
 
 def _toPascalParser (win) :
     """Pascal parser and product: two units next to the source —
-    <base>_parser.pas and <base>_product.pas (pparser/pproduct, the same
-    settings as their CLIs)."""
+    <base>_parser.pas and <base>_product.pas (the --pascal targets of
+    cparser.py/cproduct.py, the same settings as lang/pascal/view/translate.sh of grm;
+    runtime: lang/pascal/view/lexerunit.pas of grm)."""
     parsed = _openGrammar (win)
     if parsed is None : return
     src, grammar = parsed
@@ -147,24 +147,24 @@ def _toPascalParser (win) :
     parser_unit  = os.path.splitext (os.path.basename (parser_path)) [0]
     product_unit = os.path.splitext (os.path.basename (product_path)) [0]
 
-    p = PasParser ()
-    p.lexer_header  = "textio"
-    p.parser_header = parser_unit
-    p.lexer_name    = "TTextInput"
-    p.base_name     = "TItem"
+    p = CParser ()
+    p.pascal = True
+    p.set_consts ()
     p.open (parser_path)
-    p.parserPascal (grammar)
+    p.parserPascal (grammar, parser_unit)
     p.close ()
+    pascal_fixup (parser_path)
     print ("wrote", parser_path)
 
-    q = PasProduct ()
-    q.lexer_header   = "textio"
-    q.parser_header  = parser_unit
-    q.product_header = product_unit
-    q.super_name     = "TTextOutput"
+    q = CProduct ()
+    q.pascal = True
+    q.set_consts ()
+    q.parser_header = parser_unit
+    q.ns = product_unit
     q.open (product_path)
-    q.productFromGrammar (grammar)
+    q.productPascal (grammar)
     q.close ()
+    pascal_fixup (product_path)
     print ("wrote", product_path)
 
     if hasattr (win, "loadFile") :
