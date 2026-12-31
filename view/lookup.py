@@ -41,10 +41,19 @@ def add_multi_package (name, vesion, found) :
 def add_empty () :
     found_packages.append ( ("", "", False) )
 
+def is_title (name) :
+    # "# lang/vala/view" ... title of the following group of packages
+    return name.startswith ("#")
+
+def add_title (name) :
+    found_packages.append ( (name, "", False) )
+
 def add_packages (packages, installed) :
     for name in packages :
         if name == "" :
            add_empty ()
+        elif is_title (name) :
+           add_title (name)
         elif name.endswith ("*") :
            start = name [:-1]
            any = False
@@ -72,6 +81,11 @@ def check_packages () :
 
     for name, version, found in found_packages :
         if name == "" :
+           print ()
+        elif is_title (name) :
+           blue ()
+           print (name [1:].strip (), end="")
+           normal_color ()
            print ()
         elif found :
            green ()
@@ -107,12 +121,18 @@ def check_fedora_packages () :
     for name in fedora_packages :
         if name == "" :
            add_empty ()
+        elif is_title (name) :
+           add_title (name)
         else :
            found = False
            version = ""
-           mi = ts.dbMatch ("name", name)
+           rpm_name = name
+           rpm_arch = ""
+           if name.endswith (".i686") : # glibc-devel.i686
+              rpm_name, rpm_arch = name.rsplit (".", 1)
+           mi = ts.dbMatch ("name", rpm_name)
            for h in mi :
-                  if h ["name"] == name :
+                  if h ["name"] == rpm_name and (rpm_arch == "" or h ["arch"] == rpm_arch) :
                      found = True
                      version = h ["version"]
            add_package (name, version, found)
@@ -162,10 +182,10 @@ fedora_packages = [
     "mc", "openssh", "git",
     "kate", "qt-creator", "kdevelop", "meld",
     "gcc", "gcc-c++", "gdb", "ccache",
-    "pkgconf", 
+    "pkgconf",
     "automake", "libtool", "binutils-devel", "libtool-ltdl-devel",
     "clang", "llvm", "clang-devel", "llvm-devel", "llvm-static", "lldb-devel",
-    "redhat-rpm-config", 
+    "redhat-rpm-config",
     "",
 
     "qt-devel", # Qt 4
@@ -226,6 +246,94 @@ fedora_packages = [
     "gtk2-devel",
     "gtk3-devel",
     "gtk4-devel",
+    "",
+
+    "glibc-devel.i686",
+    "libasan",
+    "binutils-aarch64-linux-gnu",
+    "qemu-system-aarch64",
+    "qemu-system-arm",
+    "chibicc",
+    "nasm",
+    "",
+    "Coin4-devel",
+    "SoQt-devel",
+    "quarter-devel",
+    "glfw-devel",
+    "",
+
+    "k3b", "cdrskin",
+    "",
+
+    # packages for /abc/grm/lang/.../view
+
+    "# lang/cpp/fltk-view",
+    "gcc-c++", "fltk-devel",
+    "",
+
+    "# lang/cpp/gtk-view",
+    "gtk3-devel", "gobject-introspection-devel",
+    "gtksourceview3-devel", # optional, syntax highlighting
+    "gtk2-devel", "gtksourceview2-devel", # make GTK=2
+    "gtk4-devel", # make GTK=4
+    "gtk+-devel", # make GTK=1
+    "",
+
+    # lang/cpp/qt1-view, qt2-view : Qt 1.44 and Qt 2.2.2 from /big/build-qt, no packages
+
+    "# lang/cpp/qt3-view",
+    "qt3-devel",
+    "",
+
+    "# lang/csharp/view",
+    "mono-core", # mcs, mono
+    "mono-winforms", # System.Windows.Forms
+    "mono-devel", # xbuild
+    "",
+
+    "# lang/java/view",
+    "java-21-openjdk-devel", # javac
+    "ant",
+    "",
+
+    "# lang/js/view",
+    "python3-qt5", "python3-llvmlite", # Parser output
+    "nodejs", # tests/test_parser_in_js.py
+    "",
+
+    "# lang/pascal/view",
+    "fpc",
+    "lazarus-tools", # lazbuild
+    "lazarus-ide", # SynEdit
+    "lazarus-lcl-gtk2",
+    "",
+
+    "# lang/pascal/ev3/view",
+    "python3-qt5",
+    "",
+
+    "# lang/rust/view, lang/rust/cursive-view",
+    "rust", "cargo",
+    "",
+
+    "# lang/vala/view",
+    "vala", "gtk3-devel",
+    "",
+
+    # packages for /abc/boef/tests/build-toaru-cmm.sh, build-toaru-qt4.sh, run-toaru.sh
+
+    "# ToaruOS - build",
+    "gcc", "gcc-c++", "make", "binutils", "python3",
+    "libstdc++-static", # otherwise downloaded into _import
+    "git", "curl", "tar", "gzip", "patch", "cpio",
+    "fakeroot", # owners and setuid bits in the ramdisk
+    "genisoimage", # isoinfo, genisoimage
+    "mtools", "dosfstools", # mcopy, mkfs.fat : bootable ISO
+    "",
+
+    "# ToaruOS - run",
+    "qemu-system-x86",
+    "qemu-ui-gtk", # window, -display gtk
 ]
 
 archlinux_packages = [
@@ -274,6 +382,62 @@ archlinux_packages = [
     "qt4", "python2-pyqt4", "python2-sip-pyqt4", "pyqt4-common", "python2-dbus", "python2-opengl", "python2-xlib",
 
     "nvidia-470xx-dkms", "gcc8", "cuda-8.0", "cuda-10.2", "cuda", "cuda*",
+    "",
+
+    # packages for /abc/grm/lang/.../view
+
+    "# lang/cpp/fltk-view",
+    "gcc", "fltk",
+    "",
+
+    "# lang/cpp/gtk-view",
+    "gtk3", "gobject-introspection",
+    "gtksourceview3", # optional, syntax highlighting
+    "gtk4", # make GTK=4
+    "",
+
+    "# lang/csharp/view",
+    "mono",
+    "",
+
+    "# lang/java/view",
+    "jdk-openjdk", "ant",
+    "",
+
+    "# lang/js/view",
+    "python-pyqt5", "python-llvmlite", # Parser output
+    "nodejs", # tests/test_parser_in_js.py
+    "",
+
+    "# lang/pascal/view",
+    "fpc", "lazarus",
+    "",
+
+    "# lang/pascal/ev3/view",
+    "python-pyqt5",
+    "",
+
+    "# lang/rust/view, lang/rust/cursive-view",
+    "rust", # rustc, cargo
+    "",
+
+    "# lang/vala/view",
+    "vala", "gtk3",
+    "",
+
+    # packages for /abc/boef/tests/build-toaru-cmm.sh, build-toaru-qt4.sh, run-toaru.sh
+
+    "# ToaruOS - build",
+    "gcc", "make", "binutils", "python",
+    "git", "curl", "tar", "gzip", "patch", "cpio",
+    "fakeroot", # owners and setuid bits in the ramdisk
+    "cdrtools", # isoinfo (genisoimage, only for the bootable ISO, is not in Arch)
+    "mtools", "dosfstools", # mcopy, mkfs.fat : bootable ISO
+    "",
+
+    "# ToaruOS - run",
+    "qemu-system-x86",
+    "qemu-ui-gtk", # window, -display gtk
 ]
 
 debian_packages = [
@@ -301,7 +465,7 @@ debian_packages = [
     "libqt4-dev", "qt4-designer", "qt4-qmake", "qt4-dev-tools",
     "",
 
-    "qtbase5-dev", "qtbase5-dev-tools", "qttools5-dev", "qttools5-dev-tools", "qt5-qmake", 
+    "qtbase5-dev", "qtbase5-dev-tools", "qttools5-dev", "qttools5-dev-tools", "qt5-qmake",
     "libqt5webkit5-dev", "qtwebengine5-dev", "qtwebengine5-dev-tools",
     "",
 
@@ -344,7 +508,65 @@ debian_packages = [
     "python-clang-*",
 
     "nvidia-cuda-toolkit",
+    "",
 
+    # packages for /abc/grm/lang/.../view
+
+    "# lang/cpp/fltk-view",
+    "g++", "libfltk1.3-dev",
+    "",
+
+    "# lang/cpp/gtk-view",
+    "libgtk-3-dev", "libgirepository1.0-dev",
+    "libgtksourceview-3.0-dev", # optional, syntax highlighting
+    "libgtk2.0-dev", # make GTK=2
+    "libgtk-4-dev", # make GTK=4
+    "",
+
+    "# lang/csharp/view",
+    "mono-devel", # mcs, mono, xbuild
+    "libmono-system-windows-forms4.0-cil",
+    "",
+
+    "# lang/java/view",
+    "default-jdk", # javac
+    "ant",
+    "",
+
+    "# lang/js/view",
+    "python3-pyqt5", "python3-llvmlite", # Parser output
+    "nodejs", # tests/test_parser_in_js.py
+    "",
+
+    "# lang/pascal/view",
+    "fpc", "lazarus",
+    "",
+
+    "# lang/pascal/ev3/view",
+    "python3-pyqt5",
+    "",
+
+    "# lang/rust/view, lang/rust/cursive-view",
+    "rustc", "cargo",
+    "",
+
+    "# lang/vala/view",
+    "valac", "libgtk-3-dev",
+    "",
+
+    # packages for /abc/boef/tests/build-toaru-cmm.sh, build-toaru-qt4.sh, run-toaru.sh
+
+    "# ToaruOS - build",
+    "gcc", "g++", "make", "binutils", "python3",
+    "git", "curl", "tar", "gzip", "patch", "cpio",
+    "fakeroot", # owners and setuid bits in the ramdisk
+    "genisoimage", # isoinfo, genisoimage
+    "mtools", "dosfstools", # mcopy, mkfs.fat : bootable ISO
+    "",
+
+    "# ToaruOS - run",
+    "qemu-system-x86",
+    "qemu-system-gui", # window, -display gtk
 ]
 
 msys_packages = ["mc", "openssh", "python-pyqt5", "python3-pyqt5"]
