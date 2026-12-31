@@ -134,8 +134,8 @@ def _toValaParser (win) :
 def _toPascalParser (win) :
     """Pascal parser and product: two units next to the source —
     <base>_parser.pas and <base>_product.pas (the --pascal targets of
-    cparser.py/cproduct.py, the same settings as lang/pascal/view/translate.sh of grm;
-    runtime: lang/pascal/view/lexerunit.pas of grm)."""
+    cparser.py/cproduct.py, the same settings as lang/pascal/view/translate.sh
+    in the grm repository; runtime: lang/pascal/view/lexerunit.pas there)."""
     parsed = _openGrammar (win)
     if parsed is None : return
     src, grammar = parsed

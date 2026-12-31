@@ -1745,7 +1745,6 @@ class CParser (ToParser) :
               cond = self.conditionFromAlternative (grammar, alt, test = True)
               if cond == "True" or cond == "" :
                  stop = True
-                 tail = True
               if stop:
                  self.send ("else")
                  self.new_line ()
@@ -2088,7 +2087,9 @@ class CParser (ToParser) :
            else :
               # jedina alternativa bloku (bez '?'): gram ji bere jako tail
               # (bez podminky) - za ni vola execute_on_choose
-              tail = mark != "?"
+              # Rust: jen hook za cyklem (expr.continue_expr) - v tele <new>
+              # alternativy je result presunuty do store, & result by neproslo
+              tail = mark != "?" and not self.rust
            self.parserFromAlternative (grammar, rule, alt, choose_hook = tail or expr.continue_expr)
            if cnt > 1 :
               self.put_end ()
@@ -3134,7 +3135,7 @@ if __name__ == "__main__" :
          os.path.abspath (opts.parser_members), header_dir).replace (os.sep, "/")
 
    grammar = Grammar ()
-   grammar.gram_compat = True   # jmena enumu a konvertoru jako gram (CmmBasic_kind, toBasic_kind)
+   grammar.gram_compat = opts.gram_compat   # jmena enumu a konvertoru jako gram (CmmBasic_kind, toBasic_kind)
    grammar.openFile (inputFileName)
    grammar.parseRules ()
    grammar.close ()

@@ -895,7 +895,9 @@ class CProduct (CodeOutput) :
           if dst != "" and src != "" and dst != src and \
                 self.isTypeDerived (grammar, dst, src) :
              expr = expr + self.arrow + "conv_" + dst + " ()"
-       self.putLn ("send_" + proc + " (" + expr + ");")
+       # self.access: Rust/JS volaji send_ metody pres self. (boef je C++,
+       # kde je pristup prazdny)
+       self.putLn (self.access + "send_" + proc + " (" + expr + ");")
 
    def storeGroup (self, grammar, store_type) :
       "skupina pro send_<group> podle typu ulozeneho pole (CmmExpr -> expr, CmmStat -> stat)"
@@ -929,8 +931,10 @@ class CProduct (CodeOutput) :
           # store_orig neni vyplneny: skupina podle typu ulozeneho pole
           group = self.storeGroup (grammar, store_type)
           if group != "" :
-             self.putLn ("send_" + group + " (" + var + self.arrow +
-                         self.fieldItem (grammar, rule.rule_type, rule.store_name) + ");")
+             expr = var + self.arrow + self.fieldItem (grammar, rule.rule_type, rule.store_name)
+             if self.rust :
+                expr = self.borrowField (expr)
+             self.putLn (self.access + "send_" + group + " (" + expr + ");")
 
    def codeStore (self, grammar, rule) :
        # self.putLn ("// store all ")
@@ -1351,7 +1355,7 @@ if __name__ == "__main__" :
    codeFileName = opts.code
 
    grammar = Grammar ()
-   grammar.gram_compat = True   # jmena enumu a konvertoru jako gram (CmmBasic_kind, toBasic_kind)
+   grammar.gram_compat = opts.gram_compat   # jmena enumu a konvertoru jako gram (CmmBasic_kind, toBasic_kind)
    grammar.openFile (inputFileName)
    grammar.parseRules ()
    grammar.close ()
