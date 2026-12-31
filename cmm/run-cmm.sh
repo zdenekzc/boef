@@ -22,6 +22,16 @@ src=$1
 [ -f "$src" ] || { echo "run-cmm.sh: file does not exist: $src"; exit 2; }
 [ -x ./cmm/cmm.bin ] || { echo "run-cmm.sh: missing cmm/cmm.bin (make)"; exit 2; }
 
+# a program with Qt (generated from .t by c2cpp: // compile: -P Qt5Widgets ...)
+if [ $GEN != py ] && grep -q '^[[:space:]]*//[[:space:]]*compile[[:space:]]*:.*-P *Qt' "$src"
+then
+   case $src in /*) ;; *) src=$PWD/$src ;; esac
+   case $GEN in
+      basic) exec sh cmm/run-t-basic.sh "$src" ;;
+      pasm)  exec sh cmm/run-t-cpp.sh "$src" ;;
+   esac
+fi
+
 base=$(basename "$src"); name=${base%.*}
 dir=_output/$(basename $(dirname "$src"))
 mkdir -p "$dir"

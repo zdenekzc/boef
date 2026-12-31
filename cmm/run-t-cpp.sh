@@ -5,7 +5,9 @@
 # The generated .cpp carries its options in a trailing comment
 #   // compile: -P Qt5Widgets -lstdc++ -fPIC
 # (-P packages are expanded with pkg-config; the other flags go to the g++ link).
-# cmm reads the Qt headers through -isystem; qt-inline.o (inline functions of
+# cmm reads the Qt headers through -isystem, --lib-headers: with the templates of the
+# headers (QList, QScopedPointer) and connect (sender, & C::signal, receiver, & D::method);
+# qt-inline.o (inline functions of
 # the Qt headers) and cmmqt.o (signal receivers) come from cmm/qt-env.sh.
 #
 #   sh cmm/run-t-cpp.sh ../_output/t-examples/button_output.cpp
@@ -67,8 +69,9 @@ if [ ! -f "$QT_BUILD/cminirt.o" ] || [ "$ROOT/cminirt/cminirt.c" -nt "$QT_BUILD/
    gcc -c -w "$ROOT/cminirt/cminirt.c" -I "$ROOT/cminirt" -o "$QT_BUILD/cminirt.o" || exit 1
 fi
 
-echo "CMM: $CMM $QT_ISYSTEM --pasm $asm $src"
-$CMM $QT_ISYSTEM -I "$ROOT/grm" --pasm "$asm" "$src" || exit 1
+rm -f "$obj"
+echo "CMM: $CMM --lib-headers $QT_ISYSTEM --pasm $asm $src"
+$CMM --lib-headers $QT_ISYSTEM -I "$ROOT/grm" --pasm "$asm" "$src" || exit 1
 [ -s "$obj" ] || { echo "run-t-cpp.sh: missing object: $obj"; exit 1; }
 
 echo "LINK: g++ -no-pie ... $QT_LIBS $extra"

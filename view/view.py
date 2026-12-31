@@ -295,7 +295,9 @@ class ViewWindow (MainWindow):
           print ("the .t source is outside the project root:", src)
           return None
        grm_root = os.environ.get ("GRM_ROOT", "/abc/grm")
-       runner = os.path.join (grm_root, "cmm-example", "cmm_run.py")
+       runner = os.path.join (grm_root, "cmm", "cmm_run.py")
+       if not os.path.isfile (runner) :   # (the directory was cmm-example for a time)
+          runner = os.path.join (grm_root, "cmm-example", "cmm_run.py")
        if not os.path.isfile (runner) :
           print ("T toolchain not found (set GRM_ROOT):", runner)
           return None

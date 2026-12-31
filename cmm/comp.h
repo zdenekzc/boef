@@ -590,6 +590,7 @@ public:
    Dictionary <string, string> lambda_params;               // (root) class of a lambda expression: types of its parameters
    Dictionary <string, string> lambda_connects;             // (root) class and signal: function that connects them
    bool lambda_qt_connect (CmmCallExpr * call);
+   bool qt_method_connect (CmmCallExpr * call, Sequence <CmmExpr *> & args, CmmSimpleDecl * sig, CmmClass * sc);
    CmmSimpleDecl * current_function ();
    bool in_cpp_extern ();
    bool in_extern_language ();

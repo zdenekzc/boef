@@ -446,6 +446,9 @@ void CmmCompiler::on_lambda_value (CmmExpr * & e)
       ... QMetaObject::connect (sender, sender->metaObject ()->indexOfSignal ("signal(T1)"), slot,
                                 slot->metaObject ()->methodCount (), (int) type, nullptr);
 
+   connect (sender, & C::signal, receiver, & D::method [, type]) goes the same way (qt_method_connect):
+   the slot keeps the receiver instead of the functor and calls its method.
+
    It is what the templates of Qt make (QObject::connectImpl is the function of the library
    they call). The functor gets the first arguments of the signal, as many as it has
    parameters. The result of connect (QMetaObject::Connection) is not available. */
@@ -453,7 +456,6 @@ bool CmmCompiler::lambda_qt_connect (CmmCallExpr * call)
 {
    if (cmm_lib_main == "" || call->left == nullptr || call->param_list == nullptr) return false;
    CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
-   if (root->lambda_params.size () == 0) return false;
    string fname = "";
    if (call->left->kind == simpleName) fname = get_simple_name (call->left);
    else if (CmmCompoundName * cn = call->left->toCompoundName ()) { if (cn->right != nullptr && cn->right->kind == simpleName) fname = get_simple_name (cn->right); }
@@ -473,6 +475,8 @@ bool CmmCompiler::lambda_qt_connect (CmmCallExpr * call)
    CmmSimpleDecl * sig = sa != nullptr && sa->param != nullptr ? convSimpleDecl (sa->param->item_decl) : nullptr;
    CmmClass * sc = sig != nullptr ? member_class (sig) : nullptr;
    if (sc == nullptr) return false;
+   if (n >= 4 && args.get (3)->toAddrExpr () != nullptr) return qt_method_connect (call, args, sig, sc);
+   if (root->lambda_params.size () == 0) return false;
    // the functor: an object of a class of a lambda expression
    int fi = n == 3 ? 2 : 3;
    // (std::move (slot) in the templates of Qt: slot)
@@ -638,6 +642,94 @@ bool CmmCompiler::lambda_qt_connect (CmmCallExpr * call)
    call->param_list->add (args.get (0));
    call->param_list->add (context);
    call->param_list->add (functor);
+   call->param_list->add (type);
+   return true;
+}
+
+/* Qt 5: connect (sender, & C::signal, receiver, & D::method [, type]) - the code made by c2cpp from .t.
+   The method gets the first arguments of the signal, as many as it has parameters. */
+bool CmmCompiler::qt_method_connect (CmmCallExpr * call, Sequence <CmmExpr *> & args, CmmSimpleDecl * sig, CmmClass * sc)
+{
+   CmmCompiler * root = tpl_root != nullptr ? tpl_root : this;
+   int n = args.size ();
+   CmmAddrExpr * ma = args.get (3)->toAddrExpr ();
+   CmmSimpleDecl * method = ma->param != nullptr ? convSimpleDecl (ma->param->item_decl) : nullptr;
+   CmmClass * mc = method != nullptr ? member_class (method) : nullptr;
+   if (mc == nullptr || cmm_sw.qt4_connect) return false;
+   CmmClass * qo = convClass (lookup ("QObject"));
+   if (qo != nullptr) qo = complete_class (qo);
+   if (qo == nullptr || ! qo->item_dict.contains ("connectImpl")) return false;   // (Qt 4)
+   string file = recallFileName (call->src_file);
+   string cname = lambda_strip (tpl_full_type_text (sc));
+   if (cname == "") cname = sc->item_name;
+   string dname = lambda_strip (tpl_full_type_text (mc));
+   if (dname == "") dname = mc->item_name;
+   // the parameters of the method: * ( T1 * ) a [ 1 ] , ...
+   string cargs = "";
+   int inx = 0;
+   for (CmmDeclarator * d = method->declarator; d != nullptr; d = d->inner_declarator)
+      if (CmmFunctionDeclarator * fd = d->toFunctionDeclarator ())
+      {
+         if (fd->parameters != nullptr)
+            for (CmmItem * p = fd->parameters->first; p != nullptr; p = p->next)
+               if (CmmSimpleDecl * pd = p->toSimpleDecl ())
+               {
+                  CmmType * pt = pd->item_type != nullptr ? pd->item_type : declared_type (pd->type_spec, pd->declarator);
+                  for (int guard = 0; pt != nullptr && guard < 10; guard ++)
+                  {
+                     if (CmmReferenceDeclarator * r = pt->toReferenceDeclarator ()) pt = r->type_from;
+                     else if (CmmDeclSpec * ds = pt->toDeclSpec ()) pt = ds->type_spec != nullptr ? ds->type_spec->toType () : nullptr;
+                     else if (CmmConstSpecifier * cs = pt->toConstSpecifier ()) pt = cs->type_spec != nullptr ? cs->type_spec->toType () : nullptr;
+                     else break;
+                  }
+                  string one = tpl_full_type_text (pt);
+                  if (one == "void") continue;
+                  inx ++;
+                  cargs = cargs + (cargs != "" ? " , " : "") + "* ( " + one + " * ) a [ " + IntToStr (inx) + " ]";
+               }
+         break;
+      }
+   // (an overloaded method: the types of the parameters belong to the key)
+   string key = "method " + dname + "::" + method->item_name + " ( " + cargs + " ) " + cname + "::" + sig->item_name;
+   if (! root->lambda_connects.contains (key))
+   {
+      string number = IntToStr (root->lambda_connects.size ());
+      string slot = "cm_qt_method_slot_" + number;
+      string func = "cm_qt_method_connect_" + number;
+      root->lambda_connects.store (key, func);
+      string text = "struct " + slot + "\n{\n" +
+             "   int ref ;\n" +
+             "   void * impl ;\n" +
+             "   " + dname + " * obj ;\n" +
+             "   static void call ( int which , QtPrivate :: QSlotObjectBase * self , QObject * r , void * * a , bool * ret )\n   {\n" +
+             "      if ( which == 0 ) delete ( " + slot + " * ) self ;\n" +
+             "      else if ( which == 1 ) ( ( " + slot + " * ) self ) -> obj -> " + method->item_name + " ( " + cargs + " ) ;\n   }\n" +
+             "   " + slot + " ( " + dname + " * p ) : ref ( 1 ) , impl ( ( void * ) & call ) , obj ( p ) { }\n} ;\n" +
+             "void " + func + " ( const QObject * sender , " + dname + " * receiver , Qt :: ConnectionType type )\n{\n" +
+             "   void * sig [ 2 ] ;\n" +
+             "   sig [ 0 ] = ( void * ) & " + cname + " :: " + sig->item_name + " ;\n" +
+             "   sig [ 1 ] = nullptr ;\n" +
+             "   QObject :: connectImpl ( sender , sig , receiver , nullptr , ( QtPrivate :: QSlotObjectBase * ) new " + slot +
+             " ( receiver ) , type , nullptr , & " + cname + " :: staticMetaObject ) ;\n}\n";
+      if (cmm_sw.dbg_lambda_text) fprintf (stderr, "---- connect %s:%d\n%s", file.c_str (), call->src_line, text.c_str ());
+      nested_extra_scopes.clear ();
+      CmmDeclSect * list = parse_nested (text, cmm_lib_file (call->src_file) ? cmm_lib_main : file, false);
+      while (list != nullptr && list->first != nullptr)
+      {
+         CmmItem * item = list->first;
+         item->remove ();
+         add_global (item);
+      }
+   }
+   // connect (sender, signal, receiver, method [, type])  =>  cm_qt_method_connect_N (sender, receiver, type)
+   CmmExpr * left = parse_nested_expr (root->lambda_connects.get (key), file);
+   CmmExpr * type = n == 5 ? args.get (4) : parse_nested_expr ("Qt :: AutoConnection", file);
+   if (left == nullptr || type == nullptr) return false;
+   copy_location (left, call->left);
+   for (int k = 0; k < n; k ++) args.get (k)->remove ();
+   call->left = left;
+   call->param_list->add (args.get (0));
+   call->param_list->add (args.get (2));
    call->param_list->add (type);
    return true;
 }
