@@ -1,5 +1,5 @@
 #!/bin/sh
-# run-t-cpp.sh <generated.cpp> - compile a c2cpp output (.cpp generated from a
+# run-t-cpp.sh <generated.cpp> [<dump>] - compile a c2cpp output (.cpp generated from a
 # .t source) with cmm.bin and Qt 5, link it and run it.
 #
 # The generated .cpp carries its options in a trailing comment
@@ -9,6 +9,9 @@
 # headers (QList, QScopedPointer) and connect (sender, & C::signal, receiver, & D::method);
 # qt-inline.o (inline functions of
 # the Qt headers) and cmmqt.o (signal receivers) come from cmm/qt-env.sh.
+#
+# <dump> (default: the source with .dump): declarations and AST of the program
+# for the tabs Classes and Tree of view/view.py.
 #
 #   sh cmm/run-t-cpp.sh ../_output/t-examples/button_output.cpp
 #
@@ -22,8 +25,9 @@ CMM=${CMM:-./cmm.bin}
 . ./qt-env.sh
 [ "${qt_env_ok:-0}" = 1 ] || exit 1
 
-[ $# = 1 ] || { echo "usage: run-t-cpp.sh <generated.cpp>"; exit 2; }
+[ $# = 1 ] || [ $# = 2 ] || { echo "usage: run-t-cpp.sh <generated.cpp> [<dump>]"; exit 2; }
 src=$1
+dump=${2:-}   # absolute, the current directory is cmm
 case "$src" in
    /*) ;;
    *)  src=$(cd "$(dirname "$src")" 2> /dev/null && pwd)/$(basename "$src") ;;
@@ -63,15 +67,17 @@ base=$(basename "$src" .cpp)
 asm=$out_dir/$base.asm
 obj=$out_dir/$base.o
 bin=$out_dir/$base.bin
+[ -n "$dump" ] || dump=$out_dir/$base.dump
 
 # cminirt.o is the C runtime of cmm's pasm output.
 if [ ! -f "$QT_BUILD/cminirt.o" ] || [ "$ROOT/cminirt/cminirt.c" -nt "$QT_BUILD/cminirt.o" ]; then
    gcc -c -w "$ROOT/cminirt/cminirt.c" -I "$ROOT/cminirt" -o "$QT_BUILD/cminirt.o" || exit 1
 fi
 
-rm -f "$obj"
+rm -f "$obj" "$dump"
 echo "CMM: $CMM --lib-headers $QT_ISYSTEM --pasm $asm $src"
-$CMM --lib-headers $QT_ISYSTEM -I "$ROOT/grm" --pasm "$asm" "$src" || exit 1
+$CMM --lib-headers $QT_ISYSTEM -I "$ROOT/grm" \
+   --dump-decl --dump-ast --dump-program --dump-out "$dump" --pasm "$asm" "$src" || exit 1
 [ -s "$obj" ] || { echo "run-t-cpp.sh: missing object: $obj"; exit 1; }
 
 echo "LINK: g++ -no-pie ... $QT_LIBS $extra"

@@ -197,6 +197,7 @@ static CmmOption cmm_options [] =
    { "--dump-decl", nullptr, opt_optional, "uses", false, "dump.cc: tree of the declarations (=uses: also the uses of names and the bound declarations)" },
    { "--dump-ast", nullptr, opt_optional, "NAME", false, "dump.cc: general dump of the AST (properties, subitems of cmm_data.cpp);\n=NAME only a class / function (may repeat), filter dump-filter.inc" },
    { "--dump-system", nullptr, opt_flag, nullptr, false, "dump.cc: also the declarations of the built-in headers (include beside cmm.bin)" },
+   { "--dump-program", nullptr, opt_flag, nullptr, false, "dump.cc: only the program, without the library headers (-isystem, --lib-headers) and lib beside cmm.bin" },
    { "--dump-lowered", nullptr, opt_value, "FILENAME", false, "dump.cc: program before the backends (after the passes and lowering) as C--" },
    { "--dump-out", nullptr, opt_value, "FILENAME", false, "dump.cc: the dump goes to the file (default: standard output)" },
    { "--check-lowering", nullptr, opt_flag, nullptr, true, "count the functions the lowering left as they were" },
@@ -701,6 +702,9 @@ static int cmm_run (int argc, char * argv [])
 
          else if (opt == "--dump-system")
             dump.system = true;
+
+         else if (opt == "--dump-program")
+            dump.program = true;
 
          else if (opt == "--dump-lowered")
             lowered_name = val;

@@ -254,6 +254,18 @@ static bool dump_is_system (CmmBasic * b, DumpOptions * opt, string sys_dir)
 {
    if (opt->system || sys_dir == "") return false;
    string name = recallFileName (b->src_file);
+   if (opt->program)
+   {
+      /* hlavicky knihoven (-isystem, --lib-headers: Qt) a lib/ vedle cmm.bin */
+      if (cmm_lib_file (b->src_file)) return true;
+      string lib = sys_dir.substr (0, sys_dir.length () - string ("include").length ()) + "lib/";
+      if (name.substr (0, lib.length ()) == lib) return true;
+      /* connect (comp-lambda.cc): tridy a funkce vytvorene prekladacem */
+      CmmDecl * d = b->toDecl ();
+      if (d != nullptr && dump_name (d).substr (0, 6) == "cm_qt_") return true;
+      /* zaznam o instanci sablony (bez polohy, prazdny), trida instance se vypise sama */
+      if (b->toTemplateInstance () != nullptr) return true;
+   }
    return name.length () >= sys_dir.length () && name.substr (0, sys_dir.length ()) == sys_dir;
 }
 

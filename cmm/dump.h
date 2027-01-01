@@ -3,7 +3,7 @@
    Text ve stylu C++:  Typ jmeno @soubor:radek:sloupec { vlastnost=hodnota; ... }
    odsazeni 1 mezera na uroven (nejvys 40, hlubsi uzly s predponou [hloubka]),
    odkazy na jine uzly jmenem a polohou (nikdy adresa), poradi podle zdrojaku.
-   Prepinace: cmm.bin --dump-ast, --dump-decl, --dump-system, --dump-out. */
+   Prepinace: cmm.bin --dump-ast, --dump-decl, --dump-system, --dump-program, --dump-out. */
 
 #ifndef CMM_DUMP_H
 #define CMM_DUMP_H
@@ -37,11 +37,12 @@ public:
    bool decl;                 // --dump-decl
    bool uses;                 // --dump-decl=uses
    bool system;               // --dump-system: i deklarace z vestavenych hlavicek
+   bool program;              // --dump-program: jen program, bez knihovnich hlavicek a lib/
    bool ast;                  // --dump-ast[=jmeno]
    Sequence <string> names;   // --dump-ast=jmeno (opakovane)
    string out_name;           // --dump-out soubor (jinak stdout)
 
-   DumpOptions () : decl (false), uses (false), system (false), ast (false), out_name ("") { }
+   DumpOptions () : decl (false), uses (false), system (false), program (false), ast (false), out_name ("") { }
    bool any () { return decl || ast; }
 };
 

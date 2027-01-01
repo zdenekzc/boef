@@ -273,8 +273,12 @@ class ViewWindow (MainWindow):
           dump = os.path.join (root, "_output",
                                os.path.basename (os.path.dirname (fileName)),
                                os.path.splitext (os.path.basename (fileName)) [0] + ".dump")
-          self.info.process.finished.connect (
-             lambda *_a, dump = dump, root = root : self.showCmmDump (dump, root))
+          self.showDumpWhenFinished (dump, root)
+
+   def showDumpWhenFinished (self, dump, root) :
+       "Classes and Tree from the dump, after the command in the Info panel ends."
+       self.info.process.finished.connect (
+          lambda *_a, dump = dump, root = root : self.showCmmDump (dump, root))
 
    def _compile_t_file (self) :
        """Generate <name>_output.cpp/.py for the current .t file with the
@@ -363,6 +367,7 @@ class ViewWindow (MainWindow):
           print ("missing script:", script)
           return
        self.runCommand ("sh " + _shell_quote (script) + " " + _shell_quote (cpp))
+       self.showDumpWhenFinished (os.path.splitext (cpp) [0] + ".dump", root)
 
    def showLink (self, ref) :
        """Link in Properties (cmm dump: item_decl, item_type, ...): select the
